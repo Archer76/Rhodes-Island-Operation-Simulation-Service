@@ -36,9 +36,18 @@ func intrinsicForSpawn(s SpawnSpec) *IntrinsicCountVisibility {
 	return intrinsicCountSource(&EnemyStats{EnemyID: s.EnemyID, Level: s.Level, RawSources: s.RawSources})
 }
 func intrinsicCountSource(s *EnemyStats) *IntrinsicCountVisibility {
-	hashes := map[string]string{"enemy_1019_jshoot": "4eef8a801346d5c8eec0765dcb648c14de2531f5adfe8395b5760c90b0e23a77", "enemy_1019_jshoot_2": "97d0c36585be6ad04f53ed1378150ffe7dd3986f8e7f99d56a0f3dad9804376f"}
-	want := hashes[s.EnemyID]
-	if want == "" || s.Level != 0 || len(s.RawSources) != 1 {
+	hashes := map[string][]string{
+		"enemy_1019_jshoot": {
+			"4eef8a801346d5c8eec0765dcb648c14de2531f5adfe8395b5760c90b0e23a77",
+			"12312b44341ae4947b6a12f52bad1baf9ca39973b15f1247cefce08c34b01a37",
+		},
+		"enemy_1019_jshoot_2": {
+			"97d0c36585be6ad04f53ed1378150ffe7dd3986f8e7f99d56a0f3dad9804376f",
+			"49cc80903a5550635c0990f8646331229a339d945ddee8233ee22931b1a89286",
+		},
+	}
+	wants := hashes[s.EnemyID]
+	if len(wants) == 0 || s.Level != 0 || len(s.RawSources) != 1 {
 		return nil
 	}
 	r := s.RawSources[0]
@@ -50,7 +59,18 @@ func intrinsicCountSource(s *EnemyStats) *IntrinsicCountVisibility {
 		return nil
 	}
 	b, err := json.Marshal(value)
-	if err != nil || fmt.Sprintf("%x", sha256.Sum256(b)) != want {
+	if err != nil {
+		return nil
+	}
+	got := fmt.Sprintf("%x", sha256.Sum256(b))
+	matched := false
+	for _, w := range wants {
+		if got == w {
+			matched = true
+			break
+		}
+	}
+	if !matched {
 		return nil
 	}
 	return &IntrinsicCountVisibility{UnblockedHidden: true, RecoveryDelay: 3}

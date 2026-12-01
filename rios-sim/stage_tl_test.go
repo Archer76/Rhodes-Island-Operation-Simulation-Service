@@ -153,6 +153,54 @@ func TestSqliteResourcePackAct55Side(t *testing.T) {
 			verdict.SpawnsPlaced, len(verdict.Events), verdict.Won)
 	})
 
+	t.Run("RunSimFromSqlitePack_TL4", func(t *testing.T) {
+		spec, err := LoadStageFromPack(stagePackPath, "act55side_04", "NORMAL", enemyLib)
+		if err != nil {
+			t.Fatalf("LoadStageFromPack act55side_04 failed: %v", err)
+		}
+		spec.Life = 30
+		spec.MaxTime = 30.0
+		spec.Mechanisms = nil
+		spec.MechConfig = nil
+
+		verdict, err := runSim(spec)
+		if err != nil {
+			t.Fatalf("runSim with act55side_04 failed: %v", err)
+		}
+		if verdict == nil {
+			t.Fatalf("expected non-nil verdict")
+		}
+		if verdict.SpawnsPlaced == 0 {
+			t.Fatalf("expected SpawnsPlaced > 0, got 0")
+		}
+		t.Logf("TL-4 Simulation completed: SpawnsPlaced=%d, Events=%d, Won=%v",
+			verdict.SpawnsPlaced, len(verdict.Events), verdict.Won)
+	})
+
+	t.Run("RunSimFromSqlitePack_TLEX4", func(t *testing.T) {
+		spec, err := LoadStageFromPack(stagePackPath, "act55side_ex04", "NORMAL", enemyLib)
+		if err != nil {
+			t.Fatalf("LoadStageFromPack act55side_ex04 failed: %v", err)
+		}
+		spec.Life = 30
+		spec.MaxTime = 30.0
+		spec.Mechanisms = nil
+		spec.MechConfig = nil
+
+		verdict, err := runSim(spec)
+		if err != nil {
+			t.Fatalf("runSim with act55side_ex04 failed: %v", err)
+		}
+		if verdict == nil {
+			t.Fatalf("expected non-nil verdict")
+		}
+		if verdict.SpawnsPlaced == 0 {
+			t.Fatalf("expected SpawnsPlaced > 0, got 0")
+		}
+		t.Logf("TL-EX-4 Simulation completed: SpawnsPlaced=%d, Events=%d, Won=%v",
+			verdict.SpawnsPlaced, len(verdict.Events), verdict.Won)
+	})
+
 	t.Run("RunSimFromSqlitePack_TL10", func(t *testing.T) {
 		spec, err := LoadStageFromPack(stagePackPath, "act55side_10", "NORMAL", enemyLib)
 		if err != nil {

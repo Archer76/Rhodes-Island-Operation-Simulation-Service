@@ -225,28 +225,40 @@ func ResolveLevel(idx LevelIndex, query string) (string, LevelEntry, error) {
 	return hits[0], idx[hits[0]], nil
 }
 
-// LoadStage 读一份关卡并解析。优先尝试活动关卡资源包，未命中再读散落文件。
+// LoadStage 读一份关卡并解析。优先从完整关卡 JSON 读取，缺失时回退活动关卡资源包。
 func LoadStage(query string) (*Stage, error) {
-	if st, ok, err := TryLoadStageFromPacks(query); ok && err == nil && st != nil {
-		return st, nil
+	idx, err := LoadIndex()
+	if err == nil {
+		if lid, entry, rerr := ResolveLevel(idx, query); rerr == nil {
+			p := filepath.Join(DataRoot(), "map.ark-nights.com", "levels", entry.DataPath)
+			if blob, berr := os.ReadFile(p); berr == nil {
+				var raw map[string]json.RawMessage
+				if uerr := json.Unmarshal(blob, &raw); uerr != nil {
+					return nil, fmt.Errorf("关卡文件不是合法 JSON（%s）：%w", p, uerr)
+				}
+				return ParseStage(raw, lid, entry.Code, entry.Difficulty)
+			}
+		}
 	}
 
-	idx, err := LoadIndex()
+	if st, ok, perr := TryLoadStageFromPacks(query); ok && perr == nil && st != nil {
+		return st, nil
+	}
 	if err != nil {
 		return nil, err
 	}
-	lid, entry, err := ResolveLevel(idx, query)
-	if err != nil {
-		return nil, err
+	lid, entry, rerr := ResolveLevel(idx, query)
+	if rerr != nil {
+		return nil, rerr
 	}
 	p := filepath.Join(DataRoot(), "map.ark-nights.com", "levels", entry.DataPath)
-	blob, err := os.ReadFile(p)
-	if err != nil {
-		return nil, fmt.Errorf("读关卡文件失败（%s）：%w", p, err)
+	blob, berr := os.ReadFile(p)
+	if berr != nil {
+		return nil, fmt.Errorf("读关卡文件失败（%s）：%w", p, berr)
 	}
 	var raw map[string]json.RawMessage
-	if err := json.Unmarshal(blob, &raw); err != nil {
-		return nil, fmt.Errorf("关卡文件不是合法 JSON（%s）：%w", p, err)
+	if uerr := json.Unmarshal(blob, &raw); uerr != nil {
+		return nil, fmt.Errorf("关卡文件不是合法 JSON（%s）：%w", p, uerr)
 	}
 	return ParseStage(raw, lid, entry.Code, entry.Difficulty)
 }

@@ -488,7 +488,11 @@ func TryLoadStageFromPacks(query string) (*Stage, bool, error) {
 			if _, err := os.Stat(packPath); err != nil {
 				continue
 			}
-			st, err := LoadStageObjectFromPack(packPath, query, "NORMAL")
+			diff := "NORMAL"
+			if strings.Contains(query, "#f#") {
+				diff = "FOUR_STAR"
+			}
+			st, err := LoadStageObjectFromPack(packPath, query, diff)
 			if err == nil && st != nil {
 				return st, true, nil
 			}
