@@ -1,11 +1,10 @@
 # 接口总览
 
-> **这份文档覆盖本项目的全部对外接口**：15 个命令行子命令、整个 Python 包的公开面、
-> 23 个 `tools/` 脚本、三种交换文件格式、环境变量与退出码。
+> **这份文档覆盖本项目的全部对外接口**：Go 主界面（`rios-tui.exe`）与 Go 战斗引擎（`rios-sim.exe`）协议、19 个 Python 命令行子命令、整个 Python 包的公开面、
+> `tools/` 脚本、三种交换文件格式、环境变量与退出码。
 >
-> 分工：本文讲**怎么调用**；某个子系统内部的原理见对应专项文档
-> （公式这一层见 [`formula-maintenance.md`](formula-maintenance.md)，
-> 其余见文末的文档索引）。
+> 分工：本文讲**怎么调用**；系统双栈架构见 [`architecture.md`](architecture.md)，干员与机制落地三态见 [`operator-status-ledger.md`](operator-status-ledger.md)，公式这一层见 [`formula-maintenance.md`](formula-maintenance.md)，
+> 其余见文末的文档索引。
 >
 > 条目以**实际可调用**为准，都从源码导出核过。改接口请顺手改这里。
 
@@ -15,24 +14,27 @@
 
 ```
                    ┌─────────────────────────────────────────┐
-   命令行 ────────►│  ak_tactic.cli（15 个子命令）            │
+   终端主界面 ────►│  rios-tui.exe（Go Bubbletea 14 屏向导） │──► rios-sim.exe（Go 30Hz 引擎 / JSON 行协议）
                    ├─────────────────────────────────────────┤
-   Python ───────►│  ak_tactic.*（5 个子包 / 38 个模块）      │──► 两个本地库
+   命令行 ────────►│  ak_tactic.cli（19 个子命令）            │
+                   ├─────────────────────────────────────────┤
+   Python ───────►│  ak_tactic.*（含 simgo 驱动层）          │──► 两个本地库
                    ├─────────────────────────────────────────┤      data/akdb.sqlite
-   脚本 ─────────►│  tools/*.py（23 个：自检 / 试跑 / 取数）  │      data/enemydb.sqlite
+   脚本 ─────────►│  tools/*.py（自检 / 试跑 / 取数 / 构建） │      data/enemydb.sqlite
                    └─────────────────────────────────────────┘           │
                                      │                                 ▼
                                      └──────────────────► 三个上游取数（运行时、有缓存）
                                                           gamedata 镜像 / prts.wiki / theresa.wiki
 ```
 
-三种调用方式各有其位：
+四种调用方式各有其位：
 
 | 方式 | 适合 | 入口 |
 | --- | --- | --- |
-| 命令行 | 查数据、跑验证、出报告 | `python -m ak_tactic <子命令>` |
-| Python API | 写脚本、做二次开发 | `import ak_tactic.*` |
-| `tools/` 脚本 | 回归自检、批量试跑、取账号数据 | `python tools/<脚本>.py` |
+| **Go 主界面** | 日常交互（选关 → 编队 → 解算 → 导出 MAA 作业）、自检与更新 | `rios-tui.exe`（支持 `-preflight` / `-selftest` / `-check-updates`） |
+| **Go 引擎协议** | 高性能 30Hz 战斗推演、流式 Beam 解算 | `rios-sim.exe`（stdin/stdout JSON 行协议，`ping`/`sim`/`solve` 等 33 个命令） |
+| **Python 命令行** | 查数据、建库、公式编译、跑验证、管理缓存与数据包 | `python -m ak_tactic <子命令>`（共 19 个一级子命令） |
+| **Python API / `tools/`** | 写脚本、做回归自检、批量试跑、取账号数据 | `import ak_tactic.*` / `python tools/<脚本>.py` |
 
 **稳定性约定**：不带下划线的名字是公开接口；`_` 开头的函数、模块级常量表
 （如 `RULES`、`RATIO_KEYS`）**可以被读**，但改动它们属于内部行为，不保证不破坏兼容。
@@ -369,6 +371,57 @@ python -m ak_tactic [--no-cache] <子命令> [参数]
 | `--clear` | 清空 prts HTTP 缓存 |
 | `--drop-ranges` | 删除攻击范围索引 |
 | `--clear-gamedata` | 删除 gamedata 缓存（关卡与敌人数据，约 17 MB） |
+| `--fetch-levels` | 将库里用到的逐关 JSON 一次性取齐（可续跑，已下过的跳过） |
+| `--fetch-gamedata` | 取游戏本体源表（GitHub 镜像的 `excel/*.json`，8 张） |
+| `--workers` / `--retries` | `--fetch-levels` 的并发线程数（默认 4）与瞬时错误重试次数（默认 3） |
+| `--progress-file` / `--limit` | 把进度写成 JSONL 到指定文件 / 试跑只取前 N 个 |
+
+---
+
+### 3.16 `mechanics` —— 地图机制编译（prts.wiki 特殊机制表 + 关卡页）
+
+`python -m ak_tactic mechanics [name] [选项]`
+
+| 参数/选项 | 含义 |
+| --- | --- |
+| `name` | 机制名（子串匹配）；留空列全表 |
+| `--stage` | 改看某个关卡页的机制字段，如 `"HS-8 种因"` |
+| `--scan` / `--top` | 统计术语表覆盖率与未命中的高频残句（默认前 25 条） |
+| `--json` | 输出 JSON |
+
+---
+
+### 3.17 `activity` —— 活动机制完整性盘点
+
+`python -m ak_tactic activity [activity] [选项]`
+
+| 参数/选项 | 含义 |
+| --- | --- |
+| `activity` | 活动目录名（默认 `act31side` = 怀黍离） |
+| `--no-enemies` | 跳过敌人黑板（只盘装置与 runes） |
+| `--json` | 输出 JSON |
+
+---
+
+### 3.18 `tui` —— 旧版 Python 终端界面（已退役，仅作对照）
+
+`python -m ak_tactic tui [--no-login] [--stage <关卡>] [--squad <干员>]`
+
+> **注**：现行生产主界面已迁移为 Go 版 `rios-tui.exe`（位于 `rios-sim/cmd/rios-tui/`）；Python Textual 版 `tui` 仅保留用于历史对照与排障，不再随发布包分发。
+
+---
+
+### 3.19 `datapack` —— 派生数据包导出与装入
+
+`python -m ak_tactic datapack [选项]`
+
+| 选项 | 含义 |
+| --- | --- |
+| `--export <ZIP>` | 将本地派生库打包导出到指定 zip |
+| `--install <ZIP_OR_DIR>` | 从本地 zip 或目录装入数据包 |
+| `--version <TAG>` | 指定包版本标签 |
+| `--fetch-latest` | 从数据仓拉取最新版并装入（`rios-tui.exe` 自动更新调用的路径） |
+| `--selftest` | 离线自检 |
 
 ---
 
@@ -631,14 +684,15 @@ python -m ak_tactic [--no-cache] <子命令> [参数]
 
 > 两个标度坑：`favorPercent` 是 **0–200**（200 = 满信赖）；`potentialRank` **0 起算**，显示潜能 = rank + 1。
 
-### 6.3 MAA copilot 导出（`export_srx8.py`）
+### 6.3 MAA copilot 导出（`rios-sim/maa` 与 `ak_tactic/maa_export.py`）
 
-`requirements` 字段的口径（实机核过）：
+`requirements` 字段的现行生产口径（Go `rios-sim/maa` 与 `ak_tactic/maa_export.py:100` 一致）：
 
-* `module` 是模组的**类型编号** X/Y/Z → **1/2/3**（取 `uniequip_table` 的 `typeName2` 字母），**不是** id 里的序号。
-* **没有生效模组的干员必须整个省略 `module` 键**；写 `0` 会让 MAA 不识别**整份作业**。
+* `module` 是模组的**类型编号**：取 `uniequip_table` 的 `typeName2` 字母映射为 **`X/Y/A/D/B → 1/2/3/4/5`**（**不是**模组 id 里的序号；旧文档曾误写 `X/Y/Z → 1/2/3`，`Z` 并非有效类型）。
+* **没有生效模组的干员必须整个省略 `module` 键**；写 `0` 会让 MAA 不识别**整份作业**。Go 导出对非空有效 ID 缺表、未知 ID 或未映射类型均**具名拒绝**，不静默省略。
 * 键序：`elite → level → skill_level → module → potential`。
 * `module_level` / `potential` 在协议里属「保留接口，暂未实现」，机器不校验，须写进 `doc.details`。
+* Go 导出只接收纯顺序自动部署，显式部署时刻、手动技能计划与撤退时序无法在 MAA 协议中保真时具名拒绝。
 
 ### 6.4 报告文件
 
@@ -651,8 +705,13 @@ python -m ak_tactic [--no-cache] <子命令> [参数]
 
 | 变量 | 作用 |
 | --- | --- |
+| `RIOS_SIM_BIN` | **Python Go 驱动层必设**：显式指定 Go 引擎可执行文件路径（如 `D:\path\to\rios-sim.exe`）；未设置或文件不存在时具名拒绝，不静默回退到旧二进制或 Python 模拟器 |
+| `RIOS_DATA` | 指定 `data/gamedata` 数据目录路径（供 Go 引擎 `rios-sim` 读取原始 JSON 表） |
+| `RIOS_DB` | 指定包含 `akdb.sqlite` 的**数据目录路径**（即 `data/` 目录，**不是** `.sqlite` 文件路径；供 Go TUI `rios-tui` 与 `rios-sim/data`、`rios-sim/maa` 只读打开数据库） |
+| `RIOS_TRACE` | 设为 `1` 时开启 Go 引擎运行期痕迹输出（供 `tools/trace_kv.py` 等验收工具统计机制实际行使次数） |
 | `AK_OPERBOX` | OperBox 导出的路径（覆盖默认 `data/operbox/Arknights_OperBox_Export.json`） |
-| `SKLAND_HOME` | 森空岛凭据目录（默认 `~/.skland`） |
+| `AK_ROSTER` | 覆盖 `tools/roster_path.py` 的默认 Markdown 名册路径 |
+| `SKLAND_HOME` | 森空岛凭据目录（默认指向仓内隔离目录 `data/skland/.skland` 或用户配置） |
 | `PYTHONIOENCODING=utf-8` | **中文 Windows 必需**：控制台默认 GBK，输出含 `−`（U+2212）等字符时会 `UnicodeEncodeError` |
 | `HTTP_PROXY` / `HTTPS_PROXY` / `NO_PROXY` | 取数走代理时用。注意 `NO_PROXY` 里**不要含带冒号的 IPv6 字面量**（httpx 会解析失败） |
 
@@ -676,10 +735,11 @@ python -m ak_tactic [--no-cache] <子命令> [参数]
 | 文档 | 讲什么 |
 | --- | --- |
 | **本文** | 全部接口怎么调用 |
+| [`architecture.md`](architecture.md) / [`operator-status-ledger.md`](operator-status-ledger.md) | 现行双栈架构总览 / 17 位专属干员与机制三态落地台账 |
 | [`formula-maintenance.md`](formula-maintenance.md) | 公式子系统：维护者操作手册 |
 | [`formula-model.md`](formula-model.md) / [`enemy-formula.md`](enemy-formula.md) | 干员侧 / 敌人侧的公式调研记录 |
 | [`operator-db.md`](operator-db.md) / [`enemy-db.md`](enemy-db.md) | 两个库的表结构 |
-| [`stage-1-7.md`](stage-1-7.md) / [`stage-sr-ex-8.md`](stage-sr-ex-8.md) / [`stage-sr-6.md`](stage-sr-6.md) | 三关的实测报告 |
+| [`archive/README.md`](archive/README.md)（含 [`archive/stage-1-7.md`](archive/stage-1-7.md) / [`archive/stage-sr-ex-8.md`](archive/stage-sr-ex-8.md) / [`archive/stage-sr-6.md`](archive/stage-sr-6.md)） | 历史过程文档归档与早期三关实测报告 |
 | [`uncertainties.md`](uncertainties.md) / [`formula-units.md`](formula-units.md) | 待裁定清单 / 量纲裁定台账（两份都**由人回填**） |
 | [`../THIRD-PARTY.md`](../THIRD-PARTY.md) | 第三方来源、许可与合规 |
 | [`../README.md`](../README.md) | 项目总览与三条战斗基线 |

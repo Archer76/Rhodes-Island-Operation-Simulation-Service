@@ -147,7 +147,7 @@
 
 | ID | 缺口 | 现状 | 出处 |
 |---|---|---|---|
-| E-1 | 活动侧「Python 有落点、Go 只填不用」 | 17 个键次（11 个键）已具名登记，**登记 ≠ 已修** | [enemy-mechanism-audit.md](enemy-mechanism-audit.md) 第八节 |
+| E-1 | 活动侧「Python 有落点、Go 只填不用」 | 17 个键次（11 个键）已具名登记，**登记 ≠ 已修** | [archive/enemy-mechanism-audit.md](archive/enemy-mechanism-audit.md) 第八节 |
 | E-2 | 两台引擎共同的边界 | 约 238 个键两侧都未建模（多形态、复活、反弹、无敌、蓄力、阻挡特殊规则、异常免疫等） | 同上 |
 | E-3 | 闸门拒跑的敌人行为 | `awake`（按田地病害值觉醒）、`modes`（BOSS 换弱点形态） | `rios-sim/unsupported.go` |
 | E-4 | 关卡字段 | `levelscripts` 未解析；`tile_replace_wall/road` 改写后能否站人未实机验证 | [limitations.md](limitations.md) |
@@ -156,7 +156,7 @@
 | E-7 | P3R 相性「击破值 ⇒ 倒地」未建模 | ⬜ Go 只解析参数（`TotalAttack.weak_max`／`fall_duration`）不消费，`p3r_armed` 恒为 False；**且闸门不报该行为的拒跑理由**，因此未被其它缺口拒收的计划可能得到肯定判决。先补具名占位拒判，再实现掉血累积、倒地时刻与次数；实现应以机制证据为准，Python `BreakState` 仅作参考 | [python-to-go-migration.md](python-to-go-migration.md) §12.21；9-29 日志分组列出 `p3r_armed` 681、`hp` 3、`unsupported.len` 25，总计 709 条路径记录，但汇总自报 710，尚差 1 条需核清，不能称 710 已全部归因 |
 
 逐关能否完整模拟的验收线是「机制行使计数全 > 0」，台账在
-[level-full-sim-ledger.md](level-full-sim-ledger.md)。
+[archive/level-full-sim-ledger.md](archive/level-full-sim-ledger.md)。
 
 **历史读数的边界**：该台账第九节的 562 关零差异，记录的两批「机制清单非空」均为 0。
 它不能证明 562 关所有游戏机制已完整模拟；当期清单未包含的行为也不会被零痕迹闸门发现。
@@ -197,7 +197,7 @@
 | V-1 | 敌数攻速：规则已裁，生产状态来源与动态行为仍需核验 | 当前生效的隐匿／迷彩不计，反隐令迷彩失效后计入；空中／无敌计。`dcaa7c8`／`4e6eab7` 已有固有来源与动态召唤正负回归，但外来完整状态生产及真实人物战斗仍未闭合；见 M-A3 新会话交接，不重开已裁规则 |
 | V-2 | 概率机制的结果语义 | **已裁定（2026-10-25），见下表「V-2 已裁定：适用范围」** |
 | V-3 | 怀黍离 E1–E17 | 实机观察（[verdicts-pending.md](verdicts-pending.md)） |
-| V-4 | 召唤物取哪个精英阶段 | 实机确认（[batch2-plan.md](batch2-plan.md)） |
+| V-4 | 召唤物取哪个精英阶段 | 实机确认（[archive/batch2-plan.md](archive/batch2-plan.md)） |
 | V-5 | 选环境屏两处差异（D-6） | 博士看界面 |
 
 ### V-2 已裁定：适用范围（博士 2026-10-25）
@@ -248,7 +248,7 @@
 | ID | 缺口 |
 |---|---|
 | W-1 | [limitations.md](limitations.md) 第 12 条「验证器不支持二次部署」已过期（Go 模拟器已支持，见 `c95b302`） |
-| W-2 | [limitations.md](limitations.md) 与 [batch2-plan.md](batch2-plan.md) 仍以 Python `battle/` 为「已建模」判据；Go 为主之后需要改成以占位 ID 为准 |
+| W-2 | [limitations.md](limitations.md) 与 [archive/batch2-plan.md](archive/batch2-plan.md) 仍以 Python `battle/` 为「已建模」判据；Go 为主之后需要改成以占位 ID 为准 |
 | W-3 | README「已建模的机制」一节需与第二节的占位清单对齐 |
 | W-4 | Python 参照 `stage_mul._parse_one` 遇同一条 rune 内多个 `enemy` 键时后者覆盖前者（Go 累加，正确）：FA-7 四星档 `enemy_1008_ghost` 漏乘 ×1.3，单一入口对拍 3 处 hp 差异（2530 vs 3289）即此。只影响对拍参照，不影响产品 |
 

@@ -1,0 +1,57 @@
+# R.I.O.S. 干员与核心机制生产落地台账
+
+> **文档定位**：本文件对 `rios-sim/core/implemented_operators.go` 登记的 **17 位专属机制干员**、**17 位三星库存干员**及**通用/关卡机制层**进行三态分级核定。
+> **三态判据（符合 `2026-11-14` 三层闭环纪律）**：
+> 1. **生产已闭环**：`operators.go` 已装配 `Build*SourceSpec` 且 `mechanism_gaps.go` 有效挂载 `*RemainingGapsFromSpec`；`sim.go` 主循环已挂载 Runtime 并在 tick / 攻防结算中消费；且不存在阻断常规生产规格（`BuildSpecFull` → `runSimContext`）的已知短路。
+> 2. **已接主循环但存生产断点／仅手造规格验证**：`sim.go` 已挂载 Runtime 并有逐帧/攻防调用，但在生产 `BuildSpecFull` 路径上存在未装配 `*Source`、被通用 `Active.MaxTarget=1` 覆盖、同帧双激活、账本漏记/重复计杀，或 `*RemainingGapsFromSpec` 恒返回空切片而掩盖未实现子机制。
+> 3. **仅离线内核／未接入主循环（或具名拒判）**：虽有 `*_spec.go` / `*_combat.go` 及针对 helper 的单元测试，但在 `sim.go` 主循环中无状态初始化或无逐帧/出手调用，或由门禁以 `IncompleteError` 具名拒跑。
+
+---
+
+## 一、17 位专属机制干员三态总表（对应 `core/implemented_operators.go`）
+
+| 干员 | `char_id` | 生产 `Build*SourceSpec` (`operators.go`) | 专属缺口门禁 (`mechanism_gaps.go`) | `sim.go` 主循环 Runtime 接线 | 现行状态分级 | 生产路径关键断点与静态核对事实 |
+| --- | --- | --- | --- | --- | --- | --- |
+| **黍** | `char_2025_shu` | 已接 (`:1052`) | `8b4b6ee` 误挂在祥子远程豁免分支下不可达；**工作树 `.M` 已移至独立分支 (`:301`)**，实际校验解码与未知键 | 已接 (`:1133` 部署、`:1781` tick、`:3016` 治疗/S1/S3、`:4866` 庇护/Y 减伤) | **已接主循环（含局部边界待补）** | 核心播种/庇护/传送/岁光环均在主循环工作；边界：S1 `shuSkillCells` 只平移未按朝向旋转且未预滤禁疗目标；S2/S3 `targetRange()` 缺黍扩域分支（退回基础范围）；S2 庇护未乘技能天赋倍率；攻速在 `skill.go:539` 按乘算折算。 |
+| **乌尔比安** | `char_4145_ulpia` | 已接 (`:1085` + 技能范围 `:1089`) | 已接 (`:297`)，对 S1 位移力度、S3 抛锚位移、T2 深海猎人光环返回具名 `Gap` | 已接 (`:1240` 部署、`:1783` tick、`:4860` 受击自疗、`:4356` 击杀叠层、`:842` 阻挡) | **部分闭环 + 未完项具名拒判** | T1 受击自疗（含 X 模组）、T2 击杀加攻/HP、Y 模组阻挡增伤及 S2 属性已接主循环；**因 T2 深海猎人光环在 E2 恒产出具名 `Gap`，E2 生产规格进 `runSim` 会被门禁具名拒跑**（符合不静默近似原则）。 |
+| **逻各斯** | `char_4133_logos` | 已接 (`:1060` + 技能范围 `:1064`) | 已接 (`:294`)，对 S3 弹道抑制、T1 元素条件、模组元素损伤与回技力返回具名 `Gap` | 已接 (`:1154` 部署、`:1782` tick、`:3458` T1 散播、`:3326` T2 减抗、`:2864` S2 锁定) | **已接主循环但存生产断点** | 1. **生产 S3 多目标被短路**：通用 `skillbind.go` 置 `Active.MaxTarget=1`，`skill.go:601` 优先返回 1，压过 `:615` 的 S3 多目标（手造无 `Active` 夹具未暴露）；<br>2. **T1 双重概率抽样**：生产 `operators.go:1200` 未排除逻各斯，通用 `TalentProc` 与专属 `OnAttackAfter` 会各抽一次。 |
+| **提丰** | `char_2012_typhon` | 已接 (`:1069`) | `8b4b6ee` 不可达；工作树移至 `:307`，但 **`typhonRemainingGapsFromSpec` 恒返回空切片** | 已接 (`:1203` 部署、`:1785` tick、`:3245` 破甲/停顿/模组、`:2909` S2/S3 出手) | **已接主循环但存生产断点** | 1. **S2 同帧双激活 Bug**：首次开技时 `skill.go:218` 与同帧 `typhon_sim_tick.go:21` 各调一次 `OnSkillActivate`，当帧直接跳至第 2 次开启（无限持续）；<br>2. **S2 多目标被通用 `Active.MaxTarget=1` 压成单目标重复入队**；<br>3. **S3 生产不扣弹药**：`skillbind.go` 未填 `Skill.Ammo`，`sim.go:3514` 条件不成立。 |
+| **阿斯卡纶** | `char_4132_ascln` | 已接 (`:1073`) | `8b4b6ee` 不可达；工作树移至 `:304`，但 **专属函数恒返回空切片**（通用层仍会因 `attack_speed_add` 报条件攻速缺口） | 已接 (`:1178` 部署、`:1786` tick、`:3341` 叠层、`:2603` 减速、`:4195` S3 未命中/闪避回血) | **已接主循环但存生产断点** | 1. 部署时 `sim.go:1190` 直接调 `LoadStage` 读盘；<br>2. T2 四邻高台额外攻速在 `ascln_sim_tick.go:27` 算出后丢弃；S1 充能/追袭 `cnt`、S3 嘲讽与 `-1.5s` 间隔无消费；<br>3. **S2 尸爆 `SpreadMarksOnDeath` 在生产中零调用**；<br>4. DoT 伤害未计入 `Verdict.DamageDealt` 且致死与终局重复计杀。 |
+| **塔露拉** | `char_4247_oxi` | 已接 (`:1075`) | `8b4b6ee` 不可达；工作树移至 `:313`，但 **专属函数恒返回空切片** | 已接 (`:1220` 部署、`:1784` tick、`:3313` T1 灼燃/S1 恐惧、`:4277` S2 反击、`:2891` S3 火浪) | **已接主循环但存生产断点** | 1. S2 `Charges` 仅初始化与受击扣减，无回充/SP 同步；S2 群攻被 `Active.MaxTarget=1` 拦在前面；<br>2. S3 开启时通用 `Profile.ATK` 与 `skill.go:416` 专属分支存在重复加攻；<br>3. 足迹、S2 反击、S3 火浪扣血均未计入 `Verdict.DamageDealt`。 |
+| **冻河** | `char_4244_tocka` | 已接 (`:1077`) | `8b4b6ee` 不可达；工作树移至 `:316`，但 **专属函数恒返回空切片** | 已接 (`:1251` 部署、`:1787` tick、`:3393` T2 印痕溅射、`:4217` 虚弱、`:4237` S1 屏障) | **已接主循环但存生产断点** | 1. **S2 托管开技绕过 `activate()`**：`tocka_sim_tick.go:161` 直接写 `skillActive=true; sp=0`，未设技能持续计时与弹药；<br>2. **S3 多目标被 `Active.MaxTarget=1` 短路**，且 S3 攻速与通用 `Active` 双重缩短间隔；<br>3. T2 溅射用 `math.Hypot` 而非 `num.Hypot`；DoT 漏记 `DamageDealt` 且致死重复计杀。 |
+| **国度** | `char_4246_dminon` | 已接 (`:1098` + 技能范围 `:1100`) | `8b4b6ee` 不可达；工作树移至 `:319`，但 **专属函数恒返回空切片** | 已接 (`:1265` 部署、`:1788` tick、`:2618` 模组减速、`:3286` S2 破闪避、`:2926/4245` S3 索敌与反击) | **已接主循环但存生产断点** | 1. 离场清地块后未清幸存敌人身上的 `dminonAspdDown`；<br>2. S1/S2/S3 技能 `attack_speed` 在通用 `Profile.Interval` 与 `skill.go:577-586` 专属乘算中被双重消费；<br>3. T1 DoT、T2 离场爆炸、S3 反击均漏记 `Verdict.DamageDealt`，且致死点 `Kills++` 与终局收尾重复计杀。 |
+| **圣聆初雪** | `char_1046_sbell2` | 已接 (`:1081`) | `8b4b6ee` 不可达；工作树移至 `:322`，仅把技能数字 `UnusedKeys` 转 `Gap` | 已接 (`:1287` 部署、`:1789` tick、`:2869` 禁普攻、`:3283` S3 穿抗/Y 增伤、`:4280` 受击反击寒冷) | **基础积雪与面板已接，技能专属机制未闭合** | 通用 `snow.field`（铺雪/减速/踏入法伤/满层冻结）与通用 `blessingTick`（免死自冻+范围冻敌）已工作；但 `Sbell2Runtime` 中 S1 推力/扩散/寒冷、S2 雪层 DoT/离雪寒冷、S3 诱导位移与加速落雪均只解码或空转计时，未接战斗结算。 |
+| **机械师** | `char_4230_mcnist` | 已接 (`:1103`) | `8b4b6ee` 不可达；工作树移至 `:325`，但 **专属函数恒返回空切片** | 部分已接 (`:1299` 部署、`:1790` tick、`:3420` S1 扣弹、`:4913` 屏障吸收、`:4144/4229` 战栗/虚弱) | **已接主循环但缺生产召唤入口** | 1. **生产环境无召唤物生成/部署入口**：`DeployToken` 仅在单测中被手调，生产战斗中 `Token` 恒为空，导致依赖活体召唤物的 S3 十字扩域与冲锋在生产中不触发；<br>2. S2 破盾爆破与 S3 冲锋直接调 `e.take(dmg)`，未走法抗/防御结算；<br>3. S1 按每次命中落点扣弹而非按五连射轮次扣弹。 |
+| **丰川祥子** | `char_4182_oblvns` | **未接 `SakikoSource`**（仅接 `SkillRangedExemption` 与 `ExactModuleTalent` `:852-862`） | 已接 (`:364`)；因生产未填 `SakikoSource`，模组 2/3 级恒报 `module.talent_override` 缺口 | 已接音符主循环 (`:1127` 部署、`:1780` tick、`:3042` 空射正弦、`:3272` 有目标发射、`:740` 索敌/0.2s 定时命中) | **主循环已接音符核，但生产规格未放行且三技能占位** | 1. `defaultSakikoSource()`（含 `ConsumerImplemented: true`）仅在单测手填，生产 `BuildSpecFull` 不生成该字段，故带模组进 `runSim` 必被 `IncompleteError` 拦截；<br>2. 追踪态按 `t - born >= 0.2s` 直接定时命中，未调 `sakiko_note_turn.go` 转向碰撞核；<br>3. 有目标 `launch` 与无目标 `launchSine` 混合时存在 `sakikoNoteBindings` 切片下标错位隐患；S1–S3 技能专属效果明示占位。 |
+| **隐德来希** | `char_4010_etlchi` | **未接 `EntelechiaSource`**（仅接 `FriendlyHealRestriction` 与 `ExactModuleTalent` `:856-863`） | 已接 (`:334`)；生产保留 `trait.reaper.group_attack` 与 `recovery_lifecycle` 具名缺口 | 已接 (`:1117` 部署、`:1779` 1s 脉冲自愈与 DoT、`:3257` 普攻前偷取 HP 上限、`:3483` 普攻回血、`:4938` 充盈) | **主循环已接核心机制，但生产规格默认具名拒判** | 1. `defaultEntelechiaSource()` 仅在两处测试中手填；生产 `BuildSpecFull` 会因收割者特性两项未签收缺口与模组候选缺口被 `IncompleteError` 拒跑；<br>2. 主循环 `sim.go:723` 每秒调用 `consumeEntelechiaSelfRecovery` 时硬传 `hasEffect=true`（未检查场上是否有存活萃血目标）；<br>3. 普攻前先执行 `beforeDamage` 偷取上限，早于 `enemy.take` 的无敌判定。 |
+| **望** | `char_2027_wang` | 已接 (`:1036`)，`ConsumerImplemented` 为 `false` | 通用层与 `wang_spec.go:197` 保留 `skill.summon_entity` / `trait.trap_placement` 缺口 | **未接主循环**（仅 `sim.go:2593` 预留 `e.wangSlows` 减速读取） | **仅离线原语与单测（生产具名拒判）** | 29 个 `wang_*.go` 完整实现了棋子部署、连线计层、S1 DoT、S2/S3 AOE 与库存弹药原语，但在 `sim.go` 主循环中**无任何生产调用点**；且 `wang_inventory.go`（4 跟子扣 4 弹）与 `wang_skill_runtime.go:88`（首枚跟子免费，4 跟子扣 3 弹）存在内部账目分歧。 |
+| **赤刃明霄陈** | `char_1050_chen3` | 已接 (`:1040`) | 工作树 `.M` 新增 `:310` 调用，但 **`chen3RemainingGapsFromSpec` 恒为空**（通用层仍产占位） | **未接主循环** | **仅离线状态机与单测（未接 `sim.go`）** | `chen3_combat.go` 与 `chen3_qi.go` 实现了 T2 计时、S1/S2 状态与 S3 剑气移动/右转 helper，但在 `sim.go` 中**零调用**，仅由 `chen3_*_test.go` 直接驱动 helper 测试。 |
+| **令** | `char_2023_ling` | 已接 (`:1044`) | 未挂专属缺口函数（走通用层占位） | **未接主循环** | **仅离线状态机与单测（未接 `sim.go`）** | `ling_token.go` 与 `ling_combat.go` 实现了弦惊合体、离场回技力/叠攻、S2/S3 辅助函数，但在 `sim.go` 中**零调用**。 |
+| **电弧** | `char_4195_radian` | 已接 (`:1092`) | 未挂专属缺口函数（走通用层占位） | **未接主循环** | **仅离线状态机与单测（未接 `sim.go`）** | `radian_token.go`、`radian_combat.go`、`radian_sim_tick.go` 实现了三种召唤塔库存、S1 屏障与局部帧 helper，但在 `sim.go` 中**零调用**。 |
+| **维什戴尔** | `char_1035_wisdel` | 已接 (`:1048`) | 未挂专属缺口函数（走通用层占位） | **未接主循环** | **仅离线状态机与单测（未接 `sim.go`）** | `wisdel_combat.go` 与 `wisdel_ward.go` 实现了魂灵之影伪装、余震与炸弹事件返回 helper，但在 `sim.go` 中**零调用**。 |
+
+---
+
+## 二、通用干员层与 17 位三星库存干员状态
+
+除上述 17 位专属机制干员外，引擎对全库 **460 位可部署干员**（排除 5 位预备干员后的全部常规干员，含 17 位三星干员）提供通用数据驱动支持：
+
+| 机制层级 | 生产实现文件 | 现行状态 | 覆盖范围与边界 |
+| --- | --- | --- | --- |
+| **面板折算层** | `operator.go`、`talentpanel.go` | **生产已闭环** | 覆盖全部 460 位干员：关键帧银行家舍入插值、信赖（0–100）、潜能（加算与乘算）、模组属性（`battle_equip_table.json`）、天赋常驻面板倍率（`atk`/`def`/`max_hp`）、天赋再部署时间减免（`respawn_time`）。 |
+| **通用攻速与条件攻速** | `operator_aspd.go`、`conditional_aspd.go`、`hp_aspd.go`、`count_aspd.go`、`count_module.go` | **生产已闭环** | 常驻天赋/模组攻速；未阻挡攻速 +8（5 个模组白名单）；血量阈值攻速 +10（2 个模组白名单）；攻击范围内敌数 ≥2 攻速 +12（祥子/隐德来希模组 + 2 种固有隐匿敌人 `enemy_1019_jshoot` 状态机）。 |
+| **职业特性与通用天赋** | `operator_traits.go`、`talenteffects.go`、`talentfinders.go` | **部分闭环 + 未完项拒判** | 已闭环：普攻连击、强击击、特性溅射、特性掉血、停顿、领主远程 80% 折算、冲锋手击杀回费与撤退返还实付费、部署初始技力、确定性概率暴击/额外治疗（`prob_rng.go`）、圣山祝福免死、团队/回血光环、层数护盾、编队初费（`costbonus.go`）。未闭环特性由 `traitMechanismGaps` 具名拒判。 |
+| **通用技能绑定（15 键表）** | `skillmeta.go`、`skilleffects.go`、`skillbind.go`、`skill.go`、`skill_self_heal.go`、`skill_range.go` | **17 位三星干员已闭环；复杂键具名拒判** | 15 个共享黑板键（`atk`/`def`/`attack_speed`/`max_hp`/`base_attack_time`/`atk_scale`/`times`/`max_target`/`cost`/`hp_ratio`/`sp`/`prob`/`damage_type` 等）、3 个瞬发自疗技能（`skcom_heal_self[1/2/3]`）、2 个精确扩域技能（斑点 S1 / 耀骑士临光 S1）已接通；其余 900+ 复杂技能键由 `skillMechanismGaps` 拦截。 |
+
+---
+
+## 三、关卡机制与敌方状态内核三态表
+
+| 模块 / 机制 | 生产实现文件 | 现行状态 | 说明 |
+| --- | --- | --- | --- |
+| **怀黍离田地与天桩链** (`huai_shu_li.farmland`) | `mech/huai_shu_li.go`、`mechspec.go`、`enemy_mech.go` | **生产已闭环** | 田地病害三量（缓存/最大/实际）、连通域分割、泵站、清水探针、部署瞬间环境伤害、天桩 4 跳召唤链（含出怪表天桩-乙）、敌方技能「污」及重生明识形态（`enterPm2`）。 |
+| **积雪铺场** (`snow.field`) | `mech/snow.go`、`snowspec.go` | **基础已闭环（S2 扩展未移植）** | 积雪周期铺场、四正四对角邻居扩散、减速、踏入法伤、满层冻结已闭环；圣聆初雪 S2 的技能扩散上限与雪格 DoT 在 `mech/snow.go:330-349` 置零未接。 |
+| **链式跳跃骨架** (`chain`) | `mech/chain.go` | **仅单测骨架（未接生产）** | `init()` 注册 `"chain"`，仅实现第 1、2 跳，第 3 跳返回 `ErrJumpUndetermined`，未实现任何帧钩子，`mechspec.go` 不产出该机制。 |
+| **关卡难度属性与黑板乘数** | `stagemul.go`、`stagemul_bb.go` | **生产已闭环** | `enemy_attribute_mul` / `ebuff_attribute` 属性乘数，以及四星/六星档 `enemy_talent_blackb_mul` / `enemy_skill_blackb_mul` 黑板乘数 + 重跑 `DeriveBlackboardFields()` 均已接通 `spawns.go`。 |
+| **元素损伤内核** | `element.go` | **仅塔露拉灼燃局部触发，未通用闭环** | 523 行状态机含 5 元素与两列爆发表，但生产仅 `sim.go:3345-3355` 塔露拉普攻调用 `elemFire` 记录 5s 爆发窗口；爆发表伤害/凋亡/神经/溟痕效果与冷却推进均未接主循环。 |
+| **控制与异常状态独立内核** | `control.go`、`fear.go`、`palsy.go`、`resist.go`、`fragile.go`、`stealth.go`、`refraction.go` | **仅单测内核（生产零调用）** | 7 个文件均已完成独立函数/状态机编写与单元测试，但在 `sim.go` 生产主循环中**零调用**（主循环仍使用 `sim.go` 内置的简单 `stunTimer`/`freezeTimer`/`coldTimer`/`fearTimer` 计时器）。 |

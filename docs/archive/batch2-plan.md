@@ -1,7 +1,7 @@
 # 批次二工作计划：六个大件各自缺什么
 
 > 阶段 7（练度前十干员的战斗建模）的批次二。批次一（八项轻机制）已完成，
-> 见 [`roadmap.md`](roadmap.md)。本文件是**动手前的盘点**：先看清哪名干员需要
+> 见 [`../roadmap.md`](../roadmap.md)。本文件是**动手前的盘点**：先看清哪名干员需要
 > 哪一件、原文怎么写、数据层够不够，再决定怎么建。
 >
 > 复现审计：`python _proto/batch2_audit.py`（关键词捞线索）、
@@ -302,7 +302,7 @@ SELECT ... WHERE char_id=? AND kind='phase' AND phase=0                    -- �
 
 ## 元素损伤
 
-**清单已起，见 [`docs/elemental-damage-gaps.md`](elemental-damage-gaps.md)（2026-09-18）。**
+**清单已起，见 [`docs/element-damage.md`](../element-damage.md)（原名 `docs/elemental-damage-gaps.md`，2026-09-18）。**
 
 一句话结论：**本批的元素损伤范围是空的**——十位干员**及其召唤物**，技能与天赋的
 描述与黑板里**一条都没有**。检索方法本身先做过自检（同词在全库命中 49 条），

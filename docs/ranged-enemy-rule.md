@@ -90,7 +90,7 @@ if e.alive and not e.leaked and not e.pending_reborn \
 
 1. **即便在旧读法下，那些"余量 79% / 92%"的结论也已经不成立**——它们写在
    15:41，其后的改动已使之失效。承载它们的 `docs/srx8-solution.md` 已按
-   「被取代的方案一律删除」删掉，现行答案见 [srx8-qi-solution.md](srx8-qi-solution.md)。
+   「被取代的方案一律删除」删掉，现行答案见 [archive/srx8-qi-solution.md](archive/srx8-qi-solution.md)。
 2. 新读法下敌人不再堆在停点上挨打，**SR-EX-8 的难度重心整个变了**：原先
    "让 BOSS 停在覆盖范围里"的整套思路建立在敌人站桩上，已随之失效。
 
@@ -100,7 +100,7 @@ if e.alive and not e.leaked and not e.pending_reborn \
 > 它们的胜利只在「BOSS 从不换相性」这种虚构读法下成立；在博士确认的
 > 「**每倒地一次换一次**、且**免疫 = 该类型伤害归零**」下，两个方案都是
 > 31 杀 3 漏 / 22 杀 4 漏，**失败**。
-> 现行答案是**剑气四人组**，见 [srx8-qi-solution.md](srx8-qi-solution.md)。
+> 现行答案是**剑气四人组**，见 [archive/srx8-qi-solution.md](archive/srx8-qi-solution.md)。
 
 `tools/run_srx8.py` 里那四个内置方案是旧的；`tools/export_srx8.py` 的候选
 （五人主方案 / 四人压人数方案，带阿斯卡纶）在新规则下**跑得出来**：

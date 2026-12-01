@@ -82,7 +82,7 @@ python tools/rebuild_data.py --list     # 逐项列出来源 / 耗时 / 是否�
 | `data/ranges.json` | prts.wiki 的 `Widget:Range/<代号>`（代号取自 akdb 的 `attack_range.range_id`） | **是** | 否 | 约 1~2 分钟 | **两档分开**：「源上没有」记 `not_on_source`、**不进失败计数**（等上游补）；「解析不出」才算失败（我们改解析）。两类都**逐条列出、不截断** |
 | `data/operbox/` | **玩家自己从 MAA 导出的文件** | — | — | — | **不可重建**。缺了名册退档，但不是错误 |
 | `data/skland/` | 森空岛 API（练度＋模组） | 是 | **要登录态** | — | **不可离线重建**。见本文件 §二 第 7 条 |
-| `data/gamedata/` | 镜像 `Kengxxiao/ArknightsGameData`（`excel/` 只有这个镜像有）；关卡地图/路线/波次走 map.ark-nights.com | 是 | 否 | 首次几十 MB | ★ **它不是一个"要抓取脚本重建"的东西**，而是**按需缓存**——访问哪个键就落哪一份（`ak_tactic/gamedata/source.py` 的 `level()` → `fetch_json` → `_write_cache`）。**没有重建命令**，但它**会因被访问而增长**，而增长会改变"按目录枚举"的判据口径。⇒ **重建报告里要报它当前有多少份**，别写"共 N 份"当成不变量 |
+| `data/gamedata/` | 镜像 `Kengxxiao/ArknightsGameData`（`excel/` 只有这个镜像有）；关卡地图/路线/波次走 map.ark-nights.com | 是 | 否 | 首次几十 MB | ★ **需区分「玩家按需缓存」与「工程批量补齐」两条路径**：① 在日常查询或玩家 Go TUI 准备流程（`setup.go:522-544` 四步 `--only`）中，逐关地图默认是**按需缓存**——访问哪个键就落哪一份（`ak_tactic/gamedata/source.py` 的 `level()` → `fetch_json` → `_write_cache`）；② 在全量工程重建（`tools/rebuild_data.py:79-121` 或 `python -m ak_tactic cache --fetch-gamedata --fetch-levels`）中，脚本支持一次性拉取 8 张核心 `excel/` 源表并按本地关卡索引批取逐关 JSON。注意：目录文件数会随按需访问而增长，因此**重建报告里要报它当前有多少份**，不能把本地缓存目录当成上游权威全量清单 |
 
 ### 5.2 三条纪律
 
@@ -208,7 +208,7 @@ python tools/rebuild_data.py --list     # 逐项列出来源 / 耗时 / 是否�
 | 判据 | 怎么读 | 现读（2026-09-27） |
 | --- | --- | --- |
 | 游戏数据 | 上游 `excel/data_version.txt` ↔ 我们 `akdb.sqlite` 的 `meta.data_version` | 两边都是 `VersionControl:77.4.0` ⇒ 一致 |
-| 数据包 | `api.github.com/repos/Archer76/rios-data/releases/latest` 的 `tag_name` ↔ `data/datapack.json` 的 `pack` | 都是 `data-v0.1.0` ⇒ 一致 |
+| 数据包 | `api.github.com/repos/Archer76/rios-data/releases/latest` 的 `tag_name` ↔ `data/datapack.json` 的 `pack` | 都是 `act55side` ⇒ 一致 |
 
 一条命令看全部（读得动、不动手）：
 

@@ -26,8 +26,8 @@
 | --- | --- | --- |
 | **面板层** | **全部 460 位可部署干员**（`character_table.json` 的 `char_` 段 458 ＋ 补丁 2） | 等级插值 ＋ 信赖 ＋ 潜能 ＋ 模组 → `base`／`trust_bonus`／`potential_bonus`／`module_bonus`／`total` 五份 ＋ 攻速三字段，与参照实现**逐字段一致**。**两栏不同口径，跨栏不可比**：真实练度 **679 次折算**＝fixtures 20 位深扫 **468** ＋ 账号名册 **211** 位；合成练度 **1324 次折算**＝`akdb` 的 `char_` 段**全量 460 位** |
 | **干员规格层** | **全部 460 位** | 每人 33 个键（含条件键的存在性）逐位一致：64 / 64 人次 |
-| **天赋机制层** | **按机制建，不按干员** | 已建模的机制见下 |
-| **技能效果层** | **未搬** | `operators[].skill`／`active` 具名 `unported`，见 [`docs/go-selfsufficiency.md`](docs/go-selfsufficiency.md) 第三节 |
+| **天赋机制层** | **按机制建，不按干员** | 已建模的机制见下，逐位干员与机制的三态核定见 [`docs/operator-status-ledger.md`](docs/operator-status-ledger.md) |
+| **技能效果层** | **15 键通用表 + 单干员专属模块** | 17 位三星干员通用技能与多名为专属干员已接通；未识别或未消费键由 `mechanism_placeholders` 具名拒判，详见 [`docs/operator-status-ledger.md`](docs/operator-status-ledger.md) 与 [`docs/go-selfsufficiency.md`](docs/go-selfsufficiency.md) |
 
 ⚠ **看清「实现覆盖面」与「判据取证面」是两件事**：实现是通用的、不按名册枚举，
 **460 位都在里**；判据现在也盖到了**全部 460 位**，但是**两栏、两类口径**：
@@ -56,7 +56,7 @@
 
 | 类 | 已验收的清单 |
 | --- | --- |
-| **主线 · 第 0～10 章** | **108 关全部**（`main_00-01` … `main_10-15`，不含 `#f#` 突袭档）：**同一把尺子下一次跑完** —— `108 / 108 关逐字段一致`、`593 只敌人逐字段一致`；逐章读数、口径总表与未核清单见 [`docs/mainline-chapter-audit.md`](docs/mainline-chapter-audit.md) |
+| **主线 · 第 0～10 章** | **108 关全部**（`main_00-01` … `main_10-15`，不含 `#f#` 突袭档）：**同一把尺子下一次跑完** —— `108 / 108 关逐字段一致`、`593 只敌人逐字段一致`；逐章读数、口径总表与未核清单见 [`docs/archive/mainline-chapter-audit.md`](docs/archive/mainline-chapter-audit.md) |
 | **活动 · 怀黍离**（`act31side`） | **19 关全部**：`01`～`09`、`ex01`～`ex08`、`tr01`、`tr02`（另含 `ex08` 突袭档 `#f#`） |
 | 回归基线 | `1-7`、`SR-6`、`SR-EX-8` 三条（见「快速开始」） |
 
@@ -195,7 +195,7 @@ python -m ak_tactic tui      # 需要 textual
 27 套「Go vs Python 逐字段对拍」是这次迁移的回归网。它保留下来作**对照与排障**用，
 不再随安装包发布。迁移的施工图、逐屏状态、每一处分道扬镳的登记与未核项见
 [`docs/python-to-go-migration.md`](docs/python-to-go-migration.md)；旧界面的原始方案与裁定见
-[`docs/tui-plan.md`](docs/tui-plan.md)。
+[`docs/archive/tui-plan.md`](docs/archive/tui-plan.md)。
 
 ## 快速开始
 
@@ -376,27 +376,41 @@ ak-tactic/
 > `tools/` 与 `docs/` 里的**内部件**（一次性探针、逐轮审计仪器、在建台账）不进本仓库。
 > 所以你在别处看到的 `tools/xxx.py` 引用，不一定能在克隆里找到——那是有意为之，不是漏了。
 
-## 文档导航
+## 文档导航（三层架构）
+
+本仓库文档按 **「现行系统与生产契约」**、**「验收与基线读数」**、**「历史迁移与过程归档（`docs/archive/`）」** 三层切分：
+
+### 一、现行系统与生产契约（日常开发与重构评估首选）
 
 | 想了解 | 看哪份 |
 | --- | --- |
-| 怎么用命令行、退出码与参数 | [`docs/cli.md`](docs/cli.md)、[`docs/interfaces.md`](docs/interfaces.md) |
+| **双栈架构、主循环 30Hz 帧序与核心耦合点（补丁 vs 重构基准）** | [`docs/architecture.md`](docs/architecture.md) |
+| **17 位专属干员、三星干员与机制层的三态落地台账** | [`docs/operator-status-ledger.md`](docs/operator-status-ledger.md) |
+| **全部对外接口（Go 界面/引擎协议、19 个 CLI 命令、环境变量）** | [`docs/interfaces.md`](docs/interfaces.md)、[`docs/cli.md`](docs/cli.md) |
+| **全部数据源、按需缓存 vs 批量重建纪律** | [`docs/data-sources.md`](docs/data-sources.md)、[`docs/prts-wiki.md`](docs/prts-wiki.md)、[`docs/gamedata.md`](docs/gamedata.md) |
 | 两个本地库的结构与为什么分成两个 | [`docs/database.md`](docs/database.md)、[`docs/operator-db.md`](docs/operator-db.md)、[`docs/enemy-db.md`](docs/enemy-db.md) |
-| 两条数据源的实测结论与坑 | [`docs/prts-wiki.md`](docs/prts-wiki.md)、[`docs/gamedata.md`](docs/gamedata.md) |
-| **全部数据源与来源台账** | [`docs/data-sources.md`](docs/data-sources.md) |
-| 元素损伤（元素值 / 爆条 / 两列爆发效果） | [`docs/element-damage.md`](docs/element-damage.md)、[`docs/mechanics-dictionary.md`](docs/mechanics-dictionary.md) |
-| 闸门条目 × Go 落地状态（静态盘点，含两类假信号） | [`docs/gate-inventory.md`](docs/gate-inventory.md) |
-| 正文怎么编译成公式项 | [`docs/formula-model.md`](docs/formula-model.md)、[`docs/formula-maintenance.md`](docs/formula-maintenance.md)、[`docs/enemy-formula.md`](docs/enemy-formula.md) |
-| 公式取源对照与量纲 | [`docs/formula-sources.md`](docs/formula-sources.md)、[`docs/formula-units.md`](docs/formula-units.md) |
-| 地图机制、关卡环境与装置 | [`docs/mechanics.md`](docs/mechanics.md)、[`docs/environment.md`](docs/environment.md)、[`docs/activity.md`](docs/activity.md) |
-| 终端界面的方案与裁定 | [`docs/tui-plan.md`](docs/tui-plan.md) |
-| 关卡数据与解法记录 | [`docs/stage-1-7.md`](docs/stage-1-7.md)、[`docs/stage-sr-6.md`](docs/stage-sr-6.md)、[`docs/stage-sr-ex-8.md`](docs/stage-sr-ex-8.md)、[`docs/srx8-qi-solution.md`](docs/srx8-qi-solution.md)、[`docs/real-run-srx8.md`](docs/real-run-srx8.md)、[`docs/mainline-stages.md`](docs/mainline-stages.md) |
-| 具体干员／敌人的机制口径 | [`docs/wang-mechanics.md`](docs/wang-mechanics.md)、[`docs/ranged-enemy-rule.md`](docs/ranged-enemy-rule.md)、[`docs/squad-skill-audit.md`](docs/squad-skill-audit.md)、[`docs/enemies-sr-ex-8.md`](docs/enemies-sr-ex-8.md) |
-| 实施进度与任务拆分 | [`docs/roadmap.md`](docs/roadmap.md)、[`docs/batch2-plan.md`](docs/batch2-plan.md) |
-| **判据怎么退出「实时对拍 Python」**（冻结基线：逐套状态、四种态、信任模型） | [`docs/golden-baseline.md`](docs/golden-baseline.md) |
-| **整闸在某一棵树上的读数**（树／仪器／输入／结果四件套） | [`docs/gate-readings.md`](docs/gate-readings.md) |
-| Go 自足进度与「哪一层已搬」 | [`docs/go-selfsufficiency.md`](docs/go-selfsufficiency.md) |
-| 还没定的事、还在猜的事 | [`docs/uncertainties.md`](docs/uncertainties.md)、[`docs/limitations.md`](docs/limitations.md) |
+| 正文怎么编译成公式项、取源对照与量纲 | [`docs/formula-model.md`](docs/formula-model.md)、[`docs/formula-maintenance.md`](docs/formula-maintenance.md)、[`docs/enemy-formula.md`](docs/enemy-formula.md)、[`docs/formula-sources.md`](docs/formula-sources.md)、[`docs/formula-units.md`](docs/formula-units.md) |
+| 地图机制、关卡环境、元素损伤与机制词典 | [`docs/mechanics.md`](docs/mechanics.md)、[`docs/environment.md`](docs/environment.md)、[`docs/activity.md`](docs/activity.md)、[`docs/element-damage.md`](docs/element-damage.md)、[`docs/mechanics-dictionary.md`](docs/mechanics-dictionary.md) |
+| 主线关卡分层分母与远程敌人规则 | [`docs/mainline-stages.md`](docs/mainline-stages.md)、[`docs/ranged-enemy-rule.md`](docs/ranged-enemy-rule.md) |
+| 单干员机制补全工作流与各干员专项机制规格 | [`docs/operator-mechanics-workflow.md`](docs/operator-mechanics-workflow.md)、[`docs/wang-mechanics.md`](docs/wang-mechanics.md)、[`docs/ling-mechanics.md`](docs/ling-mechanics.md)、[`docs/wisdel-mechanics.md`](docs/wisdel-mechanics.md)、[`docs/chen3-mechanics.md`](docs/chen3-mechanics.md) 及 `docs/char_*-mechanics.md` |
+| 实施缺口路线图、待裁定清单与已知局限 | [`docs/roadmap.md`](docs/roadmap.md)、[`docs/uncertainties.md`](docs/uncertainties.md)、[`docs/limitations.md`](docs/limitations.md) |
+
+### 二、验收与基线读数（保留仪器身份与分母边界）
+
+> **验收铁律**：`闸门放行 ≠ 判决一致 ≠ 机制实际行使`；`当前 Go 与冻结 Go 一致` 仅证明已覆盖样本未漂移，不自动证明机制正确。
+
+| 想了解 | 看哪份 |
+| --- | --- |
+| 冻结基线（逐套状态、四种态、信任模型） | [`docs/golden-baseline.md`](docs/golden-baseline.md) |
+| 整闸在具体树上的读数（树／仪器／输入／结果四件套） | [`docs/gate-readings.md`](docs/gate-readings.md) |
+| Go 自足进度、闸门条目与静态盘点 | [`docs/go-selfsufficiency.md`](docs/go-selfsufficiency.md)、[`docs/gate-inventory.md`](docs/gate-inventory.md) |
+
+### 三、历史迁移与过程归档（`docs/archive/`，只读留存）
+
+| 想了解 | 看哪份 |
+| --- | --- |
+| **历史过程文档总索引**（旧 TUI 方案、批次二记录、各期关卡扫表、专项审计与退役 SR 基线） | [`docs/archive/README.md`](docs/archive/README.md) |
+| Python → Go 迁移施工与分道扬镳台账 | [`docs/python-to-go-migration.md`](docs/python-to-go-migration.md) |
 
 ## 已知局限
 
