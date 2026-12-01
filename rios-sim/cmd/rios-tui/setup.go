@@ -528,7 +528,8 @@ func runRebuildData(py string) int {
 	}
 	root := filepath.Dir(filepath.Dir(script))
 	only := strings.Join(playerSteps, ",")
-	pf := filepath.Join(os.TempDir(), fmt.Sprintf("rios-progress-%d.jsonl", os.Getpid()))
+	pf := filepath.Join("./temp", fmt.Sprintf("rios-progress-%d.jsonl", os.Getpid()))
+	_ = os.MkdirAll(filepath.Dir(pf), 0o755)
 	defer func() { _ = os.Remove(pf) }()
 
 	fmt.Println()

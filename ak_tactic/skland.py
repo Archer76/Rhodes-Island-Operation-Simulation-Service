@@ -158,7 +158,7 @@ def request_headers() -> dict[str, str]:
     h["dId"] = current_did()
     return h
 
-DEFAULT_HOME = Path(os.environ.get("SKLAND_HOME") or Path.home() / ".skland")
+DEFAULT_HOME = Path(__file__).resolve().parents[1] / "data" / "skland"
 DEFAULT_DATA = Path(__file__).resolve().parents[1] / "data" / "skland"
 
 

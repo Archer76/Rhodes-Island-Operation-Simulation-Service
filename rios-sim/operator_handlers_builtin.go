@@ -1,0 +1,798 @@
+package main
+
+import (
+	"fmt"
+	"math"
+
+	"rios-sim/mechanisms"
+)
+
+func init() {
+	// 按主循环 5.6 既有帧内顺序注册：先注册已接主循环的 Ticker，再注册其余仅规格干员。
+	registerOperatorHandler(entelechiaHandler{})
+	registerOperatorHandler(sakikoHandler{})
+	registerOperatorHandler(shuHandler{})
+	registerOperatorHandler(logosHandler{})
+	registerOperatorHandler(ulpiaHandler{})
+	registerOperatorHandler(asclnHandler{})
+	registerOperatorHandler(typhonHandler{})
+	registerOperatorHandler(oxiHandler{})
+	registerOperatorHandler(tockaHandler{})
+	registerOperatorHandler(dminonHandler{})
+	registerOperatorHandler(sbell2Handler{})
+	registerOperatorHandler(mcnistHandler{})
+	registerOperatorHandler(wangHandler{})
+	registerOperatorHandler(chen3Handler{})
+	registerOperatorHandler(lingHandler{})
+	registerOperatorHandler(wisdelHandler{})
+	registerOperatorHandler(radianHandler{})
+}
+
+type entelechiaHandler struct{}
+
+func (entelechiaHandler) CharID() string { return "char_4010_etlchi" }
+func (entelechiaHandler) Tick(ops []*operator, enemies []*enemy, dt, t float64, spec *Spec, verdict *Verdict) {
+	entelechiaTick(ops, dt, t, verdict)
+}
+func (entelechiaHandler) MaxTarget(o *operator) (int, bool) {
+	return 99, true
+}
+
+type sakikoHandler struct{}
+
+func (sakikoHandler) CharID() string { return "char_4182_oblvns" }
+func (sakikoHandler) Tick(ops []*operator, enemies []*enemy, dt, t float64, spec *Spec, verdict *Verdict) {
+	sakikoTick(ops, enemies, dt, t, verdict)
+}
+
+type wangHandler struct{}
+
+func (wangHandler) CharID() string { return "char_2027_wang" }
+func (wangHandler) BuildSource(out *OperatorOut, st *OperatorStats, row DeployRow, skillLevel int) error {
+	src, err := buildWangSourceSpec(st, row.Skill, skillLevel)
+	out.WangSource = src
+	return err
+}
+
+type chen3Handler struct{}
+
+func (chen3Handler) CharID() string { return chen3CharID }
+func (chen3Handler) BuildSource(out *OperatorOut, st *OperatorStats, row DeployRow, skillLevel int) error {
+	src, err := buildChen3SourceSpec(st, row.Skill, skillLevel)
+	out.Chen3Source = src
+	return err
+}
+func (chen3Handler) RemainingGaps(op OperatorSpec, instance int) []mechanisms.Gap {
+	if op.Chen3Source != nil && op.Chen3Source.ConsumerImplemented {
+		return chen3RemainingGapsFromSpec(op.Chen3Source, op.Name, instance)
+	}
+	return nil
+}
+
+type lingHandler struct{}
+
+func (lingHandler) CharID() string { return "char_2023_ling" }
+func (lingHandler) BuildSource(out *OperatorOut, st *OperatorStats, row DeployRow, skillLevel int) error {
+	src, err := buildLingSourceSpec(st, row.Skill, skillLevel)
+	out.LingSource = src
+	return err
+}
+
+type wisdelHandler struct{}
+
+func (wisdelHandler) CharID() string { return "char_1035_wisdel" }
+func (wisdelHandler) BuildSource(out *OperatorOut, st *OperatorStats, row DeployRow, skillLevel int) error {
+	src, err := buildWisdelSourceSpec(st, row.Skill, skillLevel)
+	out.WisdelSource = src
+	return err
+}
+
+type shuHandler struct{}
+
+func (shuHandler) CharID() string { return "char_2025_shu" }
+func (shuHandler) BuildSource(out *OperatorOut, st *OperatorStats, row DeployRow, skillLevel int) error {
+	src, err := buildShuSourceSpec(st, row.Skill, skillLevel)
+	out.ShuSource = src
+	return err
+}
+func (shuHandler) RemainingGaps(op OperatorSpec, instance int) []mechanisms.Gap {
+	if op.ShuSource != nil && op.ShuSource.ConsumerImplemented {
+		return shuRemainingGapsFromSpec(op.ShuSource, op.Name, instance)
+	}
+	return nil
+}
+func (shuHandler) Tick(ops []*operator, enemies []*enemy, dt, t float64, spec *Spec, verdict *Verdict) {
+	shuTick(ops, enemies, dt, t, spec, verdict)
+}
+func (shuHandler) OnSkillActivate(op *operator, t float64, passive bool, verdict *Verdict) {
+	if verdict != nil {
+		verdict.Events = append(verdict.Events, Event{
+			T: t, Kind: "shu_skill_start", Who: op.spec.Name,
+		})
+	}
+	if op.shuState != nil && !passive && op.shuState.Config.Slot == 1 && op.shuState.Charges < op.shuState.Config.S1Charges {
+		op.shuState.Charges++
+	}
+}
+func (shuHandler) ModifyInterval(o *operator, cur float64) float64 {
+	if o.shuState != nil && o.skillActive && o.shuState.Config.Slot == 2 {
+		return cur + shuS2SpecialIntervalBonus
+	}
+	return cur
+}
+
+type asclnHandler struct{}
+
+func (asclnHandler) CharID() string { return "char_4132_ascln" }
+func (asclnHandler) BuildSource(out *OperatorOut, st *OperatorStats, row DeployRow, skillLevel int) error {
+	src, err := buildAsclnSourceSpec(st, row.Skill, skillLevel)
+	out.AsclnSource = src
+	return err
+}
+func (asclnHandler) RemainingGaps(op OperatorSpec, instance int) []mechanisms.Gap {
+	if op.AsclnSource != nil && op.AsclnSource.ConsumerImplemented {
+		return asclnRemainingGapsFromSpec(op.AsclnSource, op.Name, instance)
+	}
+	return nil
+}
+func (asclnHandler) Tick(ops []*operator, enemies []*enemy, dt, t float64, spec *Spec, verdict *Verdict) {
+	asclnSimTick(ops, enemies, dt, t, spec, verdict)
+}
+func (asclnHandler) MaxTarget(o *operator) (int, bool) {
+	return 99, true
+}
+
+type logosHandler struct{}
+
+func (logosHandler) CharID() string { return "char_4133_logos" }
+func (logosHandler) BuildSource(out *OperatorOut, st *OperatorStats, row DeployRow, skillLevel int) error {
+	src, err := buildLogosSourceSpec(st, row.Skill, skillLevel)
+	if err != nil {
+		return err
+	}
+	if err := attachLogosSkillRange(src, row.Direction, row.Position); err != nil {
+		return fmt.Errorf("%s（%s）的技能范围：%v", row.Operator, row.Entry.CharID, err)
+	}
+	out.LogosSource = src
+	return nil
+}
+func (logosHandler) RemainingGaps(op OperatorSpec, instance int) []mechanisms.Gap {
+	if op.LogosSource != nil && op.LogosSource.ConsumerImplemented {
+		return logosRemainingGapsFromSpec(op.LogosSource, op.Name, instance)
+	}
+	return nil
+}
+func (logosHandler) TargetRange(o *operator) ([][2]int, bool) {
+	if o.skillActive && o.spec.LogosSource != nil && len(o.spec.LogosSource.SkillRangeAbsCells) > 0 {
+		return o.spec.LogosSource.SkillRangeAbsCells, true
+	}
+	return nil, false
+}
+func (logosHandler) Tick(ops []*operator, enemies []*enemy, dt, t float64, spec *Spec, verdict *Verdict) {
+	logosTick(ops, enemies, dt, t, verdict)
+}
+func (logosHandler) MaxTarget(o *operator) (int, bool) {
+	if o.logosState != nil && o.skillActive && o.logosState.Config.Slot == 3 && o.logosState.Config.S3MaxTarget > 0 {
+		return o.logosState.Config.S3MaxTarget, true
+	}
+	return 0, false
+}
+func (logosHandler) ModifyRES(o *operator, cur float64) float64 {
+	if o.logosState != nil && o.skillActive && o.logosState.Config.Slot == 2 {
+		return cur + o.logosState.Config.S2MagicRes
+	}
+	return cur
+}
+
+type typhonHandler struct{}
+
+func (typhonHandler) CharID() string { return typhonCharID }
+func (typhonHandler) BuildSource(out *OperatorOut, st *OperatorStats, row DeployRow, skillLevel int) error {
+	src, err := buildTyphonSourceSpec(st, row.Skill, skillLevel)
+	out.TyphonSource = src
+	return err
+}
+func (typhonHandler) RemainingGaps(op OperatorSpec, instance int) []mechanisms.Gap {
+	if op.TyphonSource != nil && op.TyphonSource.ConsumerImplemented {
+		return typhonRemainingGapsFromSpec(op.TyphonSource, op.Name, instance)
+	}
+	return nil
+}
+func (typhonHandler) Tick(ops []*operator, enemies []*enemy, dt, t float64, spec *Spec, verdict *Verdict) {
+	typhonSimTick(ops, enemies, dt, t, spec, verdict)
+}
+func (typhonHandler) MaxTarget(o *operator) (int, bool) {
+	if o.typhonRuntime != nil && o.skillActive && o.typhonRuntime.Config.Slot == 2 {
+		return 2, true
+	}
+	return 0, false
+}
+func (typhonHandler) OnSkillActivate(op *operator, t float64, passive bool, verdict *Verdict) {
+	if op.typhonRuntime != nil {
+		op.typhonRuntime.OnSkillActivate(t, op, nil, verdict)
+		op.typhonRuntime.LastSkillActive = true
+	}
+}
+func (typhonHandler) ModifyInterval(o *operator, cur float64) float64 {
+	if o.typhonRuntime != nil && o.skillActive && o.typhonRuntime.Config.Slot == 3 && o.typhonRuntime.Config.S3BaseAttackTime > 0 {
+		return o.typhonRuntime.Config.S3BaseAttackTime
+	}
+	return cur
+}
+
+type oxiHandler struct{}
+
+func (oxiHandler) CharID() string { return oxiCharID }
+func (oxiHandler) BuildSource(out *OperatorOut, st *OperatorStats, row DeployRow, skillLevel int) error {
+	src, err := buildOxiSourceSpec(st, row.Skill, skillLevel)
+	out.OxiSource = src
+	return err
+}
+func (oxiHandler) RemainingGaps(op OperatorSpec, instance int) []mechanisms.Gap {
+	if op.OxiSource != nil && op.OxiSource.ConsumerImplemented {
+		return oxiRemainingGapsFromSpec(op.OxiSource, op.Name, instance)
+	}
+	return nil
+}
+func (oxiHandler) Tick(ops []*operator, enemies []*enemy, dt, t float64, spec *Spec, verdict *Verdict) {
+	oxiSimTick(ops, enemies, dt, t, spec, verdict)
+}
+func (oxiHandler) DamageType(o *operator) (string, bool) {
+	return "MAGIC", true
+}
+func (oxiHandler) MaxTarget(o *operator) (int, bool) {
+	if o.oxiRuntime != nil && o.oxiRuntime.BuffStacks > 0 {
+		if n := len(o.blocking); n > 1 {
+			return n, true
+		}
+	}
+	return 0, false
+}
+func (oxiHandler) ModifyATK(o *operator, cur float64) float64 {
+	if o.oxiRuntime != nil && o.oxiRuntime.Config != nil {
+		if o.oxiRuntime.BuffStacks > 0 {
+			cur += float64(o.oxiRuntime.BuffStacks) * o.oxiRuntime.Config.S2Atk * o.spec.ATK
+		}
+		if o.skillActive && o.oxiRuntime.Config.Slot == 3 {
+			cur += o.oxiRuntime.Config.S3Atk * o.spec.ATK
+		}
+	}
+	return cur
+}
+func (oxiHandler) ModifyDEF(o *operator, cur float64) float64 {
+	if o.oxiRuntime != nil && o.oxiRuntime.Config != nil && o.oxiRuntime.BuffStacks > 0 {
+		cur += float64(o.oxiRuntime.BuffStacks) * o.oxiRuntime.Config.S2Def * o.spec.DEF
+	}
+	return cur
+}
+
+type tockaHandler struct{}
+
+func (tockaHandler) CharID() string { return tockaCharID }
+func (tockaHandler) BuildSource(out *OperatorOut, st *OperatorStats, row DeployRow, skillLevel int) error {
+	src, err := buildTockaSourceSpec(st, row.Skill, skillLevel)
+	out.TockaSource = src
+	return err
+}
+func (tockaHandler) RemainingGaps(op OperatorSpec, instance int) []mechanisms.Gap {
+	if op.TockaSource != nil && op.TockaSource.ConsumerImplemented {
+		return tockaRemainingGapsFromSpec(op.TockaSource, op.Name, instance)
+	}
+	return nil
+}
+func (tockaHandler) Tick(ops []*operator, enemies []*enemy, dt, t float64, spec *Spec, verdict *Verdict) {
+	tockaSimTick(ops, enemies, dt, t, spec, verdict)
+}
+func (tockaHandler) MaxTarget(o *operator) (int, bool) {
+	if o.tockaRuntime != nil && o.skillActive && o.tockaRuntime.Config.Slot == 3 && o.tockaRuntime.Config.S3AttackMaxTarget > 0 {
+		return o.tockaRuntime.Config.S3AttackMaxTarget, true
+	}
+	return 0, false
+}
+func (tockaHandler) AtkScale(o *operator) (float64, bool) {
+	if o.tockaRuntime != nil && o.skillActive && o.tockaRuntime.Config.Slot == 3 && o.tockaRuntime.Config.S3AttackAtkScale > 0 {
+		return o.tockaRuntime.Config.S3AttackAtkScale, true
+	}
+	return 0, false
+}
+func (tockaHandler) ModifyATK(o *operator, cur float64) float64 {
+	if o.tockaRuntime != nil {
+		cur += o.spec.ATK * o.tockaRuntime.SelfAtkModifier()
+	}
+	return cur
+}
+func (tockaHandler) ModifyInterval(o *operator, cur float64) float64 {
+	if o.tockaRuntime != nil && o.skillActive && o.tockaRuntime.Config.Slot == 3 {
+		if aspd := o.tockaRuntime.Config.S3AttackSpeed; aspd != 0 {
+			cur *= 100 / math.Max(aspdMin, 100+aspd)
+		}
+	}
+	return cur
+}
+
+type mcnistHandler struct{}
+
+func (mcnistHandler) CharID() string { return mcnistCharID }
+func (mcnistHandler) BuildSource(out *OperatorOut, st *OperatorStats, row DeployRow, skillLevel int) error {
+	src, err := buildMcnistSourceSpec(st, row.Skill, skillLevel)
+	out.McnistSource = src
+	return err
+}
+func (mcnistHandler) RemainingGaps(op OperatorSpec, instance int) []mechanisms.Gap {
+	if op.McnistSource != nil && op.McnistSource.ConsumerImplemented {
+		return mcnistRemainingGapsFromSpec(op.McnistSource, op.Name, instance)
+	}
+	return nil
+}
+func (mcnistHandler) TargetRange(o *operator) ([][2]int, bool) {
+	if o.skillActive && o.mcnistRuntime != nil && o.mcnistRuntime.Config.Slot == 3 {
+		cfg := o.mcnistRuntime.Config
+		cells := make([][2]int, 0, len(cfg.S3CrossRangeCells)+2)
+		cx, cy := int(o.cell[0]), int(o.cell[1])
+		for _, rel := range cfg.S3CrossRangeCells {
+			cells = append(cells, [2]int{cx + rel[0], cy + rel[1]})
+		}
+		// 若结构性原理在场且阻挡敌人，将结构性原理阻挡的敌人地块也加入可攻击范围
+		if o.mcnistRuntime.TokenDeployed && o.mcnistRuntime.TokenOp != nil && o.mcnistRuntime.TokenOp.alive() {
+			for _, b := range o.mcnistRuntime.TokenOp.blocking {
+				if b != nil && b.hp > 0 {
+					cells = append(cells, [2]int{int(math.Round(b.position[0])), int(math.Round(b.position[1]))})
+				}
+			}
+		}
+		return cells, true
+	}
+	return nil, false
+}
+func (mcnistHandler) Tick(ops []*operator, enemies []*enemy, dt, t float64, spec *Spec, verdict *Verdict) {
+	mcnistSimTick(ops, enemies, dt, t, spec, verdict)
+}
+func (mcnistHandler) MaxTarget(o *operator) (int, bool) {
+	if o.mcnistRuntime != nil && o.skillActive {
+		cfg := o.mcnistRuntime.Config
+		if cfg.Slot == 1 || cfg.Slot == 3 {
+			return 99, true
+		}
+	}
+	return 0, false
+}
+func (mcnistHandler) AtkScale(o *operator) (float64, bool) {
+	if o.mcnistRuntime != nil && o.skillActive {
+		cfg := o.mcnistRuntime.Config
+		if cfg.Slot == 1 && cfg.S1AtkScale > 0 {
+			return cfg.S1AtkScale, true
+		} else if cfg.Slot == 3 && cfg.S3CrossAtkScale > 0 {
+			return cfg.S3CrossAtkScale, true
+		}
+	}
+	return 0, false
+}
+func (mcnistHandler) HitCount(o *operator) (int, bool) {
+	if o.mcnistRuntime != nil && o.skillActive && o.mcnistRuntime.Config.Slot == 1 {
+		return o.mcnistRuntime.Config.S1Times, true // 5连击
+	}
+	return 0, false
+}
+func (mcnistHandler) ModifyATK(o *operator, cur float64) float64 {
+	if o.mcnistRuntime != nil && o.skillActive {
+		cfg := o.mcnistRuntime.Config
+		if cfg.Slot == 2 && cfg.S2Atk > 0 {
+			cur += o.spec.ATK * cfg.S2Atk
+		} else if cfg.Slot == 3 && cfg.S3Atk > 0 {
+			cur += o.spec.ATK * cfg.S3Atk
+		}
+	}
+	return cur
+}
+
+type ulpiaHandler struct{}
+
+func (ulpiaHandler) CharID() string { return "char_4145_ulpia" }
+func (ulpiaHandler) BuildSource(out *OperatorOut, st *OperatorStats, row DeployRow, skillLevel int) error {
+	src, err := buildUlpiaSourceSpec(st, row.Skill, skillLevel)
+	if err != nil {
+		return err
+	}
+	if err := attachUlpiaSkillRange(src, row.Direction, row.Position); err != nil {
+		return fmt.Errorf("%s（%s）的技能范围：%v", row.Operator, row.Entry.CharID, err)
+	}
+	out.UlpiaSource = src
+	return nil
+}
+func (ulpiaHandler) RemainingGaps(op OperatorSpec, instance int) []mechanisms.Gap {
+	if op.UlpiaSource != nil && op.UlpiaSource.ConsumerImplemented {
+		return ulpiaRemainingGapsFromSpec(op.UlpiaSource, op.Name, instance)
+	}
+	return nil
+}
+func (ulpiaHandler) TargetRange(o *operator) ([][2]int, bool) {
+	if o.skillActive && o.spec.UlpiaSource != nil && len(o.spec.UlpiaSource.SkillRangeAbsCells) > 0 {
+		return o.spec.UlpiaSource.SkillRangeAbsCells, true
+	}
+	return nil, false
+}
+func (ulpiaHandler) Tick(ops []*operator, enemies []*enemy, dt, t float64, spec *Spec, verdict *Verdict) {
+	ulpiaTick(ops, enemies, dt, t, verdict)
+}
+func (ulpiaHandler) ModifyMaxHP(o *operator, cur float64) float64 {
+	if o.ulpiaState != nil {
+		hpBonus, _ := o.ulpiaState.ulpiaTalent2Bonus()
+		return cur + hpBonus
+	}
+	return cur
+}
+func (ulpiaHandler) ModifyATK(o *operator, cur float64) float64 {
+	if o.ulpiaState != nil {
+		_, atkBonus := o.ulpiaState.ulpiaTalent2Bonus()
+		return cur + atkBonus
+	}
+	return cur
+}
+
+type radianHandler struct{}
+
+func (radianHandler) CharID() string { return "char_4195_radian" }
+func (radianHandler) BuildSource(out *OperatorOut, st *OperatorStats, row DeployRow, skillLevel int) error {
+	src, err := buildRadianSourceSpec(st, row.Skill, skillLevel)
+	out.RadianSource = src
+	return err
+}
+
+type dminonHandler struct{}
+
+func (dminonHandler) CharID() string { return dminonCharID }
+func (dminonHandler) BuildSource(out *OperatorOut, st *OperatorStats, row DeployRow, skillLevel int) error {
+	src, err := buildDminonSourceSpec(st, row.Skill, skillLevel)
+	if err != nil {
+		return err
+	}
+	if err := attachDminonSkillRange(src, row.Direction, row.Position); err != nil {
+		return fmt.Errorf("%s（%s）的技能范围：%v", row.Operator, row.Entry.CharID, err)
+	}
+	out.DminonSource = src
+	return nil
+}
+func (dminonHandler) RemainingGaps(op OperatorSpec, instance int) []mechanisms.Gap {
+	if op.DminonSource != nil && op.DminonSource.ConsumerImplemented {
+		return dminonRemainingGapsFromSpec(op.DminonSource, op.Name, instance)
+	}
+	return nil
+}
+func (dminonHandler) Tick(ops []*operator, enemies []*enemy, dt, t float64, spec *Spec, verdict *Verdict) {
+	dminonSimTick(ops, enemies, dt, t, spec, verdict)
+}
+func (dminonHandler) MaxTarget(o *operator) (int, bool) {
+	return 99, true
+}
+func (dminonHandler) DodgeVs(o *operator, damageType string) (float64, bool) {
+	return 0.50, true
+}
+func (dminonHandler) ModifyInterval(o *operator, cur float64) float64 {
+	if o.dminonRuntime != nil && o.skillActive {
+		aspd := 0.0
+		switch o.dminonRuntime.Config.Slot {
+		case 1:
+			aspd = o.dminonRuntime.Config.S1AttackSpeed
+		case 2:
+			if o.dminonRuntime.IsPermanent {
+				aspd = o.dminonRuntime.Config.S2AttackSpeed
+			}
+		case 3:
+			aspd = o.dminonRuntime.Config.S3AttackSpeed
+		}
+		if aspd != 0 {
+			cur *= 100 / math.Max(aspdMin, 100+aspd)
+		}
+	}
+	return cur
+}
+
+type sbell2Handler struct{}
+
+func (sbell2Handler) CharID() string { return sbell2CharID }
+func (sbell2Handler) BuildSource(out *OperatorOut, st *OperatorStats, row DeployRow, skillLevel int) error {
+	src, err := buildSbell2SourceSpec(st, row.Skill, skillLevel)
+	out.Sbell2Source = src
+	return err
+}
+func (sbell2Handler) RemainingGaps(op OperatorSpec, instance int) []mechanisms.Gap {
+	if op.Sbell2Source != nil && op.Sbell2Source.ConsumerImplemented {
+		return sbell2RemainingGapsFromSpec(op.Sbell2Source, op.Name, instance)
+	}
+	return nil
+}
+func (sbell2Handler) Tick(ops []*operator, enemies []*enemy, dt, t float64, spec *Spec, verdict *Verdict) {
+	sbell2SimTick(ops, enemies, dt, t, spec, verdict)
+}
+func (sbell2Handler) MaxTarget(o *operator) (int, bool) {
+	if o.skillActive {
+		return 99, true
+	}
+	return 0, false
+}
+func (sbell2Handler) ModifyDEF(o *operator, cur float64) float64 {
+	if o.sbell2Runtime != nil {
+		cur += o.sbell2Runtime.TraitBonusDEF(o.skillActive, o.spec.DEF)
+	}
+	return cur
+}
+func (sbell2Handler) ModifyRES(o *operator, cur float64) float64 {
+	if o.sbell2Runtime != nil {
+		cur += o.sbell2Runtime.TraitBonusRES(o.skillActive)
+	}
+	return cur
+}
+
+func (asclnHandler) OnDeploy(op *operator, spec *Spec, t float64, verdict *Verdict) error {
+	if op.spec.AsclnSource == nil {
+		return fmt.Errorf("ascln deploy: AsclnSource is nil")
+	}
+	cfg, err := decodeAsclnRuntimeConfig(op.spec.AsclnSource)
+	if err != nil {
+		return fmt.Errorf("ascln deploy decode config: %w", err)
+	}
+	cfg.RNGSeed = operatorProbSeed(op.spec)
+	op.asclnRuntime = newAsclnRuntime(cfg)
+	col, row := int(op.cell[0]), int(op.cell[1])
+	if spec != nil && spec.Stage != "" {
+		if stObj, err := LoadStage(spec.Stage); err == nil && stObj != nil {
+			op.asclnRuntime.CheckAdjacentHighground(stObj, col, row)
+		}
+	}
+	if verdict != nil {
+		verdict.Events = append(verdict.Events, Event{
+			T: t, Kind: "ascln_rng_seed",
+			Who: fmt.Sprintf("%s seed=%d", op.spec.Name, cfg.RNGSeed),
+		})
+	}
+	return nil
+}
+
+func (typhonHandler) OnDeploy(op *operator, spec *Spec, t float64, verdict *Verdict) error {
+	if op.spec.TyphonSource == nil {
+		return fmt.Errorf("typhon deploy: TyphonSource is nil")
+	}
+	cfg, err := decodeTyphonRuntimeConfig(op.spec.TyphonSource)
+	if err != nil {
+		return fmt.Errorf("typhon deploy decode config: %w", err)
+	}
+	cfg.RNGSeed = operatorProbSeed(op.spec)
+	op.typhonRuntime = newTyphonRuntime(cfg)
+	if verdict != nil {
+		verdict.Events = append(verdict.Events, Event{
+			T: t, Kind: "typhon_rng_seed",
+			Who: fmt.Sprintf("%s seed=%d", op.spec.Name, cfg.RNGSeed),
+		})
+	}
+	return nil
+}
+
+func (oxiHandler) OnDeploy(op *operator, spec *Spec, t float64, verdict *Verdict) error {
+	if op.spec.OxiSource == nil {
+		return fmt.Errorf("oxi deploy: OxiSource is nil")
+	}
+	cfg, err := decodeOxiRuntimeConfig(op.spec.OxiSource)
+	if err != nil {
+		return fmt.Errorf("oxi deploy decode config: %w", err)
+	}
+	cfg.RNGSeed = operatorProbSeed(op.spec)
+	op.oxiRuntime = newOxiRuntime(cfg)
+	op.oxiRuntime.Position = [2]int{int(op.cell[0]), int(op.cell[1])}
+	op.oxiRuntime.Dir = deriveDirectionFromRange(op.spec.Cell, op.spec.Range)
+	if verdict != nil {
+		verdict.Events = append(verdict.Events, Event{
+			T: t, Kind: "oxi_rng_seed",
+			Who: fmt.Sprintf("%s seed=%d", op.spec.Name, cfg.RNGSeed),
+		})
+	}
+	return nil
+}
+
+func (ulpiaHandler) OnDeploy(op *operator, spec *Spec, t float64, verdict *Verdict) error {
+	if op.spec.UlpiaSource == nil {
+		return fmt.Errorf("ulpia deploy: UlpiaSource is nil")
+	}
+	cfg, err := decodeUlpiaRuntimeConfig(op.spec.UlpiaSource)
+	if err != nil {
+		return fmt.Errorf("ulpia deploy decode config: %w", err)
+	}
+	op.ulpiaState = newUlpiaBattleState(cfg)
+	return nil
+}
+
+func (tockaHandler) OnDeploy(op *operator, spec *Spec, t float64, verdict *Verdict) error {
+	if op.spec.TockaSource == nil {
+		return fmt.Errorf("tocka deploy: TockaSource is nil")
+	}
+	cfg, err := decodeTockaRuntimeConfig(op.spec.TockaSource)
+	if err != nil {
+		return fmt.Errorf("tocka deploy decode config: %w", err)
+	}
+	cfg.RNGSeed = operatorProbSeed(op.spec)
+	op.tockaRuntime = newTockaRuntime(cfg)
+	return nil
+}
+
+func (dminonHandler) OnDeploy(op *operator, spec *Spec, t float64, verdict *Verdict) error {
+	if op.spec.DminonSource == nil {
+		return fmt.Errorf("dminon deploy: DminonSource is nil")
+	}
+	cfg, err := decodeDminonRuntimeConfig(op.spec.DminonSource)
+	if err != nil {
+		return fmt.Errorf("dminon deploy decode config: %w", err)
+	}
+	cfg.RNGSeed = operatorProbSeed(op.spec)
+	op.dminonRuntime = newDminonRuntime(cfg)
+	baseCells := op.spec.DminonSource.BaseRangeAbsCells
+	if len(baseCells) == 0 {
+		baseCells = op.targetRange()
+	}
+	skillCells := op.spec.DminonSource.SkillRangeAbsCells
+	op.dminonRuntime.InitRealm(baseCells, skillCells)
+	if verdict != nil {
+		verdict.Events = append(verdict.Events, Event{
+			T: t, Kind: "dminon_rng_seed",
+			Who: fmt.Sprintf("%s seed=%d", op.spec.Name, cfg.RNGSeed),
+		})
+	}
+	return nil
+}
+
+func (logosHandler) OnHitEnemy(op *operator, target *enemy, dealt, t float64, enemies []*enemy, verdict *Verdict) {
+	if op.logosState != nil {
+		logosTalent2OnHit(op, target, t, verdict)
+	}
+}
+
+func (asclnHandler) OnHitEnemy(op *operator, target *enemy, dealt, t float64, enemies []*enemy, verdict *Verdict) {
+	if op.asclnRuntime != nil {
+		op.asclnRuntime.ApplyT1Debuff(target.index)
+	}
+}
+
+func (oxiHandler) OnHitEnemy(op *operator, target *enemy, dealt, t float64, enemies []*enemy, verdict *Verdict) {
+	if op.oxiRuntime == nil {
+		return
+	}
+	op.oxiRuntime.OnAttack(target, t)
+	if op.oxiRuntime.Config != nil && op.oxiRuntime.Config.T1EpDamageRatio > 0 {
+		epAmount := dealt * op.oxiRuntime.Config.T1EpDamageRatio
+		op.oxiRuntime.TotalEpDamageDealt += epAmount
+		if target.element != nil {
+			if target.element.damage(elemFire, epAmount) {
+				op.oxiRuntime.RecordEnemyBurningBurst(target.index, t)
+			}
+		}
+	}
+	if op.skillActive && op.oxiRuntime.Config != nil && op.oxiRuntime.Config.Slot == 1 && op.oxiRuntime.Config.S1Fear > 0 {
+		target.applyFear(op.oxiRuntime.Config.S1Fear, [2]int{int(op.cell[0]), int(op.cell[1])})
+		op.oxiRuntime.TotalFearsApplied++
+		if verdict != nil {
+			verdict.Events = append(verdict.Events, Event{
+				T:    t,
+				Kind: "oxi_s1_fear",
+				Who:  op.spec.Name,
+			})
+		}
+	}
+}
+
+func (typhonHandler) OnHitEnemy(op *operator, target *enemy, dealt, t float64, enemies []*enemy, verdict *Verdict) {
+	if op.typhonRuntime == nil {
+		return
+	}
+	op.typhonRuntime.TotalAttacks++
+	op.typhonRuntime.TotalDamageDealt += dealt
+	op.typhonRuntime.RecordHit(target)
+	if op.skillActive && op.typhonRuntime.Config.Slot == 2 {
+		if op.probChance(op.typhonRuntime.Config.S2AttackProb, "typhon_s2_stun", t, verdict) {
+			target.applyStun(op.typhonRuntime.Config.S2AttackStun)
+			op.typhonRuntime.TotalStunsApplied++
+			if verdict != nil {
+				verdict.Events = append(verdict.Events, Event{
+					T: t, Kind: "typhon_s2_stun",
+					Who: fmt.Sprintf("%s → %s", op.spec.Name, target.spec.Name),
+				})
+			}
+		}
+	}
+	if op.skillActive && op.typhonRuntime.Config.Slot == 3 {
+		target.applyStun(op.typhonRuntime.Config.S3Stun)
+		op.typhonRuntime.TotalStunsApplied++
+	}
+}
+
+func (tockaHandler) OnHitEnemy(op *operator, target *enemy, dealt, t float64, enemies []*enemy, verdict *Verdict) {
+	if op.tockaRuntime == nil {
+		return
+	}
+	if op.tockaRuntime.EmpoweredAttackReady {
+		op.tockaRuntime.EmpoweredAttackReady = false
+		op.tockaRuntime.TotalEmpoweredHits++
+		rRadius := op.tockaRuntime.Config.T2ProjectileRange
+		if rRadius <= 0 {
+			rRadius = 1.5
+		}
+		for _, e := range enemies {
+			if e != nil && e.alive() {
+				dist := math.Hypot(e.position[0]-target.position[0], e.position[1]-target.position[1])
+				if dist <= rRadius {
+					op.tockaRuntime.ApplyT2Weaken(e)
+				}
+			}
+		}
+	}
+	if op.skillActive && op.tockaRuntime.Config.Slot == 3 {
+		if stunSec := op.tockaRuntime.Config.S3AttackStun; stunSec > 0 {
+			target.applyStun(stunSec)
+			op.tockaRuntime.TotalStunsApplied++
+		}
+	}
+}
+
+func (mcnistHandler) OnHitEnemy(op *operator, target *enemy, dealt, t float64, enemies []*enemy, verdict *Verdict) {
+	if op.mcnistRuntime == nil {
+		return
+	}
+	if op.skillActive && op.mcnistRuntime.Config.Slot == 1 {
+		op.mcnistRuntime.TotalClusterAttacks++
+		if op.mcnistRuntime.AmmoRemaining > 0 {
+			op.mcnistRuntime.AmmoRemaining--
+			if op.mcnistRuntime.AmmoRemaining <= 0 {
+				op.skillActive = false
+				op.sp = 0
+			}
+		}
+	}
+}
+
+func (entelechiaHandler) OnDeploy(op *operator, spec *Spec, t float64, verdict *Verdict) error {
+	if store, err := newEntelechiaStealStore(op); err == nil {
+		op.entelechiaSteal = store
+	}
+	op.entelechiaDOTTargets = make(map[*enemy]float64)
+	op.entelechiaPulseTimer = 0
+	op.entelechiaLowHPTrigger = false
+	return nil
+}
+
+func (sakikoHandler) OnDeploy(op *operator, spec *Spec, t float64, verdict *Verdict) error {
+	op.sakikoStore = &sakikoOrdinaryStore{owner: op}
+	op.sakikoSineBindings = nil
+	return nil
+}
+
+func (shuHandler) OnDeploy(op *operator, spec *Spec, t float64, verdict *Verdict) error {
+	if op.spec.ShuSource == nil {
+		return fmt.Errorf("shu deploy: ShuSource is nil")
+	}
+	cfg, err := decodeShuRuntimeConfig(op.spec.ShuSource)
+	if err != nil {
+		return fmt.Errorf("shu deploy decode config: %w", err)
+	}
+	op.shuState = newShuBattleState(cfg)
+	op.shuState.SowableCells = spec.SowableCells
+	if cfg.BornSow {
+		op.shuState.sowSelf(cellOf(op.cell), op.spec.Name)
+	}
+	return nil
+}
+
+func (logosHandler) OnDeploy(op *operator, spec *Spec, t float64, verdict *Verdict) error {
+	if op.spec.LogosSource == nil {
+		return fmt.Errorf("logos deploy: LogosSource is nil")
+	}
+	cfg, err := decodeLogosRuntimeConfig(op.spec.LogosSource)
+	if err != nil {
+		return fmt.Errorf("logos deploy decode config: %w", err)
+	}
+	seed := operatorProbSeed(op.spec)
+	op.logosState = newLogosBattleState(cfg, seed)
+	if verdict != nil {
+		verdict.Events = append(verdict.Events, Event{
+			T: t, Kind: "logos_rng_seed",
+			Who: fmt.Sprintf("%s seed=%d", op.spec.Name, seed),
+		})
+	}
+	return nil
+}

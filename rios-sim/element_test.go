@@ -154,12 +154,12 @@ func TestResolveElementDamage(t *testing.T) {
 	if got := resolveElementDamage(1000, 30); math.Abs(got-700) > elemNear {
 		t.Fatalf("元素抗性 30 时应为 700，得到 %v", got)
 	}
-	// 保底 5%：抗性 100 时 0.01×1000×0 = 0，被 0.05×1000 = 50 顶上去
-	if got := resolveElementDamage(1000, 100); math.Abs(got-50) > elemNear {
-		t.Fatalf("元素抗性 100 应落到 5%% 保底 50，得到 %v", got)
+	// 与 sim.go 法伤满抗归零一致：元素抗性 ≥ 100 时伤害归零
+	if got := resolveElementDamage(1000, 100); got != 0 {
+		t.Fatalf("元素抗性 100 应归零，得到 %v", got)
 	}
-	if got := resolveElementDamage(1000, 150); math.Abs(got-50) > elemNear {
-		t.Fatalf("元素抗性超 100 仍取保底 50，得到 %v", got)
+	if got := resolveElementDamage(1000, 150); got != 0 {
+		t.Fatalf("元素抗性超 100 应归零，得到 %v", got)
 	}
 }
 

@@ -146,13 +146,13 @@ def fetch_gamedata_tables(progress: object | None = None, *, log=print) -> int:
         done += 1
         cum += size
         log("  %s %-46s %7.2f MB%s"
-            % ("✓" if fetched else "·", rel, size / 1048576.0,
-               "" if fetched else "（盘上已有，跳过）"))
+            % ("+" if fetched else "-", rel, size / 1048576.0,
+               "" if fetched else " (跳过)"))
     #: `_level_index.json` 也归这一步：引擎的 `LoadIndex()` 读它，而它在
     #: **缓存根**（不在镜像子目录里），所以单独调 `level_index()`（它会落盘）。
     try:
         idx = ark.level_index()
-        log("  ✓ %-46s %7d 个关卡键" % ("_level_index.json", len(idx)))
+        log("  + %-46s %7d 个关卡键" % ("_level_index.json", len(idx)))
     except GamedataError as exc:
         failed.append(("_level_index.json", str(exc)))
     if progress is not None:

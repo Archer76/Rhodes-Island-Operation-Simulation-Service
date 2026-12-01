@@ -73,11 +73,11 @@ func asclnSimTick(ops []*operator, enemies []*enemy, dt, t float64, spec *Spec, 
 				}
 				dealt := e.take(actualDmg, op)
 				rt.TotalDoTDamage += dealt
+				if verdict != nil {
+					verdict.DamageDealt += dealt
+				}
 
 				if !e.alive() {
-					if verdict != nil {
-						verdict.Kills++
-					}
 					// Y 模组击倒回复
 					if cfg.T1OnKillHpRatio > 0 {
 						heal := op.maxHP() * cfg.T1OnKillHpRatio

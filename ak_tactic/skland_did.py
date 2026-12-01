@@ -52,7 +52,7 @@ import urllib.request
 import uuid
 from pathlib import Path
 
-DEFAULT_HOME = Path(os.environ.get("SKLAND_HOME") or Path.home() / ".skland")
+DEFAULT_HOME = Path(__file__).resolve().parents[1] / "data" / "skland"
 
 DEVICES_INFO_URL = "https://fp-it.portal101.cn/deviceprofile/v4"
 

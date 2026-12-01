@@ -291,12 +291,8 @@ func specMechanismGaps(spec *Spec) []mechanisms.Gap {
 		//
 		// ★ 第一天赋的概率链**已经不在此列**：V-2 裁定后它走 seed 精确抽样
 		// （`logosTalent1OnAttack`），原来的 `logos.talent1.prob_v2` 随裁定撤销。
-		if op.CharID == "char_4133_logos" && op.LogosSource != nil && op.LogosSource.ConsumerImplemented {
-			gaps = mechanisms.Merge(gaps, logosRemainingGapsFromSpec(op.LogosSource, op.Name, i))
-		}
-		// 乌尔比安（char_4145_ulpia）：闭环的具名缺口
-		if op.CharID == "char_4145_ulpia" && op.UlpiaSource != nil && op.UlpiaSource.ConsumerImplemented {
-			gaps = mechanisms.Merge(gaps, ulpiaRemainingGapsFromSpec(op.UlpiaSource, op.Name, i))
+		if gc, ok := operatorHandlerFor(op.CharID).(GapCollector); ok {
+			gaps = mechanisms.Merge(gaps, gc.RemainingGaps(op, i))
 		}
 		add := func(key string, value float64, reason string) {
 			gaps = mechanisms.Merge(gaps, []mechanisms.Gap{{ID: "runtime." + key, Status: "unimplemented", Source: "operator_spec", Operator: op.Name, CharID: op.CharID, Key: key, RawValue: value, Reason: reason, Instance: i}})
@@ -336,32 +332,6 @@ func specMechanismGaps(spec *Spec) []mechanisms.Gap {
 				add("skill_ranged_exemption", 0, "技能远程倍率豁免缺少精确模组来源")
 			} else if op.CharID == "char_4182_oblvns" && op.SakikoSource != nil && op.SakikoSource.ConsumerImplemented {
 				// 祥子模组特性、音符发射、正弦运动与穿透伤害已在主战斗循环真行使
-			} else if op.CharID == "char_2025_shu" && op.ShuSource != nil && op.ShuSource.ConsumerImplemented {
-				// 黍：模组特性（治疗低血友方 +15%）、播种地块、天赋二光环与
-				// 技能一/二/三已在主战斗循环真行使。**未消费的黑板键仍具名上报**
-				// ——豁免只覆盖"已消费"的那几件，不覆盖"还没建"的键。
-				gaps = mechanisms.Merge(gaps, shuRemainingGapsFromSpec(op.ShuSource, op.Name, i))
-			} else if op.CharID == "char_4132_ascln" && op.AsclnSource != nil && op.AsclnSource.ConsumerImplemented {
-				// 阿斯卡纶：第一天赋「死亡拘审」、第二天赋「噬光残影」与技能一/二/三全机制已真行使
-				gaps = mechanisms.Merge(gaps, asclnRemainingGapsFromSpec(op.AsclnSource, op.Name, i))
-			} else if op.CharID == typhonCharID && op.TyphonSource != nil && op.TyphonSource.ConsumerImplemented {
-				// 提丰：特性重量优先索敌、第一天赋破甲、第二天赋未阻挡停顿与技能一/二/三全机制已真行使
-				gaps = mechanisms.Merge(gaps, typhonRemainingGapsFromSpec(op.TyphonSource, op.Name, i))
-			} else if op.CharID == oxiCharID && op.OxiSource != nil && op.OxiSource.ConsumerImplemented {
-				// 塔露拉：本源近卫特性、第一天赋「绝不妥协」、第二天赋「我即火焰」与技能一/二/三全机制已真行使
-				gaps = mechanisms.Merge(gaps, oxiRemainingGapsFromSpec(op.OxiSource, op.Name, i))
-			} else if op.CharID == tockaCharID && op.TockaSource != nil && op.TockaSource.ConsumerImplemented {
-				// 冻河：游击手特性协同、第一天赋「夜的哑然」、第二天赋「雪的印痕」与技能一/二/三全机制已真行使
-				gaps = mechanisms.Merge(gaps, tockaRemainingGapsFromSpec(op.TockaSource, op.Name, i))
-			} else if op.CharID == dminonCharID && op.DminonSource != nil && op.DminonSource.ConsumerImplemented {
-				// 国度：伏击客特性、第一天赋【实质坍缩】、第二天赋【此身为界】与技能一/二/三全机制已真行使
-				gaps = mechanisms.Merge(gaps, dminonRemainingGapsFromSpec(op.DminonSource, op.Name, i))
-			} else if op.CharID == sbell2CharID && op.Sbell2Source != nil && op.Sbell2Source.ConsumerImplemented {
-				// 圣聆初雪：阵法术师特性、第一天赋「无垠的雪景」、第二天赋「圣山的祝福」与技能一/二/三全生命周期闭环
-				gaps = mechanisms.Merge(gaps, sbell2RemainingGapsFromSpec(op.Sbell2Source, op.Name, i))
-			} else if op.CharID == mcnistCharID && op.McnistSource != nil && op.McnistSource.ConsumerImplemented {
-				// 机械师：哨戒铁卫特性、第一天赋「结构性原理」、第二天赋「生命方程」与技能一/二/三全机制已真行使
-				gaps = mechanisms.Merge(gaps, mcnistRemainingGapsFromSpec(op.McnistSource, op.Name, i))
 			} else {
 				// A valid exemption source still contains unimplemented notes and
 				// penetration. Raw callers must not erase that source's gaps.

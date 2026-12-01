@@ -5,8 +5,6 @@ package main
 import (
 	"encoding/json"
 	"fmt"
-	"os"
-	"path/filepath"
 	"rios-sim/mechanisms"
 )
 
@@ -45,23 +43,7 @@ type WangSourceSpec struct {
 }
 
 func wangRawRecords(table string, ids ...string) (map[string]json.RawMessage, error) {
-	blob, err := os.ReadFile(filepath.Join(DataRoot(), "raw.githubusercontent.com", "excel", table+".json"))
-	if err != nil {
-		return nil, err
-	}
-	var records map[string]json.RawMessage
-	if err := json.Unmarshal(blob, &records); err != nil {
-		return nil, err
-	}
-	out := make(map[string]json.RawMessage, len(ids))
-	for _, id := range ids {
-		raw, ok := records[id]
-		if !ok || string(raw) == "null" {
-			return nil, fmt.Errorf("wang source: %s missing %s", table, id)
-		}
-		out[id] = append(json.RawMessage(nil), raw...)
-	}
-	return out, nil
+	return cachedExcelRawRecords("wang source", table, ids...)
 }
 
 func wangSourceLevel(id string, level int, raw json.RawMessage, field string) (WangSourceLevel, error) {

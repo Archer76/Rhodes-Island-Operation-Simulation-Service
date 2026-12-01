@@ -224,6 +224,7 @@ func (rt *OxiRuntime) TickFlameFields(t, dt float64, op *operator, enemies []*en
 					dealt := e.take(dmg, op)
 					rt.TotalFlameFieldHits++
 					if verdict != nil {
+						verdict.DamageDealt += dealt
 						verdict.Events = append(verdict.Events, Event{
 							T:    t,
 							Kind: "oxi_t2_field_damage",
@@ -296,6 +297,7 @@ func (rt *OxiRuntime) OnTakeDamage(t float64, attacker *enemy, incomingDamage fl
 					dealt := e.take(dmg, op)
 					totalDamageDealt += dealt
 					if verdict != nil {
+						verdict.DamageDealt += dealt
 						verdict.Events = append(verdict.Events, Event{
 							T:    t,
 							Kind: "oxi_s2_retaliate",
@@ -526,6 +528,7 @@ func (rt *OxiRuntime) TickS3(t, dt float64, op *operator, enemies []*enemy, verd
 						dealt := victim.take(dmg, op)
 
 						if verdict != nil {
+							verdict.DamageDealt += dealt
 							verdict.Events = append(verdict.Events, Event{
 								T:    t,
 								Kind: "oxi_s3_wave_hit",

@@ -101,9 +101,11 @@ func dminonSimTick(ops []*operator, enemies []*enemy, dt, t float64, spec *Spec,
 				}
 				dealt := e.take(actualDmg, op)
 				rt.TotalDoTDamage += dealt
+				if verdict != nil {
+					verdict.DamageDealt += dealt
+				}
 
 				if !e.alive() && verdict != nil {
-					verdict.Kills++
 					verdict.Events = append(verdict.Events, Event{
 						T: t, Kind: "kill", Who: e.spec.Name + " (实质坍缩)",
 					})

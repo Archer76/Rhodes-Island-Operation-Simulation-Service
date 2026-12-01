@@ -173,37 +173,10 @@ func (o *operator) targetRange() [][2]int {
 	if p := o.profile(); p != nil && p.TargetRange != nil {
 		return p.TargetRange.Cells
 	}
-	// 逻各斯技能一「殁亡」/技能三「延异视阈」：正文写明「攻击范围扩大」，
-	// 技能自己的 `rangeId`（3-3 / 3-4）就是这期间的目标选取范围。
-	//
-	// 绝对格在**建规格时**算好（那时才有部署朝向），运行期只按技能开关切换
-	// ——运行期再算一遍就是第二套旋转/平移口径。
-	if o.spec.CharID == logosCharID && o.skillActive && o.spec.LogosSource != nil &&
-		len(o.spec.LogosSource.SkillRangeAbsCells) > 0 {
-		return o.spec.LogosSource.SkillRangeAbsCells
-	}
-	// 乌尔比安技能一「必须促成的接触」/技能三「必须开辟的通路」范围改写 (3-2 / 6-1)
-	if o.spec.CharID == ulpiaCharID && o.skillActive && o.spec.UlpiaSource != nil &&
-		len(o.spec.UlpiaSource.SkillRangeAbsCells) > 0 {
-		return o.spec.UlpiaSource.SkillRangeAbsCells
-	}
-	// 机械师技能三「工程学十字星」十字范围改写 (x-6，9格)
-	if o.spec.CharID == mcnistCharID && o.skillActive && o.mcnistRuntime != nil && o.mcnistRuntime.Config.Slot == 3 {
-		cfg := o.mcnistRuntime.Config
-		cells := make([][2]int, 0, len(cfg.S3CrossRangeCells)+2)
-		cx, cy := int(o.cell[0]), int(o.cell[1])
-		for _, rel := range cfg.S3CrossRangeCells {
-			cells = append(cells, [2]int{cx + rel[0], cy + rel[1]})
+	if sr, ok := operatorHandlerFor(o.spec.CharID).(SkillRanger); ok {
+		if cells, hit := sr.TargetRange(o); hit {
+			return cells
 		}
-		// 若结构性原理在场且阻挡敌人，将结构性原理阻挡的敌人地块也加入可攻击范围
-		if o.mcnistRuntime.TokenDeployed && o.mcnistRuntime.TokenOp != nil && o.mcnistRuntime.TokenOp.alive() {
-			for _, b := range o.mcnistRuntime.TokenOp.blocking {
-				if b != nil && b.hp > 0 {
-					cells = append(cells, [2]int{int(math.Round(b.position[0])), int(math.Round(b.position[1]))})
-				}
-			}
-		}
-		return cells
 	}
 	return o.spec.Range
 }

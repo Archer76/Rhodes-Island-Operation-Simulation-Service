@@ -3,8 +3,6 @@ package main
 import (
 	"encoding/json"
 	"fmt"
-	"os"
-	"path/filepath"
 	"rios-sim/mechanisms"
 )
 
@@ -51,13 +49,9 @@ type UlpiaSourceSpec struct {
 }
 
 func ulpiaRawRecords(table string, ids ...string) (map[string]json.RawMessage, error) {
-	blob, err := os.ReadFile(filepath.Join(DataRoot(), "raw.githubusercontent.com", "excel", table+".json"))
+	records, err := loadExcelTableRecords(table)
 	if err != nil {
 		return nil, err
-	}
-	var records map[string]json.RawMessage
-	if err := json.Unmarshal(blob, &records); err != nil {
-		return nil, fmt.Errorf("ulpia: unmarshal %s: %w", table, err)
 	}
 	out := make(map[string]json.RawMessage, len(ids))
 	for _, id := range ids {

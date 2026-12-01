@@ -208,12 +208,14 @@ func (r *DminonRuntime) TriggerRetreatExplosion(enemies []*enemy, op *operator, 
 		totalDmg += dealt
 		r.TotalExplodeDamage += dealt
 		r.StunTriggers++
+		if verdict != nil {
+			verdict.DamageDealt += dealt
+		}
 
 		// 施加晕眩 5 秒
 		e.applyStun(stunDur)
 
 		if !e.alive() && verdict != nil {
-			verdict.Kills++
 			verdict.Events = append(verdict.Events, Event{
 				T: t, Kind: "kill", Who: e.spec.Name + " (此身为界)",
 			})

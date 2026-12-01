@@ -104,7 +104,7 @@ func elementDamage(amount, resist float64) float64 {
 // 与法术伤害**同式**，区别只在于读的是元素抗性而不是法抗。爆发伤害是"无来源"的，
 // 所以这里没有闪避参数——不要为了对称给它加一个。
 func resolveElementDamage(a, elementRes float64) float64 {
-	if a <= 0 {
+	if a <= 0 || elementRes >= 100.0 {
 		return 0
 	}
 	kept := math.Max(0.0, 100.0-elementRes)

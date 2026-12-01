@@ -1033,76 +1033,10 @@ func buildOperatorOutWithInputs(r DeployRow, covered map[string]int, healMode st
 	if err != nil {
 		return OperatorOut{}, err
 	}
-	out.WangSource, err = buildWangSourceSpec(st, r.Skill, skillLevel)
-	if err != nil {
-		return OperatorOut{}, err
-	}
-	out.Chen3Source, err = buildChen3SourceSpec(st, r.Skill, skillLevel)
-	if err != nil {
-		return OperatorOut{}, err
-	}
-	out.LingSource, err = buildLingSourceSpec(st, r.Skill, skillLevel)
-	if err != nil {
-		return OperatorOut{}, err
-	}
-	out.WisdelSource, err = buildWisdelSourceSpec(st, r.Skill, skillLevel)
-	if err != nil {
-		return OperatorOut{}, err
-	}
-	out.ShuSource, err = buildShuSourceSpec(st, r.Skill, skillLevel)
-	if err != nil {
-		return OperatorOut{}, err
-	}
-	out.AsclnSource, err = buildAsclnSourceSpec(st, r.Skill, skillLevel)
-	if err != nil {
-		return OperatorOut{}, err
-	}
-	out.LogosSource, err = buildLogosSourceSpec(st, r.Skill, skillLevel)
-	if err != nil {
-		return OperatorOut{}, err
-	}
-	// 逻各斯技能一/三的「攻击范围扩大」：绝对格只能在**这里**算——运行期
-	// `operator` 没有朝向。算不出来就大声失败，不静默退化成"范围没扩大"。
-	if err := attachLogosSkillRange(out.LogosSource, r.Direction, r.Position); err != nil {
-		return OperatorOut{}, fmt.Errorf("%s（%s）的技能范围：%v", r.Operator, r.Entry.CharID, err)
-	}
-	out.TyphonSource, err = buildTyphonSourceSpec(st, r.Skill, skillLevel)
-	if err != nil {
-		return OperatorOut{}, err
-	}
-	out.OxiSource, err = buildOxiSourceSpec(st, r.Skill, skillLevel)
-	if err != nil {
-		return OperatorOut{}, err
-	}
-	out.TockaSource, err = buildTockaSourceSpec(st, r.Skill, skillLevel)
-	if err != nil {
-		return OperatorOut{}, err
-	}
-	out.McnistSource, err = buildMcnistSourceSpec(st, r.Skill, skillLevel)
-	if err != nil {
-		return OperatorOut{}, err
-	}
-	out.UlpiaSource, err = buildUlpiaSourceSpec(st, r.Skill, skillLevel)
-	if err != nil {
-		return OperatorOut{}, err
-	}
-	if err := attachUlpiaSkillRange(out.UlpiaSource, r.Direction, r.Position); err != nil {
-		return OperatorOut{}, fmt.Errorf("%s（%s）的技能范围：%v", r.Operator, r.Entry.CharID, err)
-	}
-	out.RadianSource, err = buildRadianSourceSpec(st, r.Skill, skillLevel)
-	if err != nil {
-		return OperatorOut{}, err
-	}
-	out.DminonSource, err = buildDminonSourceSpec(st, r.Skill, skillLevel)
-	if err != nil {
-		return OperatorOut{}, err
-	}
-	if err := attachDminonSkillRange(out.DminonSource, r.Direction, r.Position); err != nil {
-		return OperatorOut{}, fmt.Errorf("%s（%s）的技能范围：%v", r.Operator, r.Entry.CharID, err)
-	}
-	out.Sbell2Source, err = buildSbell2SourceSpec(st, r.Skill, skillLevel)
-	if err != nil {
-		return OperatorOut{}, err
+	if sb, ok := operatorHandlerFor(e.CharID).(SpecBuilder); ok {
+		if err := sb.BuildSource(&out, st, r, skillLevel); err != nil {
+			return OperatorOut{}, err
+		}
 	}
 	if sk, act, unknown, err := bindSkillAtLevelWithInputs(e.CharID, r.Skill, skillLevel, atk, def, res,
 		maxHP, spd, interval, st.TextDerived.DamageType, inputs); err != nil {
@@ -1502,3 +1436,4 @@ func BuildOperatorsFor(planPath, rosterPath, healMode string) (*OperatorsBundle,
 	return BuildOperators(plan, rs, st,
 		OperatorsParams{Plan: planPath, Roster: rosterPath, HealMode: healMode})
 }
+

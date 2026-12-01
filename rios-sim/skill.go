@@ -207,16 +207,8 @@ func activate(op *operator, t float64, spec *Spec, cost *float64,
 	//: 新干员的技能只要真被走到，这一行就会出现。
 	trace("SKILL t=%.4f op=%s activate sp_cost=%.1f duration=%.2f infinite=%t ammo=%d",
 		t, op.spec.Name, sk.SPCost, sk.Duration, sk.Infinite, sk.Ammo)
-	// 黍：开技事件进判决（她的三个技能各有独立状态机，光凭 SKILL trace
-	// 在判决层看不见"哪一档真开了"）。
-	if op.spec.CharID == shuCharID && verdict != nil {
-		verdict.Events = append(verdict.Events, Event{
-			T: t, Kind: "shu_skill_start", Who: op.spec.Name,
-		})
-	}
-	// 提丰（char_2012_typhon）：管理 S2 首次20s/二次无限持续 与 S3 全图锁定弹药生命周期
-	if op.spec.CharID == typhonCharID && op.typhonRuntime != nil {
-		op.typhonRuntime.OnSkillActivate(t, op, nil, verdict)
+	if sa, ok := operatorHandlerFor(op.spec.CharID).(SkillActivator); ok {
+		sa.OnSkillActivate(op, t, passive, verdict)
 	}
 	// 冻河 S3 协同响应：持有 S3 标记的干员开启技能时触发加成与标记转移
 	if op.sim != nil && op.sim.objs != nil {
@@ -243,13 +235,6 @@ func activate(op *operator, t float64, spec *Spec, cost *float64,
 		op.powerAttackLeft = float64(op.spec.PowerAttackCount)
 	}
 	op.spCharges++
-	// 黍「化被草木」：每次开技获得一层治疗充能（上限 = 技能 `ct`）。
-	// 它与 `spCharges`（开技次数）不是一回事：`spCharges` 只增不减，
-	// 而这一层会被下一次攻击的附带治疗消耗掉。
-	if op.spec.CharID == shuCharID && op.shuState != nil && !passive &&
-		op.shuState.Config.Slot == 1 && op.shuState.Charges < op.shuState.Config.S1Charges {
-		op.shuState.Charges++
-	}
 	// 技能给的生命上限（原版 `sim.py:2498` → `unit.py:947`）：
 	// 「上限和当前血量一起涨」——`hp += 基准 × pct`，这里用绝对值反推：
 	// `pct × 基准 = 新上限 − 基准`。少了这一句，"开技能翻倍生命上限"的干员
@@ -302,10 +287,8 @@ func (o *operator) maxHP() float64 {
 	if o.shuMaxHpPct != 0 {
 		base *= 1 + o.shuMaxHpPct
 	}
-	// 乌尔比安天赋二「血脉的哺养」：击倒敌人叠加生命上限（绝对值）
-	if o.spec.CharID == ulpiaCharID && o.ulpiaState != nil {
-		hpBonus, _ := o.ulpiaState.ulpiaTalent2Bonus()
-		base += hpBonus
+	if mh, ok := operatorHandlerFor(o.spec.CharID).(MaxHPModifier); ok {
+		base = mh.ModifyMaxHP(o, base)
 	}
 	return base
 }
@@ -405,32 +388,8 @@ func (o *operator) atk() float64 {
 		base = p.ATK
 	}
 	res := base + o.spec.ATK*(o.auraAtkPct+o.shuAtkPct)
-	// 乌尔比安天赋二「血脉的哺养」：击倒敌人叠加攻击力（绝对值）
-	if o.spec.CharID == ulpiaCharID && o.ulpiaState != nil {
-		_, atkBonus := o.ulpiaState.ulpiaTalent2Bonus()
-		res += atkBonus
-	}
-	// 塔露拉技能二叠层与技能三加成
-	if o.spec.CharID == oxiCharID && o.oxiRuntime != nil && o.oxiRuntime.Config != nil {
-		if o.oxiRuntime.BuffStacks > 0 {
-			res += float64(o.oxiRuntime.BuffStacks) * o.oxiRuntime.Config.S2Atk * o.spec.ATK
-		}
-		if o.skillActive && o.oxiRuntime.Config.Slot == 3 {
-			res += o.oxiRuntime.Config.S3Atk * o.spec.ATK
-		}
-	}
-	// 冻河自身 S3 衰减攻击力加成
-	if o.spec.CharID == tockaCharID && o.tockaRuntime != nil {
-		res += o.spec.ATK * o.tockaRuntime.SelfAtkModifier()
-	}
-	// 机械师自身 S2 / S3 攻击力加成
-	if o.spec.CharID == mcnistCharID && o.mcnistRuntime != nil && o.skillActive {
-		cfg := o.mcnistRuntime.Config
-		if cfg.Slot == 2 && cfg.S2Atk > 0 {
-			res += o.spec.ATK * cfg.S2Atk
-		} else if cfg.Slot == 3 && cfg.S3Atk > 0 {
-			res += o.spec.ATK * cfg.S3Atk
-		}
+	if am, ok := operatorHandlerFor(o.spec.CharID).(ATKModifier); ok {
+		res = am.ModifyATK(o, res)
 	}
 	// 友方干员受冻河 S3 协同衰减攻击力加成
 	if o.sim != nil && o.sim.objs != nil {
@@ -451,14 +410,8 @@ func (o *operator) defense() float64 {
 	}
 	// 同 `atk()`：光环的底子是 `spec.DEF`，不是技能面板。
 	res := base + o.spec.DEF*o.auraDefPct
-	if o.spec.CharID == oxiCharID && o.oxiRuntime != nil && o.oxiRuntime.Config != nil {
-		if o.oxiRuntime.BuffStacks > 0 {
-			res += float64(o.oxiRuntime.BuffStacks) * o.oxiRuntime.Config.S2Def * o.spec.DEF
-		}
-	}
-	// 圣聆初雪特性：未开启技能时防御力大幅提升 (+200%)
-	if o.spec.CharID == sbell2CharID && o.sbell2Runtime != nil {
-		res += o.sbell2Runtime.TraitBonusDEF(o.skillActive, o.spec.DEF)
+	if dm, ok := operatorHandlerFor(o.spec.CharID).(DEFModifier); ok {
+		res = dm.ModifyDEF(o, res)
 	}
 	return res
 }
@@ -468,17 +421,8 @@ func (o *operator) res() float64 {
 	if p := o.profile(); p != nil {
 		base = p.RES
 	}
-	// 逻各斯技能二「提喻」：法术抗性 +`magic_resistance`（数据里是平坦值 70）。
-	// 它没走 `applyMods`（那一族只折 atk/def/max_hp/攻速），所以在这里按
-	// 「技能期间加平坦值」接上——与 `magic_resistance` 的分类（`classify.go`：
-	// buff/res/flat）同一条口径。
-	if o.spec.CharID == logosCharID && o.logosState != nil && o.skillActive &&
-		o.logosState.Config.Slot == 2 {
-		base += o.logosState.Config.S2MagicRes
-	}
-	// 圣聆初雪特性：未开启技能时法术抗性大幅提升 (+20)
-	if o.spec.CharID == sbell2CharID && o.sbell2Runtime != nil {
-		base += o.sbell2Runtime.TraitBonusRES(o.skillActive)
+	if rm, ok := operatorHandlerFor(o.spec.CharID).(RESModifier); ok {
+		base = rm.ModifyRES(o, base)
 	}
 	return base
 }
@@ -496,8 +440,10 @@ func (o *operator) res() float64 {
 //
 // 真实伤害两类都不吃闪避（原版 `damage.py:144`）。
 func (o *operator) dodgeVs(damageType string) float64 {
-	if o.spec.CharID == dminonCharID {
-		return 0.50
+	if dv, ok := operatorHandlerFor(o.spec.CharID).(DodgeOverride); ok {
+		if d, hit := dv.DodgeVs(o, damageType); hit {
+			return d
+		}
 	}
 	skillDodge := 0.0
 	if p := o.profile(); p != nil {
@@ -522,75 +468,52 @@ func (o *operator) interval() float64 {
 	if o.spec.EnemyCountAttackSpeed != nil {
 		panic("敌数攻速必须使用显式实时场景intervalForEnemies")
 	}
-	var interval float64
-	if o.spec.AttackSpeedWhenFree != 0 || o.spec.HPAttackSpeed != nil {
-		timing := o.spec.AttackTiming
-		if p := o.profile(); p != nil {
-			timing = p.AttackTiming
-		}
-		interval = timingInterval(timing, o.freeAttackSpeed()+o.hpAttackSpeed())
-	} else if p := o.profile(); p != nil {
-		interval = p.Interval
-	} else {
-		interval = o.spec.AttackInterval
-	}
-	// 黍「天有四时」与技能三「离离枯荣」：攻击速度是**加法**到基准 100 上，
-	// 间隔按 `基础 × 100 / 攻速` 收缩（与引擎其余攻速口径一致）。
-	if o.shuAspd != 0 {
-		interval *= 100 / math.Max(aspdMin, 100+o.shuAspd)
-	}
-	// 黍「嘉禾盈仓」：PRTS 备注（rev 442689）「特殊间隔」指攻击间隔 1.3+1.3。
-	// 前一个 1.3 已在 `profile.Interval`（技能黑板 `base_attack_time`）里，
-	// 这里只加备注写明的增量。
-	if o.spec.CharID == shuCharID && o.shuState != nil && o.skillActive &&
-		o.shuState.Config.Slot == 2 {
-		interval += shuS2SpecialIntervalBonus
-	}
-	// 提丰「永恒狩猎」：技能开启期间基础攻击间隔变为 3.1s
-	if o.spec.CharID == typhonCharID && o.typhonRuntime != nil && o.skillActive &&
-		o.typhonRuntime.Config.Slot == 3 && o.typhonRuntime.Config.S3BaseAttackTime > 0 {
-		interval = o.typhonRuntime.Config.S3BaseAttackTime
-	}
+	extraAspd := o.shuAspd
 	// 友方干员受冻河 S2 协同攻速加成
 	if o.sim != nil && o.sim.objs != nil {
 		for _, other := range *o.sim.objs {
 			if other != nil && other.spec.CharID == tockaCharID && other.tockaRuntime != nil {
 				if aspd := other.tockaRuntime.OpAspdModifier(o); aspd != 0 {
-					interval *= 100 / math.Max(aspdMin, 100+aspd)
+					extraAspd += aspd
 				}
 				break
 			}
 		}
 	}
-	// 冻河自身 S3 攻速提升
-	if o.spec.CharID == tockaCharID && o.tockaRuntime != nil && o.skillActive && o.tockaRuntime.Config.Slot == 3 {
-		if aspd := o.tockaRuntime.Config.S3AttackSpeed; aspd != 0 {
-			interval *= 100 / math.Max(aspdMin, 100+aspd)
+	var interval float64
+	if o.spec.AttackSpeedWhenFree != 0 || o.spec.HPAttackSpeed != nil || extraAspd != 0 {
+		timing := o.spec.AttackTiming
+		if p := o.profile(); p != nil && p.AttackTiming != nil {
+			timing = p.AttackTiming
 		}
-	}
-	// 国度技能攻速提升
-	if o.spec.CharID == dminonCharID && o.dminonRuntime != nil && o.skillActive {
-		aspd := 0.0
-		switch o.dminonRuntime.Config.Slot {
-		case 1:
-			aspd = o.dminonRuntime.Config.S1AttackSpeed
-		case 2:
-			if o.dminonRuntime.IsPermanent {
-				aspd = o.dminonRuntime.Config.S2AttackSpeed
+		if timing != nil {
+			interval = timingInterval(timing, o.freeAttackSpeed()+o.hpAttackSpeed()+extraAspd)
+		} else {
+			if p := o.profile(); p != nil {
+				interval = p.Interval
+			} else {
+				interval = o.spec.AttackInterval
 			}
-		case 3:
-			aspd = o.dminonRuntime.Config.S3AttackSpeed
+			if extraAspd != 0 {
+				interval *= 100 / math.Max(aspdMin, 100+extraAspd)
+			}
 		}
-		if aspd != 0 {
-			interval *= 100 / math.Max(aspdMin, 100+aspd)
-		}
+	} else if p := o.profile(); p != nil {
+		interval = p.Interval
+	} else {
+		interval = o.spec.AttackInterval
+	}
+	if im, ok := operatorHandlerFor(o.spec.CharID).(IntervalModifier); ok {
+		interval = im.ModifyInterval(o, interval)
 	}
 	return interval
 }
 
 func (o *operator) damageType() string {
-	if o.spec.CharID == oxiCharID {
-		return "MAGIC"
+	if dt, ok := operatorHandlerFor(o.spec.CharID).(DamageTypeOverride); ok {
+		if typ, hit := dt.DamageType(o); hit {
+			return typ
+		}
 	}
 	if p := o.profile(); p != nil {
 		return p.DamageType
@@ -599,51 +522,13 @@ func (o *operator) damageType() string {
 }
 
 func (o *operator) maxTarget() int {
-	if p := o.profile(); p != nil && p.MaxTarget > 0 {
-		return p.MaxTarget
-	}
-	// 塔露拉技能二「阂断骤雪」：触发增益期间攻击所有阻挡的敌人
-	if o.spec.CharID == oxiCharID && o.oxiRuntime != nil && o.oxiRuntime.BuffStacks > 0 {
-		if n := len(o.blocking); n > 1 {
+	if mt, ok := operatorHandlerFor(o.spec.CharID).(MaxTargetOverride); ok {
+		if n, hit := mt.MaxTarget(o); hit {
 			return n
 		}
 	}
-	//: 逻各斯技能三「延异视阈」：同时攻击 `attack@max_target` 个目标（M3 = 4）。
-	//:
-	//: ⚠ 它是**技能期间**才成立的：把 4 写进 `OperatorSpec`（部署前的静态快照）
-	//: 会让没开技能时也一次打四个——症状是"整关伤害凭空变高"，而不是少打。
-	if o.spec.CharID == logosCharID && o.logosState != nil && o.skillActive &&
-		o.logosState.Config.Slot == 3 && o.logosState.Config.S3MaxTarget > 0 {
-		return o.logosState.Config.S3MaxTarget
-	}
-	// 提丰技能二「冰原秩序」：每次攻击发射 2 支箭矢（优先攻击不同目标）
-	if o.spec.CharID == typhonCharID && o.typhonRuntime != nil && o.skillActive &&
-		o.typhonRuntime.Config.Slot == 2 {
-		return 2
-	}
-	// 冻河技能三「踽踽独行之春」：同时攻击 attack@max_target 个目标
-	if o.spec.CharID == tockaCharID && o.tockaRuntime != nil && o.skillActive &&
-		o.tockaRuntime.Config.Slot == 3 && o.tockaRuntime.Config.S3AttackMaxTarget > 0 {
-		return o.tockaRuntime.Config.S3AttackMaxTarget
-	}
-	// 收割者特性（如隐德来希 char_4010_etlchi）：攻击自身攻击范围内的所有敌人
-	if o.spec.CharID == "char_4010_etlchi" {
-		return 99
-	}
-	// 伏击客特性（如国度 char_4246_dminon、阿斯卡纶 char_4132_ascln）：攻击范围内所有敌人
-	if o.spec.CharID == dminonCharID || o.spec.CharID == asclnCharID {
-		return 99
-	}
-	// 阵法术师（圣聆初雪 char_1046_sbell2）：技能开启时攻击造成群体法术伤害
-	if o.spec.CharID == sbell2CharID && o.skillActive {
-		return 99
-	}
-	// 机械师 S1（五连击群体攻击）/ S3（十字范围所有敌人）
-	if o.spec.CharID == mcnistCharID && o.mcnistRuntime != nil && o.skillActive {
-		cfg := o.mcnistRuntime.Config
-		if cfg.Slot == 1 || cfg.Slot == 3 {
-			return 99
-		}
+	if p := o.profile(); p != nil && p.MaxTarget > 0 {
+		return p.MaxTarget
 	}
 	//: ---- 特性「同时攻击阻挡的所有敌人」（泡普卡）----
 	//:
@@ -664,16 +549,9 @@ func (o *operator) maxTarget() int {
 // atkScale / hitCount / finalHitScale 是"这一击怎么打"的三个数；
 // 没有技能（或没开）时是 1 / 1 / 无。
 func (o *operator) atkScale() float64 {
-	if o.spec.CharID == tockaCharID && o.tockaRuntime != nil && o.skillActive &&
-		o.tockaRuntime.Config.Slot == 3 && o.tockaRuntime.Config.S3AttackAtkScale > 0 {
-		return o.tockaRuntime.Config.S3AttackAtkScale
-	}
-	if o.spec.CharID == mcnistCharID && o.mcnistRuntime != nil && o.skillActive {
-		cfg := o.mcnistRuntime.Config
-		if cfg.Slot == 1 && cfg.S1AtkScale > 0 {
-			return cfg.S1AtkScale
-		} else if cfg.Slot == 3 && cfg.S3CrossAtkScale > 0 {
-			return cfg.S3CrossAtkScale
+	if as, ok := operatorHandlerFor(o.spec.CharID).(AtkScaleOverride); ok {
+		if scale, hit := as.AtkScale(o); hit {
+			return scale
 		}
 	}
 	if p := o.profile(); p != nil {
@@ -683,8 +561,10 @@ func (o *operator) atkScale() float64 {
 }
 
 func (o *operator) hitCount() int {
-	if o.spec.CharID == mcnistCharID && o.mcnistRuntime != nil && o.skillActive && o.mcnistRuntime.Config.Slot == 1 {
-		return o.mcnistRuntime.Config.S1Times // 5连击
+	if hc, ok := operatorHandlerFor(o.spec.CharID).(HitCountOverride); ok {
+		if n, hit := hc.HitCount(o); hit {
+			return n
+		}
 	}
 	if p := o.profile(); p != nil && p.HitCount > 0 {
 		return p.HitCount

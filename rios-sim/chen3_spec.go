@@ -3,8 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
-	"os"
-	"path/filepath"
+	"rios-sim/mechanisms"
 )
 
 const chen3CharID = "char_1050_chen3"
@@ -40,23 +39,7 @@ type Chen3SourceSpec struct {
 }
 
 func chen3RawRecords(table string, ids ...string) (map[string]json.RawMessage, error) {
-	blob, err := os.ReadFile(filepath.Join(DataRoot(), "raw.githubusercontent.com", "excel", table+".json"))
-	if err != nil {
-		return nil, err
-	}
-	var records map[string]json.RawMessage
-	if err := json.Unmarshal(blob, &records); err != nil {
-		return nil, err
-	}
-	out := make(map[string]json.RawMessage, len(ids))
-	for _, id := range ids {
-		raw, ok := records[id]
-		if !ok || string(raw) == "null" {
-			return nil, fmt.Errorf("chen3 source: %s missing %s", table, id)
-		}
-		out[id] = append(json.RawMessage(nil), raw...)
-	}
-	return out, nil
+	return cachedExcelRawRecords("chen3 source", table, ids...)
 }
 
 func chen3SourceLevel(id string, level int, raw json.RawMessage, field string) (Chen3SourceLevel, error) {
@@ -191,4 +174,12 @@ func buildChen3SourceSpec(st *OperatorStats, slot, skillLevel int) (*Chen3Source
 	}
 
 	return out, nil
+}
+
+func chen3RemainingGapsFromSpec(source *Chen3SourceSpec, opName string, instance int) []mechanisms.Gap {
+	if source == nil {
+		return nil
+	}
+	var gaps []mechanisms.Gap
+	return gaps
 }

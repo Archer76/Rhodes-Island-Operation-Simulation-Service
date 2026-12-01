@@ -218,11 +218,11 @@ func tockaSimTick(ops []*operator, enemies []*enemy, dt, t float64, spec *Spec, 
 				}
 				dealt := e.take(actualDmg, op)
 				rt.TotalDoTDamage += dealt
+				if verdict != nil {
+					verdict.DamageDealt += dealt
+				}
 
 				if !e.alive() {
-					if verdict != nil {
-						verdict.Kills++
-					}
 					delete(rt.WeakenDebuffs, e.index)
 					break
 				}

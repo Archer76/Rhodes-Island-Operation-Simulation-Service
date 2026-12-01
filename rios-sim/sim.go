@@ -238,6 +238,14 @@ type enemy struct {
 	fearTimer float64
 	element   *elementState
 
+	//: ---- 状态效果与控制内核（fragile / palsy / refraction / resist / stealth / control）----
+	fragile    fragileState
+	palsy      palsyState
+	refraction refractionState
+	resist     float64
+	targetFree targetFree
+	camouflage bool
+
 	//: 造它的那个模拟器——挨打效果（蜕皮加病害）要问机制层，机制层挂在
 	//: 模拟器上。之所以用反向指针而不是给 `take()` 加参数：`take()` 有多个
 	//: 调用点（普攻、技能、机制伤害），**加参数就会有下一次忘记的地方**，
@@ -248,6 +256,27 @@ type enemy struct {
 }
 
 func (e *enemy) alive() bool { return e.hp > 0 }
+
+func (e *enemy) abnormalFlags() abnormalFlag {
+	var flags abnormalFlag
+	if e.stunTimer > 0 {
+		flags |= flagStun
+	}
+	if e.frozen() {
+		flags |= flagFrozen
+	}
+	if !e.palsy.canAttack() {
+		flags |= flagPalsyShake
+	}
+	if e.diverIdle > 0 {
+		flags |= flagSelfBind
+	}
+	return flags
+}
+
+func (e *enemy) effectiveRes(delta float64) float64 {
+	return e.refraction.ApplyResistance(e.spec.RES, delta)
+}
 
 func (e *enemy) weight() float64 {
 	if e == nil {
@@ -1114,176 +1143,17 @@ func runSimContext(cancelCtx context.Context, spec *Spec) (*Verdict, error) {
 						t, op.spec.Name, op.spec.TalentDeploySP, gained, op.sp)
 				}
 			}
-			// 隐德来希（char_4010_etlchi）部署初始化
-			if op.spec.CharID == "char_4010_etlchi" {
-				if store, err := newEntelechiaStealStore(op); err == nil {
-					op.entelechiaSteal = store
-				}
-				op.entelechiaDOTTargets = make(map[*enemy]float64)
-				op.entelechiaPulseTimer = 0
-				op.entelechiaLowHPTrigger = false
-			}
-
-			// 丰川祥子（char_4182_oblvns）部署初始化
-			if op.spec.CharID == "char_4182_oblvns" {
-				op.sakikoStore = &sakikoOrdinaryStore{owner: op}
-				op.sakikoSineBindings = nil
-			}
-
-			// 黍（char_2025_shu）部署初始化
-			if op.spec.CharID == "char_2025_shu" {
-				if op.spec.ShuSource == nil {
-					return nil, fmt.Errorf("shu deploy: ShuSource is nil")
-				}
-				cfg, err := decodeShuRuntimeConfig(op.spec.ShuSource)
-				if err != nil {
-					return nil, fmt.Errorf("shu deploy decode config: %w", err)
-				}
-				op.shuState = newShuBattleState(cfg)
-				op.shuState.SowableCells = spec.SowableCells
-				// 模组三级「部署时立即给所处地块播种该效果」：`born_range_id=0-1`
-				// 在 range_table 里就是单格 (0,0)，所以只播自身格，不扩四邻。
-				if cfg.BornSow {
-					op.shuState.sowSelf(cellOf(op.cell), op.spec.Name)
-					trace("SHU-SOW t=deploy op=%s cell=%v tiles=%d", op.spec.Name, cellOf(op.cell), len(op.shuState.SownTiles))
+			// 单干员专属部署初始化（收敛至 OperatorHandler.Deployer）
+			if d, ok := operatorHandlerFor(op.spec.CharID).(Deployer); ok {
+				if err := d.OnDeploy(op, spec, t, verdict); err != nil {
+					return nil, err
 				}
 			}
 
-			// 逻各斯（char_4133_logos）部署初始化
-			// 技能一的斩杀阈值、技能二的锁定与天赋二的减益都要 Config。
-			if op.spec.CharID == logosCharID {
-				if op.spec.LogosSource == nil {
-					return nil, fmt.Errorf("logos deploy: LogosSource is nil")
-				}
-				cfg, err := decodeLogosRuntimeConfig(op.spec.LogosSource)
-				if err != nil {
-					return nil, fmt.Errorf("logos deploy decode config: %w", err)
-				}
-				// 概率事件的抽样种子**只从规格来**（V-2 裁定第 1 条）。下一行把
-				// 用到的 seed 写进判决事件流：读判决的人因此知道这条时间线是
-				// 「该 seed 下的一次采样」，不是胜率、也不是期望（裁定第 2 条）。
-				//
-				// 种子的**唯一权威**是 `OperatorSpec.RNGSeed`；逻各斯证据包里的
-				// 那一份是手工规格的回落（`operatorProbSeed`）。两处都不生成随机数。
-				seed := operatorProbSeed(op.spec)
-				op.logosState = newLogosBattleState(cfg, seed)
-				if verdict != nil {
-					verdict.Events = append(verdict.Events, Event{
-						T: t, Kind: "logos_rng_seed",
-						Who: fmt.Sprintf("%s seed=%d", op.spec.Name, seed),
-					})
-				}
-			}
 
-			// 阿斯卡纶（char_4132_ascln）部署初始化
-			if op.spec.CharID == asclnCharID {
-				if op.spec.AsclnSource == nil {
-					return nil, fmt.Errorf("ascln deploy: AsclnSource is nil")
-				}
-				cfg, err := decodeAsclnRuntimeConfig(op.spec.AsclnSource)
-				if err != nil {
-					return nil, fmt.Errorf("ascln deploy decode config: %w", err)
-				}
-				cfg.RNGSeed = operatorProbSeed(op.spec)
-				op.asclnRuntime = newAsclnRuntime(cfg)
-				col, row := int(op.cell[0]), int(op.cell[1])
-				if spec != nil && spec.Stage != "" {
-					if stObj, err := LoadStage(spec.Stage); err == nil && stObj != nil {
-						op.asclnRuntime.CheckAdjacentHighground(stObj, col, row)
-					}
-				}
-				if verdict != nil {
-					verdict.Events = append(verdict.Events, Event{
-						T: t, Kind: "ascln_rng_seed",
-						Who: fmt.Sprintf("%s seed=%d", op.spec.Name, cfg.RNGSeed),
-					})
-				}
-			}
-			// 提丰（char_2012_typhon）部署初始化
-			if op.spec.CharID == typhonCharID {
-				if op.spec.TyphonSource == nil {
-					return nil, fmt.Errorf("typhon deploy: TyphonSource is nil")
-				}
-				cfg, err := decodeTyphonRuntimeConfig(op.spec.TyphonSource)
-				if err != nil {
-					return nil, fmt.Errorf("typhon deploy decode config: %w", err)
-				}
-				cfg.RNGSeed = operatorProbSeed(op.spec)
-				op.typhonRuntime = newTyphonRuntime(cfg)
-				if verdict != nil {
-					verdict.Events = append(verdict.Events, Event{
-						T: t, Kind: "typhon_rng_seed",
-						Who: fmt.Sprintf("%s seed=%d", op.spec.Name, cfg.RNGSeed),
-					})
-				}
-			}
-			// 塔露拉（char_4247_oxi）部署初始化
-			if op.spec.CharID == oxiCharID {
-				if op.spec.OxiSource == nil {
-					return nil, fmt.Errorf("oxi deploy: OxiSource is nil")
-				}
-				cfg, err := decodeOxiRuntimeConfig(op.spec.OxiSource)
-				if err != nil {
-					return nil, fmt.Errorf("oxi deploy decode config: %w", err)
-				}
-				cfg.RNGSeed = operatorProbSeed(op.spec)
-				op.oxiRuntime = newOxiRuntime(cfg)
-				op.oxiRuntime.Position = [2]int{int(op.cell[0]), int(op.cell[1])}
-				op.oxiRuntime.Dir = deriveDirectionFromRange(op.spec.Cell, op.spec.Range)
-				if verdict != nil {
-					verdict.Events = append(verdict.Events, Event{
-						T: t, Kind: "oxi_rng_seed",
-						Who: fmt.Sprintf("%s seed=%d", op.spec.Name, cfg.RNGSeed),
-					})
-				}
-			}
-			// 乌尔比安（char_4145_ulpia）部署初始化
-			if op.spec.CharID == ulpiaCharID {
-				if op.spec.UlpiaSource == nil {
-					return nil, fmt.Errorf("ulpia deploy: UlpiaSource is nil")
-				}
-				cfg, err := decodeUlpiaRuntimeConfig(op.spec.UlpiaSource)
-				if err != nil {
-					return nil, fmt.Errorf("ulpia deploy decode config: %w", err)
-				}
-				op.ulpiaState = newUlpiaBattleState(cfg)
-			}
-			// 冻河（char_4244_tocka）部署初始化
-			if op.spec.CharID == tockaCharID {
-				if op.spec.TockaSource == nil {
-					return nil, fmt.Errorf("tocka deploy: TockaSource is nil")
-				}
-				cfg, err := decodeTockaRuntimeConfig(op.spec.TockaSource)
-				if err != nil {
-					return nil, fmt.Errorf("tocka deploy decode config: %w", err)
-				}
-				cfg.RNGSeed = operatorProbSeed(op.spec)
-				op.tockaRuntime = newTockaRuntime(cfg)
-			}
-			// 国度（char_4246_dminon）部署初始化
-			if op.spec.CharID == dminonCharID {
-				if op.spec.DminonSource == nil {
-					return nil, fmt.Errorf("dminon deploy: DminonSource is nil")
-				}
-				cfg, err := decodeDminonRuntimeConfig(op.spec.DminonSource)
-				if err != nil {
-					return nil, fmt.Errorf("dminon deploy decode config: %w", err)
-				}
-				cfg.RNGSeed = operatorProbSeed(op.spec)
-				op.dminonRuntime = newDminonRuntime(cfg)
-				baseCells := op.spec.DminonSource.BaseRangeAbsCells
-				if len(baseCells) == 0 {
-					baseCells = op.targetRange()
-				}
-				skillCells := op.spec.DminonSource.SkillRangeAbsCells
-				op.dminonRuntime.InitRealm(baseCells, skillCells)
-				if verdict != nil {
-					verdict.Events = append(verdict.Events, Event{
-						T: t, Kind: "dminon_rng_seed",
-						Who: fmt.Sprintf("%s seed=%d", op.spec.Name, cfg.RNGSeed),
-					})
-				}
-			}
+
+
+
 			// 圣聆初雪（char_1046_sbell2）部署初始化
 			if op.spec.CharID == sbell2CharID {
 				if op.spec.Sbell2Source == nil {
@@ -1537,6 +1407,11 @@ func runSimContext(cancelCtx context.Context, spec *Spec) (*Verdict, error) {
 			if e.stunTimer > 0 {
 				e.stunTimer = math.Max(0.0, e.stunTimer-dt)
 			}
+			e.fragile.Tick(dt)
+			e.palsy.tick(dt, e.resist)
+			if e.element != nil {
+				e.element.tick(dt)
+			}
 			if e.fearTimer > 0 {
 				e.fearTimer = math.Max(0.0, e.fearTimer-dt)
 			}
@@ -1569,7 +1444,8 @@ func runSimContext(cancelCtx context.Context, spec *Spec) (*Verdict, error) {
 			//: 博士 2026-09-25 裁定停顿＝减速 80% ⇒ 它不再拦推进，改成在
 			//: `advance` 的速度式上乘一个 0.2（`sluggishFactor`）。
 			if e.alive() && !e.leaked && !e.offMap && e.blockedBy == nil &&
-				e.attackPause <= 0 && !e.frozenLatched && e.stunTimer <= 0 {
+				e.attackPause <= 0 && !e.frozenLatched && e.stunTimer <= 0 &&
+				!blocksMove(e.abnormalFlags()) {
 				// 关卡特有机制可以改这一只的推进速度乘区（如田地/阻流阀）；
 				// 没挂机制时 `speedFor` 恒为 1.0，与最小版本逐位相同。
 				//
@@ -1776,18 +1652,9 @@ func runSimContext(cancelCtx context.Context, spec *Spec) (*Verdict, error) {
 		// 位置是定的：排在**我方出手之前**——本帧刚授出的那一份，本帧敌方出手
 		// （帧序 7）就该吃得上；放到帧末递减会让「刚治完就被打」的那一下白挂。
 		talentTick(ops, dt)
-		entelechiaTick(ops, dt, t, verdict)
-		sakikoTick(ops, enemies, dt, t, verdict)
-		shuTick(ops, enemies, dt, t, spec, verdict)
-		logosTick(ops, enemies, dt, t, verdict)
-		ulpiaTick(ops, enemies, dt, t, verdict)
-		asclnSimTick(ops, enemies, dt, t, spec, verdict)
-		typhonSimTick(ops, enemies, dt, t, spec, verdict)
-		oxiSimTick(ops, enemies, dt, t, spec, verdict)
-		tockaSimTick(ops, enemies, dt, t, spec, verdict)
-		dminonSimTick(ops, enemies, dt, t, spec, verdict)
-		sbell2SimTick(ops, enemies, dt, t, spec, verdict)
-		mcnistSimTick(ops, enemies, dt, t, spec, verdict)
+		for _, tk := range operatorTickers {
+			tk.Tick(ops, enemies, dt, t, spec, verdict)
+		}
 
 		intrinsicCountTick(enemies, t)
 		if ctx.countError != nil {
@@ -3329,104 +3196,14 @@ func operatorsAttackMode(ops []*operator, enemies []*enemy, dt, t float64, spec 
 				//: 逻各斯天赋二：**打中**之后把减益挂上去（作用于之后的伤害）。
 				//: 时点口径见 `logos_runtime.go::logosTalent2OnHit`；`dealt > 0`
 				//: 才挂——0 伤害是"没打中"（免疫/无敌窗口），不该吃到减益。
-				if dealt > 0 && op.spec.CharID == logosCharID && op.logosState != nil {
-					logosTalent2OnHit(op, target, t, verdict)
-				}
-				if dealt > 0 && op.spec.CharID == "char_4010_etlchi" {
-					entelechiaHits++
-					if op.entelechiaDOTTargets != nil {
-						op.entelechiaDOTTargets[target] = t + 5.0
+				if dealt > 0 {
+					if h, ok := operatorHandlerFor(op.spec.CharID).(HitEnemyHook); ok {
+						h.OnHitEnemy(op, target, dealt, t, enemies, verdict)
 					}
-				}
-				// 阿斯卡纶第一天赋「死亡拘审」：攻击对敌人施加/叠加 debuff
-				if dealt > 0 && op.spec.CharID == asclnCharID && op.asclnRuntime != nil {
-					op.asclnRuntime.ApplyT1Debuff(target.index)
-				}
-				// 塔露拉（char_4247_oxi）命中处理：第一天赋衰减与灼燃损伤、技能一恐惧
-				if dealt > 0 && op.spec.CharID == oxiCharID && op.oxiRuntime != nil {
-					op.oxiRuntime.OnAttack(target, t)
-					if op.oxiRuntime.Config != nil && op.oxiRuntime.Config.T1EpDamageRatio > 0 {
-						epAmount := dealt * op.oxiRuntime.Config.T1EpDamageRatio
-						op.oxiRuntime.TotalEpDamageDealt += epAmount
-						if target.element != nil {
-							if target.element.damage(elemFire, epAmount) {
-								op.oxiRuntime.RecordEnemyBurningBurst(target.index, t)
-							}
-						}
-					}
-					if op.skillActive && op.oxiRuntime.Config != nil && op.oxiRuntime.Config.Slot == 1 && op.oxiRuntime.Config.S1Fear > 0 {
-						target.applyFear(op.oxiRuntime.Config.S1Fear, [2]int{int(op.cell[0]), int(op.cell[1])})
-						op.oxiRuntime.TotalFearsApplied++
-						if verdict != nil {
-							verdict.Events = append(verdict.Events, Event{
-								T:    t,
-								Kind: "oxi_s1_fear",
-								Who:  op.spec.Name,
-							})
-						}
-					}
-				}
-				// 提丰（char_2012_typhon）命中处理：第一天赋叠层与技能晕眩
-				if dealt > 0 && op.spec.CharID == typhonCharID && op.typhonRuntime != nil {
-					op.typhonRuntime.TotalAttacks++
-					op.typhonRuntime.TotalDamageDealt += dealt
-					op.typhonRuntime.RecordHit(target)
-					// S2 概率晕眩：遵循 V-2 规范确定性 RNG 抽样
-					if op.skillActive && op.typhonRuntime.Config.Slot == 2 {
-						if op.probChance(op.typhonRuntime.Config.S2AttackProb, "typhon_s2_stun", t, verdict) {
-							target.applyStun(op.typhonRuntime.Config.S2AttackStun)
-							op.typhonRuntime.TotalStunsApplied++
-							if verdict != nil {
-								verdict.Events = append(verdict.Events, Event{
-									T: t, Kind: "typhon_s2_stun",
-									Who: fmt.Sprintf("%s → %s", op.spec.Name, target.spec.Name),
-								})
-							}
-						}
-					}
-					// S3 命中微晕眩（0.4s）
-					if op.skillActive && op.typhonRuntime.Config.Slot == 3 {
-						target.applyStun(op.typhonRuntime.Config.S3Stun)
-						op.typhonRuntime.TotalStunsApplied++
-					}
-				}
-				// 冻河（char_4244_tocka）命中处理：第二天赋强化溅射虚弱与 S3 攻击晕眩
-				if dealt > 0 && op.spec.CharID == tockaCharID && op.tockaRuntime != nil {
-					// 第二天赋「雪的印痕」强化普攻：范围溅射虚弱与法术 DoT
-					if op.tockaRuntime.EmpoweredAttackReady {
-						op.tockaRuntime.EmpoweredAttackReady = false
-						op.tockaRuntime.TotalEmpoweredHits++
-						rRadius := op.tockaRuntime.Config.T2ProjectileRange
-						if rRadius <= 0 {
-							rRadius = 1.5
-						}
-						for _, e := range enemies {
-							if e != nil && e.alive() {
-								dist := math.Hypot(e.position[0]-target.position[0], e.position[1]-target.position[1])
-								if dist <= rRadius {
-									op.tockaRuntime.ApplyT2Weaken(e)
-								}
-							}
-						}
-					}
-					// S3 命中晕眩
-					if op.skillActive && op.tockaRuntime.Config.Slot == 3 {
-						if stunSec := op.tockaRuntime.Config.S3AttackStun; stunSec > 0 {
-							target.applyStun(stunSec)
-							op.tockaRuntime.TotalStunsApplied++
-						}
-					}
-				}
-				// 机械师（char_4230_mcnist）S1 弹药消耗
-				if dealt > 0 && op.spec.CharID == mcnistCharID && op.mcnistRuntime != nil {
-					if op.skillActive && op.mcnistRuntime.Config.Slot == 1 {
-						op.mcnistRuntime.TotalClusterAttacks++
-						if op.mcnistRuntime.AmmoRemaining > 0 {
-							op.mcnistRuntime.AmmoRemaining--
-							if op.mcnistRuntime.AmmoRemaining <= 0 {
-								op.skillActive = false
-								op.sp = 0
-							}
+					if op.spec.CharID == "char_4010_etlchi" {
+						entelechiaHits++
+						if op.entelechiaDOTTargets != nil {
+							op.entelechiaDOTTargets[target] = t + 5.0
 						}
 					}
 				}
@@ -4135,7 +3912,7 @@ func enemiesAttackMode(ops []*operator, enemies []*enemy, dt, t float64, spec *S
 		// ⚠ 读的是**复合**的 `frozen()`：原版的 `frozen` 是
 		// `freeze_timer > 0` **或**"所站格满层"（积雪），只读计时器会让
 		// 积雪那一半静默失效（敌人照打）。
-		if e.frozen() || e.stunTimer > 0 || e.fearTimer > 0 {
+		if blocksAttack(e.abnormalFlags(), e.invincible) || e.fearTimer > 0 {
 			continue
 		}
 		// 战栗 (Tremble)：阻挡该敌人的干员使其无法攻击
@@ -4256,6 +4033,7 @@ func enemiesAttackMode(ops []*operator, enemies []*enemy, dt, t float64, spec *S
 								actualCounterDmg := math.Max(counterDmg*0.05, counterDmg-def)
 								dealtCounter := e.take(actualCounterDmg, other)
 								dminonRt.TotalCounterDamage += dealtCounter
+								verdict.DamageDealt += dealtCounter
 								if !e.alive() && verdict != nil {
 									verdict.Kills++
 									verdict.Events = append(verdict.Events, Event{
@@ -4526,6 +4304,9 @@ func (e *enemy) take(amount float64, src *operator) float64 {
 	// `now < target.invincible_until`）。`src` 只用于记名，与伤害无关。
 	if e.sim != nil && *e.sim.time < e.invincibleUntil {
 		return 0
+	}
+	if src != nil && e.fragile.Active() {
+		amount = e.fragile.Apply(amount)
 	}
 	dealt := math.Min(e.hp, math.Max(0, amount))
 	e.hp -= dealt
