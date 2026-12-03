@@ -41,8 +41,9 @@ func oxiSimTick(ops []*operator, enemies []*enemy, dt, t float64, spec *Spec, ve
 			rt.TickFlameFields(t, dt, op, enemies, verdict)
 		}
 
-		// 3. 推进技能二受击时钟与 Buff 时钟
+		// 3. 推进技能二受击时钟与 Buff 时钟，并同步技力充能次数
 		if rt.Config != nil && rt.Config.Slot == 2 {
+			rt.SyncS2Charges(op)
 			rt.TickS2(t, dt)
 		}
 

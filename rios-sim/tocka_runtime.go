@@ -235,7 +235,8 @@ func (r *TockaRuntime) HandleAllySkillReady(ally *operator, tockaOp *operator, a
 
 	maxSP := float64(ally.spec.Skill.SPCost)
 	// 检查技能是否可开启（SP 满且未在激活中）
-	if maxSP > 0 && ally.sp >= maxSP && !ally.skillActive {
+	if maxSP > 0 && !ally.spec.Skill.Passive && !(ally.spec.Skill.OncePerBattle && ally.spCharges >= 1) &&
+		(ally.sp >= maxSP || ally.spClock.ReadyNumeric(ally.sp, maxSP)) && !ally.skillActive {
 		st.TriggerKind = TockaTriggerNone
 		st.S2AspdBuffTime = r.Config.S2BuffDuration
 		st.S2AspdBonus = r.Config.S2AttackSpeed

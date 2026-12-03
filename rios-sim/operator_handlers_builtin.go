@@ -5,6 +5,7 @@ import (
 	"math"
 
 	"rios-sim/mechanisms"
+	"rios-sim/num"
 )
 
 func init() {
@@ -257,7 +258,9 @@ func (oxiHandler) ModifyATK(o *operator, cur float64) float64 {
 		if o.oxiRuntime.BuffStacks > 0 {
 			cur += float64(o.oxiRuntime.BuffStacks) * o.oxiRuntime.Config.S2Atk * o.spec.ATK
 		}
-		if o.skillActive && o.oxiRuntime.Config.Slot == 3 {
+		// 生产 BuildSpecFull 路径已通过通用键表 atk 在 spec.Active.ATK 中计入 S3 加攻，
+		// 仅在未装配 Active 的手工测试夹具下兜底补偿。
+		if o.spec.Active == nil && o.skillActive && o.oxiRuntime.Config.Slot == 3 {
 			cur += o.oxiRuntime.Config.S3Atk * o.spec.ATK
 		}
 	}
@@ -306,7 +309,9 @@ func (tockaHandler) ModifyATK(o *operator, cur float64) float64 {
 	return cur
 }
 func (tockaHandler) ModifyInterval(o *operator, cur float64) float64 {
-	if o.tockaRuntime != nil && o.skillActive && o.tockaRuntime.Config.Slot == 3 {
+	// 生产 BuildSpecFull 路径已通过通用键表 attack_speed 在 spec.Active.Interval 中缩短间隔，
+	// 仅在未装配 Active 的手工测试夹具下兜底补偿。
+	if o.spec.Active == nil && o.tockaRuntime != nil && o.skillActive && o.tockaRuntime.Config.Slot == 3 {
 		if aspd := o.tockaRuntime.Config.S3AttackSpeed; aspd != 0 {
 			cur *= 100 / math.Max(aspdMin, 100+aspd)
 		}
@@ -581,6 +586,7 @@ func (oxiHandler) OnDeploy(op *operator, spec *Spec, t float64, verdict *Verdict
 	}
 	cfg.RNGSeed = operatorProbSeed(op.spec)
 	op.oxiRuntime = newOxiRuntime(cfg)
+	op.oxiRuntime.SyncS2Charges(op)
 	op.oxiRuntime.Position = [2]int{int(op.cell[0]), int(op.cell[1])}
 	op.oxiRuntime.Dir = deriveDirectionFromRange(op.spec.Cell, op.spec.Range)
 	if verdict != nil {
@@ -719,7 +725,7 @@ func (tockaHandler) OnHitEnemy(op *operator, target *enemy, dealt, t float64, en
 		}
 		for _, e := range enemies {
 			if e != nil && e.alive() {
-				dist := math.Hypot(e.position[0]-target.position[0], e.position[1]-target.position[1])
+				dist := num.Hypot(e.position[0]-target.position[0], e.position[1]-target.position[1])
 				if dist <= rRadius {
 					op.tockaRuntime.ApplyT2Weaken(e)
 				}

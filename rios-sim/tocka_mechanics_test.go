@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"math"
+	"strings"
 	"testing"
 )
 
@@ -682,5 +684,355 @@ func TestTockaFullBattleLifecycle(t *testing.T) {
 
 	if verdict.DamageDealt <= 0 {
 		t.Fatalf("Expected damage dealt, got %f", verdict.DamageDealt)
+	}
+}
+
+// TestTockaSkill2HostedActivationLifecycle 验证冻河 S2 托管开技走统一 activate()，
+// 正确初始化持续时间、弹药、OnSkillActivate 钩子与 S3 协同，并能到期/打空弹药正常收技。
+func TestTockaSkill2HostedActivationLifecycle(t *testing.T) {
+	tockaSpecE2, err := buildTockaSourceSpec(&OperatorStats{
+		CharID:    tockaCharID,
+		Elite:     2,
+		Level:     90,
+		Potential: 6,
+	}, 2, 10)
+	if err != nil {
+		t.Fatalf("buildTockaSourceSpec failed: %v", err)
+	}
+
+	t.Run("duration_skill_initializes_and_expires", func(t *testing.T) {
+		cfgNoHeal := *func() *TockaRuntimeConfig {
+			c, err := decodeTockaRuntimeConfig(tockaSpecE2)
+			if err != nil {
+				t.Fatalf("decodeTockaRuntimeConfig failed: %v", err)
+			}
+			c.T1HealScale = 0 // 隔离冻河 T1 治疗，精确断言友方自身 SelfHealMaxHPRatio
+			return c
+		}()
+		tocka := &operator{
+			spec: OperatorSpec{
+				CharID:         tockaCharID,
+				Name:           "冻河",
+				MaxHP:          1687,
+				ATK:            801,
+				AttackInterval: 2.1,
+				TockaSource:    tockaSpecE2,
+				Range:          [][2]int{{0, 0}, {1, 0}},
+				Skill: &SkillSpec{
+					SPType:      spAuto,
+					SPCost:      5,
+					InitSP:      5,
+					Increment:   1,
+					AutoTrigger: true,
+					Duration:    -1,
+					MaxCharge:   1,
+				},
+			},
+			hp:           1687,
+			sp:           5,
+			cell:         [2]float64{0, 0},
+			tockaRuntime: newTockaRuntime(&cfgNoHeal),
+		}
+		ally := &operator{
+			spec: OperatorSpec{
+				CharID: "char_manual_dur",
+				Name:   "手控持续干员",
+				MaxHP:  2000,
+				ATK:    500,
+				Skill: &SkillSpec{
+					SPType:             spAuto,
+					SPCost:             10,
+					InitSP:             10,
+					Increment:          1,
+					AutoTrigger:        false, // 必须由冻河 S2 托管开启
+					Duration:           2.0,
+					MaxCharge:          1,
+					SelfHealMaxHPRatio: 0.25,
+					CostGain:           3.0,
+				},
+			},
+			hp:   1000,
+			sp:   10,
+			cell: [2]float64{1, 0},
+		}
+
+		ops := []*operator{tocka, ally}
+		spec := &Spec{CostMax: 99}
+		cost := 10.0
+		verdict := &Verdict{}
+		ally.sim = &simCtx{objs: &ops, cost: &cost}
+
+		// 第 1 帧：skillTickFrame 仅开启冻河 S2（不开启手控友方）；tockaSimTick 施加 S2 并托管开启友方
+		skillTickFrame(ops, 0, spec, &cost, verdict)
+		if ally.skillActive {
+			t.Fatalf("manual ally should not activate before tocka S2")
+		}
+		tockaSimTick(ops, nil, gameLogicDT, 0, spec, verdict)
+		if !ally.skillActive {
+			t.Fatalf("ally.skillActive expected true via tocka S2 activate()")
+		}
+		if ally.sp != 0 {
+			t.Fatalf("ally.sp expected 0 after activate(), got %f", ally.sp)
+		}
+		if math.Abs(ally.skillTimer-2.0) > 1e-6 {
+			t.Fatalf("ally.skillTimer expected 2.0, got %f", ally.skillTimer)
+		}
+		if math.Abs(ally.hp-1500.0) > 1e-6 {
+			t.Fatalf("ally self-heal expected 1500.0, got %f", ally.hp)
+		}
+		if math.Abs(cost-13.0) > 1e-6 {
+			t.Fatalf("cost gain expected 13.0, got %f", cost)
+		}
+		if ally.spCharges != 1 {
+			t.Fatalf("ally.spCharges expected 1, got %d", ally.spCharges)
+		}
+
+		// 推进 60 帧（2.0 秒）：第 60 帧结束时到期收技
+		for frame := 1; frame <= 60; frame++ {
+			tm := float64(frame) * gameLogicDT
+			skillTickFrame(ops, tm, spec, &cost, verdict)
+			tockaSimTick(ops, nil, gameLogicDT, tm, spec, verdict)
+			if frame < 60 && !ally.skillActive {
+				t.Fatalf("ally deactivated early at frame %d", frame)
+			}
+		}
+		if ally.skillActive {
+			t.Fatalf("ally.skillActive expected false after 2.0s duration")
+		}
+		if ally.skillTimer != 0 {
+			t.Fatalf("ally.skillTimer expected 0 after deactivation, got %f", ally.skillTimer)
+		}
+	})
+
+	t.Run("ammo_skill_exhausts_and_hooks_fire", func(t *testing.T) {
+		shuSrc, err := buildShuSourceSpec(&OperatorStats{
+			CharID:    shuCharID,
+			Elite:     2,
+			Level:     90,
+			Potential: 1,
+		}, 1, 7)
+		if err != nil {
+			t.Fatalf("buildShuSourceSpec failed: %v", err)
+		}
+
+		tocka := &operator{
+			spec: OperatorSpec{
+				CharID:         tockaCharID,
+				Name:           "冻河",
+				MaxHP:          1687,
+				ATK:            801,
+				AttackInterval: 2.1,
+				DamageType:     "PHYSICAL",
+				TockaSource:    tockaSpecE2,
+				Range:          [][2]int{{0, 1}}, // 不直接打到 (1,1) 木桩，仅验证弹药干员输出
+				Skill: &SkillSpec{
+					SPType:      spAuto,
+					SPCost:      5,
+					InitSP:      5,
+					Increment:   1,
+					AutoTrigger: true,
+					Duration:    -1,
+					MaxCharge:   1,
+				},
+			},
+			hp:   1687,
+			sp:   5,
+			cell: [2]float64{0, 1},
+		}
+		if err := (tockaHandler{}).OnDeploy(tocka, nil, 0, nil); err != nil {
+			t.Fatalf("tocka OnDeploy failed: %v", err)
+		}
+
+		// 1. 验证端到端 runSimContext 中手控弹药技被冻河 S2 托管开启、装弹 3 发、打光 3 发后收技
+		ammoSpec := OperatorSpec{
+			CharID:         "char_manual_ammo",
+			Name:           "手控弹药干员",
+			Cell:           [2]int{1, 1},
+			MaxHP:          2000,
+			ATK:            100,
+			AttackInterval: 0.5,
+			DamageType:     "PHYSICAL",
+			Range:          [][2]int{{1, 1}},
+			Skill: &SkillSpec{
+				SPType:      spAuto,
+				SPCost:      10,
+				InitSP:      10,
+				Increment:   1,
+				AutoTrigger: false,
+				Infinite:    true,
+				Ammo:        3,
+				MaxCharge:   1,
+			},
+			Active: &Profile{
+				ATK:        300, // 每次 300 伤，3 发正好 900
+				Interval:   0.5,
+				DamageType: "PHYSICAL",
+				MaxTarget:  1,
+				AtkScale:   1.0,
+				HitCount:   1,
+			},
+		}
+
+		spawns := []SpawnSpec{
+			{
+				EnemyID:    "dummy_target",
+				Name:       "木桩",
+				Time:       0.0,
+				HP:         10000,
+				DEF:        0,
+				RES:        0,
+				MoveSpeed:  0.0,
+				Weight:     1.0,
+				DamageType: "PHYSICAL",
+				Legs:       []LegSpec{{Kind: "walk", Points: [][2]float64{{1, 1}, {0, 1}}}},
+			},
+		}
+		simSpec := Spec{
+			FPS:       30,
+			MaxTime:   4.0,
+			Life:      3,
+			CostInit:  99,
+			CostMax:   99,
+			CostTime:  1.0,
+			Operators: []OperatorSpec{tocka.spec, ammoSpec},
+			Deploys: []DeploySpec{
+				{CharID: tockaCharID, Index: 0, Time: 0.0},
+				{CharID: "char_manual_ammo", Index: 1, Time: 0.0},
+			},
+			Spawns: spawns,
+		}
+		verdict, err := runSimContext(context.Background(), &simSpec)
+		if err != nil {
+			t.Fatalf("runSimContext failed: %v", err)
+		}
+		skillActivated := false
+		for _, ev := range verdict.Events {
+			if ev.Kind == "skill" && ev.Who == "手控弹药干员" {
+				skillActivated = true
+				break
+			}
+		}
+		if !skillActivated {
+			t.Fatalf("expected skill activation event for ammo ally")
+		}
+		// 3 发技能弹药打完后会关技回到 100 ATK 普攻（若未收技，4 秒内 +50 攻速共 12 发全打 300 伤 = 3600；收技后 3*300 + 9*100 = 1800）
+		if verdict.DamageDealt >= 2500 {
+			t.Fatalf("ammo skill did not deactivate after exhausting 3 ammo, DamageDealt=%f", verdict.DamageDealt)
+		}
+		if verdict.DamageDealt < 1200 {
+			t.Fatalf("ammo skill appears not to have fired 3 buffed shots, DamageDealt=%f", verdict.DamageDealt)
+		}
+
+		// 2. 验证专属 OnSkillActivate 钩子在 S2 托管开技时被调用（以黍 S1 充能递增为例）
+		shuOp := &operator{
+			spec: OperatorSpec{
+				CharID:    shuCharID,
+				Name:      "黍",
+				MaxHP:     3000,
+				ShuSource: shuSrc,
+				Skill: &SkillSpec{
+					SPType:    spAuto,
+					SPCost:    4,
+					InitSP:    4,
+					MaxCharge: 3,
+				},
+			},
+			hp:   3000,
+			sp:   4,
+			cell: [2]float64{1, 1},
+		}
+		if err := (shuHandler{}).OnDeploy(shuOp, &Spec{CostMax: 99}, 0, nil); err != nil {
+			t.Fatalf("shu OnDeploy failed: %v", err)
+		}
+		rt := newTockaRuntime(tocka.tockaRuntime.Config)
+		tocka.tockaRuntime = rt
+		rt.ApplyS2Trigger(shuOp)
+		tockaSimTick([]*operator{tocka, shuOp}, nil, gameLogicDT, 0.1, &Spec{CostMax: 99}, &Verdict{})
+		if !shuOp.skillActive || shuOp.shuState.Charges != 1 {
+			t.Fatalf("expected Shu OnSkillActivate hook to increment Charges=1, active=%v charges=%d",
+				shuOp.skillActive, shuOp.shuState.Charges)
+		}
+	})
+}
+
+// TestTockaT2HandlerOnHitSplashNumHypot 验证冻河 T2 印痕溅射在 OnHitEnemy 中按 num.Hypot 判定半径。
+func TestTockaT2HandlerOnHitSplashNumHypot(t *testing.T) {
+	cfg := &TockaRuntimeConfig{
+		T2Unlocked:        true,
+		T2BuffDuration:    6.0,
+		T2MagicAtkScale:   0.8,
+		T2ProjectileRange: 1.5,
+		T2Atk:             -0.2,
+	}
+	rt := newTockaRuntime(cfg)
+	rt.EmpoweredAttackReady = true
+
+	op := &operator{
+		spec:         OperatorSpec{CharID: tockaCharID, Name: "冻河", ATK: 1000},
+		hp:           1600,
+		tockaRuntime: rt,
+	}
+	target := &enemy{index: 1, hp: 5000, position: [2]float64{2.0, 0.0}}
+	inRange := &enemy{index: 2, hp: 5000, position: [2]float64{3.5, 0.0}}  // dist = 1.5 <= 1.5
+	outRange := &enemy{index: 3, hp: 5000, position: [2]float64{3.6, 0.0}} // dist = 1.6 > 1.5
+
+	(tockaHandler{}).OnHitEnemy(op, target, 1000, 1.0, []*enemy{target, inRange, outRange}, &Verdict{})
+	if rt.EmpoweredAttackReady {
+		t.Fatalf("EmpoweredAttackReady should be consumed")
+	}
+	if rt.EnemyAtkModifier(target.index) != -0.2 || rt.EnemyAtkModifier(inRange.index) != -0.2 {
+		t.Fatalf("expected target and inRange enemy weakened")
+	}
+	if rt.EnemyAtkModifier(outRange.index) != 0 {
+		t.Fatalf("outRange enemy should not be weakened, got %f", rt.EnemyAtkModifier(outRange.index))
+	}
+}
+
+// TestTockaS3ProductionIntervalNoDoubleShorten 验证生产 BuildSpecFull 路径下冻河 S3 不会双重缩短攻击间隔。
+func TestTockaS3ProductionIntervalNoDoubleShorten(t *testing.T) {
+	chdirRepoRootForData(t)
+	roster := writeTempRoster(t, `[{"name":"冻河","charId":"char_4244_tocka","elite":2,"level":90,"potential":1,"mainSkillLvl":7,"mastery":{"skchr_tocka_3":3}}]`)
+	plan := json.RawMessage(`{"stage":"main_01-07","deploys":[{"operator":"冻河","position":[3,5],"direction":"Up","skill":3}]}`)
+	built, err := BuildSpecFull("main_01-07", "", BuildSpecQuery{
+		Plan:        plan,
+		Roster:      json.RawMessage(`"` + strings.ReplaceAll(roster, `\`, `\\`) + `"`),
+		AllowSkills: true,
+	})
+	if err != nil {
+		t.Fatalf("BuildSpecFull failed: %v", err)
+	}
+	blob, err := json.Marshal(built.Spec)
+	if err != nil {
+		t.Fatalf("marshal Spec failed: %v", err)
+	}
+	var spec Spec
+	if err := json.Unmarshal(blob, &spec); err != nil {
+		t.Fatalf("unmarshal Spec failed: %v", err)
+	}
+	if len(spec.Operators) != 1 {
+		t.Fatalf("expected 1 operator, got %d", len(spec.Operators))
+	}
+	opSpec := spec.Operators[0]
+	if opSpec.Active == nil {
+		t.Fatalf("expected Active profile on production tocka S3")
+	}
+	expectedInterval := opSpec.AttackInterval * 100.0 / 180.0
+	if math.Abs(opSpec.Active.Interval-expectedInterval) > 1e-6 {
+		t.Fatalf("Active.Interval expected %f, got %f", expectedInterval, opSpec.Active.Interval)
+	}
+
+	op := &operator{
+		spec:        opSpec,
+		hp:          opSpec.MaxHP,
+		cell:        [2]float64{float64(opSpec.Cell[0]), float64(opSpec.Cell[1])},
+		skillActive: true,
+	}
+	if err := (tockaHandler{}).OnDeploy(op, &spec, 0, &Verdict{}); err != nil {
+		t.Fatalf("tocka OnDeploy failed: %v", err)
+	}
+	gotInterval := op.interval()
+	if math.Abs(gotInterval-expectedInterval) > 1e-6 {
+		t.Fatalf("tocka S3 interval() expected %f (single +80 ASPD), got %f (double shortened would be %f)",
+			expectedInterval, gotInterval, expectedInterval*100.0/180.0)
 	}
 }
