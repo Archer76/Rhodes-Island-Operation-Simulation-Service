@@ -1072,6 +1072,11 @@ func buildOperatorOutWithInputs(r DeployRow, covered map[string]int, healMode st
 		if act.TargetRange != nil {
 			covered["skill_target_range_bound"]++
 		}
+		if out.TyphonSource != nil && out.TyphonSource.Slot == 3 {
+			if cfg, err := decodeTyphonRuntimeConfig(out.TyphonSource); err == nil && cfg.S3TriggerTime > 0 {
+				sk.Ammo = cfg.S3TriggerTime
+			}
+		}
 		out.Skill, out.Active = sk, act
 		if len(unknown) > 0 {
 			covered["skill_unknown_key_instances"] += len(unknown)
@@ -1131,18 +1136,23 @@ func buildOperatorOutWithInputs(r DeployRow, covered map[string]int, healMode st
 	//: ⚠ 这一循环**不放在 `ProcFactor != 1` 里**：`1 + p·(M−1)` 恰好等于 1 时
 	//: （M=1 或 p=0 的退化载荷）前者为假，而抽样链仍然认这条天赋——
 	//: 把两者绑在一起会让"闸门放行、运行期不抽"成为可能。
-	for _, talent := range talents {
-		if sampledProcChain(talent.Blackboard) {
-			out.TalentProcProbabilities = append(out.TalentProcProbabilities, bbValue(talent.Blackboard, "prob", 0))
-			out.TalentProcScales = append(out.TalentProcScales, bbValue(talent.Blackboard, "atk_scale", 1))
+	// 逻各斯第一天赋「语汇演化」由专属概率链（logosTalent1OnAttack）消费 `prob`/`atk_scale`，
+	// 其 `atk_scale` 是额外散射法术伤害的倍率，并非通用主目标普攻乘区 `talent_proc_*`；
+	// 跳过通用装配以避免与 LogosSource 冲突或双重抽样。
+	if !(e.CharID == logosCharID && out.LogosSource != nil && out.LogosSource.ConsumerImplemented) {
+		for _, talent := range talents {
+			if sampledProcChain(talent.Blackboard) {
+				out.TalentProcProbabilities = append(out.TalentProcProbabilities, bbValue(talent.Blackboard, "prob", 0))
+				out.TalentProcScales = append(out.TalentProcScales, bbValue(talent.Blackboard, "atk_scale", 1))
+			}
 		}
-	}
-	if len(out.TalentProcProbabilities) > 0 {
-		covered["talent_proc"]++
-	}
-	if te.ProcFactor != 1.0 {
-		v := te.ProcFactor
-		out.TalentProcFactor = &v
+		if len(out.TalentProcProbabilities) > 0 {
+			covered["talent_proc"]++
+		}
+		if te.ProcFactor != 1.0 {
+			v := te.ProcFactor
+			out.TalentProcFactor = &v
+		}
 	}
 	if te.ExtraHealProb != 0 {
 		covered["talent_extra_heal"]++

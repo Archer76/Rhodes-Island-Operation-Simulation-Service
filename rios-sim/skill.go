@@ -124,8 +124,8 @@ func skillTickMode(ops []*operator, dt, t float64, spec *Spec, cost *float64, ve
 			continue
 		}
 		if op.skillActive {
-			// 持续时间倒计时（无限持续减不完）
-			if !sk.Infinite {
+			// 持续时间倒计时（无限持续减不完；提丰 S2 二次开启等运行时动态无限持续亦不倒计时）
+			if !sk.Infinite && !math.IsInf(op.skillTimer, 1) {
 				ended := false
 				if frameMode {
 					op.skillTimer = op.skillClock.StepTime(op.skillTimer, -1)
@@ -207,6 +207,12 @@ func activate(op *operator, t float64, spec *Spec, cost *float64,
 	//: 新干员的技能只要真被走到，这一行就会出现。
 	trace("SKILL t=%.4f op=%s activate sp_cost=%.1f duration=%.2f infinite=%t ammo=%d",
 		t, op.spec.Name, sk.SPCost, sk.Duration, sk.Infinite, sk.Ammo)
+	if sk.Infinite {
+		op.skillTimer = math.Inf(1)
+	} else {
+		op.skillTimer = sk.Duration
+	}
+	op.ammoLeft = sk.Ammo
 	if sa, ok := operatorHandlerFor(op.spec.CharID).(SkillActivator); ok {
 		sa.OnSkillActivate(op, t, passive, verdict)
 	}
@@ -219,12 +225,6 @@ func activate(op *operator, t float64, spec *Spec, cost *float64,
 			}
 		}
 	}
-	if sk.Infinite {
-		op.skillTimer = math.Inf(1)
-	} else {
-		op.skillTimer = sk.Duration
-	}
-	op.ammoLeft = sk.Ammo
 	// 天赋「强击瓶专家」：**部署后首次开启技能时**，接下来 N 轮攻击的攻击力
 	// 倍率提升。判据是"本局的第几次开技"，而 `spCharges` 在**下一行**才自增，
 	// 所以这里读到的 0 就是首次（原版 `sim.py:2448` 同一位置、同一写法）。
@@ -269,6 +269,12 @@ func deactivate(op *operator) {
 	op.skillTimer = 0
 	op.ammoLeft = 0
 	op.sp = 0
+	if op.typhonRuntime != nil {
+		op.typhonRuntime.LastSkillActive = false
+		if op.typhonRuntime.Config.Slot == 3 {
+			op.typhonRuntime.S3RemainingAmmo = 0
+		}
+	}
 	// 生命上限还原（原版 `revert_max_hp_bonus`，unit.py:956）：上限回到基准，
 	// 当前血量按新上限夹一次——**不是**把涨上去那部分再扣掉。
 	op.hp = math.Min(op.hp, op.spec.MaxHP)

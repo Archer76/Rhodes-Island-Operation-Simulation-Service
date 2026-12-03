@@ -472,3 +472,159 @@ func TestLogosSpecHasNoProbabilityGapAtFullTraining(t *testing.T) {
 	}
 	var _ = mechanisms.Gap{}
 }
+
+// TestLogosProductionSpecSingleDeterministicProcChain 验证生产规格（buildOperatorOut / BuildSpecFull）下
+// 逻各斯第一天赋仅走专属确定性抽样链（logosTalent1OnAttack），不再装配通用 TalentProcProbabilities/Factor
+// 导致主攻击力被乘 0.6 或双重掷骰。
+func TestLogosProductionSpecSingleDeterministicProcChain(t *testing.T) {
+	chdirRepoRootForData(t)
+
+	plan := map[string]any{
+		"stage": "main_01-07",
+		"deploys": []map[string]any{
+			{
+				"operator":  "逻各斯",
+				"position":  []int{3, 2},
+				"direction": "Right",
+				"skill":     1,
+				"time":      0,
+			},
+		},
+	}
+	roster := []map[string]any{
+		{
+			"charId":       logosCharID,
+			"name":         "逻各斯",
+			"elite":        2,
+			"level":        60,
+			"own":          true,
+			"potential":    1,
+			"mainSkillLvl": 7,
+			"mastery": map[string]int{
+				"skchr_logos_1": 3,
+			},
+		},
+	}
+	planBlob, err := json.Marshal(plan)
+	if err != nil {
+		t.Fatalf("marshal plan: %v", err)
+	}
+	rosterBlob, err := json.Marshal(roster)
+	if err != nil {
+		t.Fatalf("marshal roster: %v", err)
+	}
+	built, err := BuildSpecFull("main_01-07", "", BuildSpecQuery{
+		Difficulty:  "NORMAL",
+		MaxTime:     25.0,
+		Plan:        planBlob,
+		Roster:      rosterBlob,
+		AllowSkills: true,
+	})
+	if err != nil {
+		t.Fatalf("BuildSpecFull logos: %v", err)
+	}
+	if len(built.Spec.Operators) != 1 {
+		t.Fatalf("expected 1 operator, got %d", len(built.Spec.Operators))
+	}
+	outOp := built.Spec.Operators[0]
+	if len(outOp.TalentProcProbabilities) != 0 || len(outOp.TalentProcScales) != 0 || outOp.TalentProcFactor != nil {
+		t.Fatalf("Logos production OperatorOut must not populate generic TalentProc fields, got probs=%v scales=%v factor=%v",
+			outOp.TalentProcProbabilities, outOp.TalentProcScales, outOp.TalentProcFactor)
+	}
+	if outOp.LogosSource == nil || !outOp.LogosSource.ConsumerImplemented {
+		t.Fatal("Logos production OperatorOut missing LogosSource")
+	}
+
+	raw, err := json.Marshal(built.Spec)
+	if err != nil {
+		t.Fatalf("marshal spec: %v", err)
+	}
+	var baseSpec Spec
+	if err := json.Unmarshal(raw, &baseSpec); err != nil {
+		t.Fatalf("unmarshal spec: %v", err)
+	}
+	baseSpec.Operators[0].Placeholders = nil
+	baseSpec.Placeholders = nil
+	baseSpec.CostInit = 99
+	if gaps := specMechanismGaps(&baseSpec); len(gaps) != 0 {
+		t.Fatalf("specMechanismGaps should pass cleanly for Logos S1, got %+v", gaps)
+	}
+
+	// 1. 直接用生产 OperatorSpec 驱动单次普攻：主目标不受 0.6 倍率削弱，通用 procRolls==0，仅 Logos T1 抽签一次
+	opSpec := baseSpec.Operators[0]
+	opSpec.RNGSeed = 20261203
+	cfg := mustLogosCfg(t, opSpec.LogosSource)
+	op := &operator{
+		hp:         opSpec.MaxHP,
+		cell:       [2]float64{float64(opSpec.Cell[0]), float64(opSpec.Cell[1])},
+		spec:       opSpec,
+		logosState: newLogosBattleState(cfg, opSpec.RNGSeed),
+	}
+	target := logosEnemyIn("测试靶", [2]float64{4, 2}, 1e7, nil)
+	beforeHP := target.hp
+	const swings = 20
+	for i := 0; i < swings; i++ {
+		op.attackTimer = op.interval()
+		op.attackClock.Reset()
+		// 清除 T2 减益以孤立验证主攻击力倍率与 T1 散射是否双重抽样
+		target.logosDebuffUntil = 0
+		target.logosMagicResDown = 0
+		target.logosMagicFlatBonusValue = 0
+		if err := operatorsAttackMode([]*operator{op}, []*enemy{target}, gameLogicDT, float64(i)*2.0, &baseSpec, &Verdict{}, false); err != nil {
+			t.Fatalf("operatorsAttackMode swing %d: %v", i, err)
+		}
+	}
+	if op.procRolls != 0 || op.procHits != 0 {
+		t.Fatalf("generic prob chain must not run for Logos, got rolls=%d hits=%d", op.procRolls, op.procHits)
+	}
+	if op.logosState.T1Rolls != swings {
+		t.Fatalf("expected exactly %d Logos T1 rolls, got %d", swings, op.logosState.T1Rolls)
+	}
+	// 单一概率链总伤害校验：每次主攻击固定 1.0*ATK，每次 T1 触发额外造成 Talent1AtkScale*ATK（单目标 0 抗性）
+	expectedDamage := float64(swings)*opSpec.ATK + float64(op.logosState.T1Procs)*opSpec.ATK*cfg.Talent1AtkScale
+	actualDamage := beforeHP - target.hp
+	if math.Abs(actualDamage-expectedDamage) > 1e-6 {
+		t.Fatalf("expected single-chain damage %.4f (swings=%d procs=%d), got %.4f",
+			expectedDamage, swings, op.logosState.T1Procs, actualDamage)
+	}
+
+	// 2. 端到端 runSimContext：无 talent_proc / prob_rng_seed 事件，仅单一 logos_rng_seed，且同 seed 逐位一致、换 seed 变化
+	runProd := func(seed uint64) []byte {
+		s := baseSpec
+		s.Operators = append([]OperatorSpec(nil), baseSpec.Operators...)
+		s.Operators[0].RNGSeed = seed
+		s.Spawns = []SpawnSpec{
+			{
+				EnemyID: "dummy_logos", Name: "测试靶", Time: 0, HP: 1e7, ATK: 0, DEF: 0, RES: 0, MoveSpeed: 0,
+				Legs:            []LegSpec{{Kind: "walk", Points: [][2]float64{{4, 2}, {4.001, 2}}, Length: 0.001}},
+				CountVisibility: &CountVisibility{Hidden: false, Camouflage: false},
+			},
+		}
+		v, err := runSimContext(context.Background(), &s)
+		if err != nil {
+			t.Fatalf("runSimContext(seed=%d): %v", seed, err)
+		}
+		if countEvents(v, "talent_proc") != 0 {
+			t.Fatalf("production Logos must not emit generic talent_proc events, got %v", kinds(v))
+		}
+		if countEvents(v, "prob_rng_seed") != 0 {
+			t.Fatalf("production Logos must not emit generic prob_rng_seed events, got %v", kinds(v))
+		}
+		if countEvents(v, "logos_rng_seed") != 1 {
+			t.Fatalf("production Logos must emit exactly 1 logos_rng_seed event, got %v", kinds(v))
+		}
+		v.SimMS = 0
+		blob, err := json.Marshal(v)
+		if err != nil {
+			t.Fatalf("marshal verdict: %v", err)
+		}
+		return blob
+	}
+	a, b, c := runProd(20261203), runProd(20261203), runProd(20261204)
+	if string(a) != string(b) {
+		t.Fatal("same-seed production Logos verdicts differ")
+	}
+	if string(a) == string(c) {
+		t.Fatal("different-seed production Logos verdicts should differ")
+	}
+}
