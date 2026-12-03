@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"math"
 	"testing"
 )
@@ -531,5 +532,286 @@ func TestTyphonFullBattleLifecycle(t *testing.T) {
 
 	if verdict.DamageDealt <= 0 {
 		t.Fatalf("Expected Typhon to deal damage, got %f", verdict.DamageDealt)
+	}
+}
+
+func typhonBuildSpecForSlot(t *testing.T, slot int, maxTime float64) (BuildSpecOut, *Spec) {
+	t.Helper()
+	chdirRepoRootForData(t)
+	plan := map[string]any{
+		"stage": "main_01-07",
+		"deploys": []map[string]any{
+			{
+				"operator":  "提丰",
+				"position":  []int{3, 2},
+				"direction": "Right",
+				"skill":     slot,
+				"time":      0,
+			},
+		},
+	}
+	roster := []map[string]any{
+		{
+			"charId":       typhonCharID,
+			"name":         "提丰",
+			"elite":        2,
+			"level":        90,
+			"own":          true,
+			"potential":    1,
+			"mainSkillLvl": 7,
+			"mastery": map[string]int{
+				"skchr_typhon_2": 3,
+				"skchr_typhon_3": 3,
+			},
+		},
+	}
+	planBlob, err := json.Marshal(plan)
+	if err != nil {
+		t.Fatalf("marshal plan: %v", err)
+	}
+	rosterBlob, err := json.Marshal(roster)
+	if err != nil {
+		t.Fatalf("marshal roster: %v", err)
+	}
+	out, err := BuildSpecFull("main_01-07", "", BuildSpecQuery{
+		Difficulty:  "NORMAL",
+		MaxTime:     maxTime,
+		Plan:        planBlob,
+		Roster:      rosterBlob,
+		AllowSkills: true,
+	})
+	if err != nil {
+		t.Fatalf("BuildSpecFull slot %d: %v", slot, err)
+	}
+	raw, err := json.Marshal(out.Spec)
+	if err != nil {
+		t.Fatalf("marshal spec: %v", err)
+	}
+	var spec Spec
+	if err := json.Unmarshal(raw, &spec); err != nil {
+		t.Fatalf("unmarshal spec: %v", err)
+	}
+	if len(spec.Operators) != 1 {
+		t.Fatalf("expected 1 operator, got %d", len(spec.Operators))
+	}
+	spec.Operators[0].Placeholders = nil
+	spec.Placeholders = nil
+	spec.CostInit = 99
+	for i := range spec.Spawns {
+		if spec.Spawns[i].CountVisibility == nil {
+			spec.Spawns[i].CountVisibility = &CountVisibility{Hidden: false, Camouflage: false}
+		}
+	}
+	return out, &spec
+}
+
+// TestTyphonS2SingleActivationFirstFiniteSecondInfinite 验证生产规格下提丰 S2 不会同帧双激活：
+// 首次开启 S2CastCount==1 且 20s 到期正常收技；第二次开启 S2CastCount==2 并进入无限持续。
+func TestTyphonS2SingleActivationFirstFiniteSecondInfinite(t *testing.T) {
+	_, spec := typhonBuildSpecForSlot(t, 2, 140.0)
+	opSpec := spec.Operators[0]
+	opSpec.Skill.AutoTrigger = true
+
+	cfg, err := decodeTyphonRuntimeConfig(opSpec.TyphonSource)
+	if err != nil {
+		t.Fatalf("decodeTyphonRuntimeConfig: %v", err)
+	}
+	op := &operator{
+		hp:            opSpec.MaxHP,
+		cell:          [2]float64{float64(opSpec.Cell[0]), float64(opSpec.Cell[1])},
+		spec:          opSpec,
+		sp:            opSpec.Skill.SPCost,
+		typhonRuntime: newTyphonRuntime(cfg),
+	}
+	enemies := []*enemy{{
+		index:    1,
+		hp:       1e7,
+		position: [2]float64{4, 2},
+		spec:     SpawnSpec{Name: "重装靶", HP: 1e7, Weight: 3},
+	}}
+	cost := 99.0
+	verdict := &Verdict{}
+	dt := gameLogicDT
+
+	// 1. 首次激活同帧执行 skillTickFrame + typhonSimTick：S2CastCount 必须恰好为 1
+	skillTickFrame([]*operator{op}, 0.0, spec, &cost, verdict)
+	typhonSimTick([]*operator{op}, enemies, dt, 0.0, spec, verdict)
+	if !op.skillActive {
+		t.Fatal("first S2 activation should set skillActive=true")
+	}
+	if op.typhonRuntime.S2CastCount != 1 {
+		t.Fatalf("first S2 activation should increment S2CastCount to 1, got %d", op.typhonRuntime.S2CastCount)
+	}
+	if math.Abs(op.skillTimer-20.0) > 1e-6 {
+		t.Fatalf("first S2 skillTimer expected 20.0, got %f", op.skillTimer)
+	}
+
+	// 2. 持续 20s（600 帧）后首次 S2 必须正常收技
+	for f := 1; f <= 600; f++ {
+		tm := float64(f) * dt
+		skillTickFrame([]*operator{op}, tm, spec, &cost, verdict)
+		typhonSimTick([]*operator{op}, enemies, dt, tm, spec, verdict)
+	}
+	if op.skillActive {
+		t.Fatal("first S2 should deactivate after 20s duration")
+	}
+	if op.typhonRuntime.LastSkillActive {
+		t.Fatal("LastSkillActive should reset to false after deactivation")
+	}
+
+	// 3. 攒满技力二次开启：S2CastCount==2 且超过 20s 后仍保持无限持续
+	op.sp = opSpec.Skill.SPCost
+	skillTickFrame([]*operator{op}, 70.0, spec, &cost, verdict)
+	typhonSimTick([]*operator{op}, enemies, dt, 70.0, spec, verdict)
+	if !op.skillActive || op.typhonRuntime.S2CastCount != 2 {
+		t.Fatalf("second S2 activation expected active with S2CastCount=2, got active=%t count=%d",
+			op.skillActive, op.typhonRuntime.S2CastCount)
+	}
+	if !math.IsInf(op.skillTimer, 1) {
+		t.Fatalf("second S2 skillTimer expected +Inf, got %f", op.skillTimer)
+	}
+	for f := 1; f <= 1050; f++ { // 35s > 20s
+		tm := 70.0 + float64(f)*dt
+		skillTickFrame([]*operator{op}, tm, spec, &cost, verdict)
+		typhonSimTick([]*operator{op}, enemies, dt, tm, spec, verdict)
+	}
+	if !op.skillActive {
+		t.Fatal("second S2 should remain active indefinitely past 20s")
+	}
+	if op.typhonRuntime.S2CastCount != 2 {
+		t.Fatalf("S2CastCount should remain 2, got %d", op.typhonRuntime.S2CastCount)
+	}
+
+	// 4. 生产 BuildSpecFull -> runSimContext 端到端验证：首次 20s + 冷却 50s + 二次无限（不再在 20s 后收技再三开）
+	spec.Operators[0].Skill.AutoTrigger = true
+	spec.Spawns = []SpawnSpec{{
+		EnemyID: "dummy_s2", Name: "重装靶", Time: 0, HP: 1e7, ATK: 0, DEF: 0, Weight: 3, MoveSpeed: 0,
+		Legs: []LegSpec{{Kind: "walk", Points: [][2]float64{{5, 2}, {5.001, 2}}, Length: 0.001}},
+		CountVisibility: &CountVisibility{Hidden: false, Camouflage: false},
+	}}
+	vFull, err := runSimContext(context.Background(), spec)
+	if err != nil {
+		t.Fatalf("runSimContext S2 failed: %v", err)
+	}
+	if vFull.DamageDealt <= 0 {
+		t.Fatalf("expected positive S2 damage, got %f", vFull.DamageDealt)
+	}
+	firstCount, infCount := 0, 0
+	for _, ev := range vFull.Events {
+		switch ev.Kind {
+		case "typhon_s2_first_activate":
+			firstCount++
+		case "typhon_s2_infinite_activate":
+			infCount++
+		}
+	}
+	if firstCount != 1 || infCount != 1 {
+		t.Fatalf("expected 1 first + 1 infinite S2 activation over 140s, got first=%d inf=%d", firstCount, infCount)
+	}
+}
+
+// TestTyphonS3ProductionAmmoConsumptionAndDeactivation 验证生产 BuildSpecFull 路径下提丰 S3 的
+// Skill.Ammo 赋值、首次索敌、逐击扣减弹药以及打空后收技。
+func TestTyphonS3ProductionAmmoConsumptionAndDeactivation(t *testing.T) {
+	out, spec := typhonBuildSpecForSlot(t, 3, 60.0)
+	if out.Spec.Operators[0].Skill == nil {
+		t.Fatal("production Typhon S3 Skill is nil")
+	}
+	if out.Spec.Operators[0].Skill.Ammo != 10 {
+		t.Fatalf("production Typhon S3 Skill.Ammo expected 10, got %d", out.Spec.Operators[0].Skill.Ammo)
+	}
+
+	// 1. 步进验证：首次索敌不漏、每击扣 1 发弹药、10 发打空后下一帧收技
+	opSpec := spec.Operators[0]
+	opSpec.Skill.AutoTrigger = true
+	cfg, err := decodeTyphonRuntimeConfig(opSpec.TyphonSource)
+	if err != nil {
+		t.Fatalf("decodeTyphonRuntimeConfig: %v", err)
+	}
+	op := &operator{
+		hp:            opSpec.MaxHP,
+		cell:          [2]float64{float64(opSpec.Cell[0]), float64(opSpec.Cell[1])},
+		spec:          opSpec,
+		sp:            opSpec.Skill.SPCost,
+		typhonRuntime: newTyphonRuntime(cfg),
+	}
+	target := &enemy{
+		index:    7,
+		hp:       1e7,
+		position: [2]float64{5, 2},
+		spec:     SpawnSpec{Name: "巨像靶", HP: 1e7, Weight: 5},
+	}
+	enemies := []*enemy{target}
+	cost := 99.0
+	verdict := &Verdict{}
+	dt := gameLogicDT
+
+	skillTickFrame([]*operator{op}, 0.0, spec, &cost, verdict)
+	typhonSimTick([]*operator{op}, enemies, dt, 0.0, spec, verdict)
+	if !op.skillActive || op.ammoLeft != 10 || op.typhonRuntime.S3RemainingAmmo != 10 {
+		t.Fatalf("S3 activation expected active with 10 ammo, got active=%t ammoLeft=%d rtAmmo=%d",
+			op.skillActive, op.ammoLeft, op.typhonRuntime.S3RemainingAmmo)
+	}
+	if op.typhonRuntime.S3LockedTargetIndex != 7 {
+		t.Fatalf("S3 expected locked target index 7, got %d", op.typhonRuntime.S3LockedTargetIndex)
+	}
+
+	// 额外核对状态切换路径（不走 activate()、直接切 op.skillActive=true）也不漏 S3 首次索敌
+	opSwitch := &operator{
+		hp:            opSpec.MaxHP,
+		cell:          [2]float64{float64(opSpec.Cell[0]), float64(opSpec.Cell[1])},
+		spec:          opSpec,
+		skillActive:   true,
+		typhonRuntime: newTyphonRuntime(cfg),
+	}
+	typhonSimTick([]*operator{opSwitch}, enemies, dt, 0.0, spec, &Verdict{})
+	if opSwitch.typhonRuntime.S3LockedTargetIndex != 7 || opSwitch.ammoLeft != 10 {
+		t.Fatalf("state-switch S3 expected lock=7 and ammo=10, got lock=%d ammo=%d",
+			opSwitch.typhonRuntime.S3LockedTargetIndex, opSwitch.ammoLeft)
+	}
+
+	for shot := 1; shot <= 10; shot++ {
+		op.attackTimer = op.interval()
+		op.attackClock.Reset()
+		if err := operatorsAttackMode([]*operator{op}, enemies, dt, float64(shot)*3.1, spec, verdict, false); err != nil {
+			t.Fatalf("operatorsAttackMode shot %d: %v", shot, err)
+		}
+		wantAmmo := 10 - shot
+		if op.ammoLeft != wantAmmo || op.typhonRuntime.S3RemainingAmmo != wantAmmo {
+			t.Fatalf("after shot %d expected ammo=%d, got ammoLeft=%d rtAmmo=%d",
+				shot, wantAmmo, op.ammoLeft, op.typhonRuntime.S3RemainingAmmo)
+		}
+	}
+	skillTickFrame([]*operator{op}, 32.0, spec, &cost, verdict)
+	if op.skillActive {
+		t.Fatal("S3 should deactivate once all 10 ammo are consumed")
+	}
+	if op.ammoLeft != 0 || op.typhonRuntime.S3RemainingAmmo != 0 {
+		t.Fatalf("after S3 end expected 0 ammo, got ammoLeft=%d rtAmmo=%d",
+			op.ammoLeft, op.typhonRuntime.S3RemainingAmmo)
+	}
+
+	// 2. 端到端 BuildSpecFull -> runSimContext：在 60s 内完成一次开技、打光 10 发（50 次伤害判定）并收技（不会再次激活）
+	spec.Operators[0].Skill.AutoTrigger = true
+	spec.Spawns = []SpawnSpec{{
+		EnemyID: "dummy_s3", Name: "巨像靶", Time: 0, HP: 1e7, ATK: 0, DEF: 0, Weight: 5, MoveSpeed: 0,
+		Legs: []LegSpec{{Kind: "walk", Points: [][2]float64{{5, 2}, {5.001, 2}}, Length: 0.001}},
+		CountVisibility: &CountVisibility{Hidden: false, Camouflage: false},
+	}}
+	vFull, err := runSimContext(context.Background(), spec)
+	if err != nil {
+		t.Fatalf("runSimContext S3 failed: %v", err)
+	}
+	s3Activations := 0
+	for _, ev := range vFull.Events {
+		if ev.Kind == "typhon_s3_activate" {
+			s3Activations++
+		}
+	}
+	if s3Activations != 1 {
+		t.Fatalf("expected 1 S3 activation in 60s, got %d", s3Activations)
+	}
+	if vFull.DamageDealt <= 0 {
+		t.Fatalf("expected positive S3 damage, got %f", vFull.DamageDealt)
 	}
 }

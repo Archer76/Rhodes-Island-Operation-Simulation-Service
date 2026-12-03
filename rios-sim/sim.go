@@ -2992,33 +2992,35 @@ func operatorsAttackMode(ops []*operator, enemies []*enemy, dt, t float64, spec 
 		//: ⚠ `TalentProcFactor`（期望倍率）**不再参与战斗**：它留给证据链与
 		//: `mechanism_gaps` 的自校验（"原始事件来源是否齐"）。只有拿不到原始
 		//: 概率/倍率对（手工规格）时才回落到它——那种规格本来就会被闸门拦住。
-		if n := len(op.spec.TalentProcProbabilities); n > 0 &&
-			n == len(op.spec.TalentProcScales) {
-			for i, p := range op.spec.TalentProcProbabilities {
-				if !op.probChance(p, "talent_proc", t, verdict) {
-					continue
+		if !(op.spec.CharID == logosCharID && op.logosState != nil) {
+			if n := len(op.spec.TalentProcProbabilities); n > 0 &&
+				n == len(op.spec.TalentProcScales) {
+				for i, p := range op.spec.TalentProcProbabilities {
+					if !op.probChance(p, "talent_proc", t, verdict) {
+						continue
+					}
+					scale := op.spec.TalentProcScales[i]
+					power *= scale
+					if traceOn {
+						trace("TALPROC t=%.4f op=%s p=%.6f scale=%.6f power=%.4f",
+							t, op.spec.Name, p, scale, power)
+					}
+					if verdict != nil {
+						verdict.Events = append(verdict.Events, Event{
+							T: t, Kind: "talent_proc", Who: op.spec.Name,
+						})
+					}
 				}
-				scale := op.spec.TalentProcScales[i]
-				power *= scale
+			} else if op.spec.TalentProcFactor != 0 && op.spec.TalentProcFactor != 1.0 {
+				//: 回落分支：没有原始概率/倍率对，只能按期望倍率乘。
+				//: 这类规格在 `mechanism_gaps` 里会被报成 `talent_proc_factor`
+				//: （"仅有期望倍率，缺少原始精确事件来源"）⇒ 整场拒跑，走不到这里。
 				if traceOn {
-					trace("TALPROC t=%.4f op=%s p=%.6f scale=%.6f power=%.4f",
-						t, op.spec.Name, p, scale, power)
+					trace("TALPROC-EXPECTED t=%.4f op=%s factor=%.6f power=%.4f",
+						t, op.spec.Name, op.spec.TalentProcFactor, power)
 				}
-				if verdict != nil {
-					verdict.Events = append(verdict.Events, Event{
-						T: t, Kind: "talent_proc", Who: op.spec.Name,
-					})
-				}
+				power *= op.spec.TalentProcFactor
 			}
-		} else if op.spec.TalentProcFactor != 0 && op.spec.TalentProcFactor != 1.0 {
-			//: 回落分支：没有原始概率/倍率对，只能按期望倍率乘。
-			//: 这类规格在 `mechanism_gaps` 里会被报成 `talent_proc_factor`
-			//: （"仅有期望倍率，缺少原始精确事件来源"）⇒ 整场拒跑，走不到这里。
-			if traceOn {
-				trace("TALPROC-EXPECTED t=%.4f op=%s factor=%.6f power=%.4f",
-					t, op.spec.Name, op.spec.TalentProcFactor, power)
-			}
-			power *= op.spec.TalentProcFactor
 		}
 		// 天赋「强击瓶专家」：接下来 N **轮**攻击的攻击力倍率提升。备注写明
 		// "于弹道脱手前对当次连击的所有弹道生效" ⇒ 乘在这一轮的全部箭矢上，
@@ -3288,9 +3290,13 @@ func operatorsAttackMode(ops []*operator, enemies []*enemy, dt, t float64, spec 
 		}
 		// 出手回报：攻击回复的技力与弹药消耗（原版 3187-3205，在整次出手之后）
 		spOnAttack(op)
-		if op.skillActive && op.spec.Skill != nil && op.spec.Skill.Ammo > 0 &&
-			op.ammoLeft > 0 {
+		if op.skillActive && op.ammoLeft > 0 &&
+			((op.spec.Skill != nil && op.spec.Skill.Ammo > 0) ||
+				(op.spec.CharID == typhonCharID && op.typhonRuntime != nil && op.typhonRuntime.Config.Slot == 3)) {
 			op.ammoLeft--
+			if op.typhonRuntime != nil && op.typhonRuntime.Config.Slot == 3 {
+				op.typhonRuntime.S3RemainingAmmo = op.ammoLeft
+			}
 		}
 	}
 	return nil

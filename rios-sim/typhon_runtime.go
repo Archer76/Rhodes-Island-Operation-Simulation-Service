@@ -54,6 +54,7 @@ func (r *TyphonRuntime) Tick(dt float64) {
 
 // OnSkillActivate 在技能开启瞬间由 sim / skillTick 调用，管理状态机
 func (r *TyphonRuntime) OnSkillActivate(t float64, op *operator, enemies []*enemy, verdict *Verdict) {
+	r.LastSkillActive = true
 	if r.Config.Slot == 2 {
 		r.S2CastCount++
 		if r.S2CastCount == 1 {

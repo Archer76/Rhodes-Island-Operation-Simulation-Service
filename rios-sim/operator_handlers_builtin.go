@@ -209,7 +209,11 @@ func (typhonHandler) MaxTarget(o *operator) (int, bool) {
 }
 func (typhonHandler) OnSkillActivate(op *operator, t float64, passive bool, verdict *Verdict) {
 	if op.typhonRuntime != nil {
-		op.typhonRuntime.OnSkillActivate(t, op, nil, verdict)
+		var enemies []*enemy
+		if op.sim != nil && op.sim.enemies != nil {
+			enemies = *op.sim.enemies
+		}
+		op.typhonRuntime.OnSkillActivate(t, op, enemies, verdict)
 		op.typhonRuntime.LastSkillActive = true
 	}
 }
