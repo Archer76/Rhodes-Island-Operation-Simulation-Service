@@ -77,9 +77,23 @@ func newOxiRuntime(cfg *OxiRuntimeConfig) *OxiRuntime {
 		FlameCells:       make([]*OxiFlameCell, 0),
 	}
 	if cfg.Slot == 2 {
-		rt.Charges = cfg.InitSP
-		if rt.Charges > cfg.S2MaxStackCnt {
-			rt.Charges = cfg.S2MaxStackCnt
+		maxCharges := cfg.MaxCharge
+		if maxCharges <= 0 {
+			maxCharges = cfg.S2MaxStackCnt
+		}
+		if maxCharges <= 0 {
+			maxCharges = 1
+		}
+		if cfg.SPCost > 0 {
+			rt.Charges = cfg.InitSP / cfg.SPCost
+		} else {
+			rt.Charges = cfg.InitSP
+		}
+		if rt.Charges > maxCharges {
+			rt.Charges = maxCharges
+		}
+		if rt.Charges < 0 {
+			rt.Charges = 0
 		}
 	}
 	return rt
@@ -247,15 +261,47 @@ func (rt *OxiRuntime) TickFlameFields(t, dt float64, op *operator, enemies []*en
 	rt.FlameCells = aliveCells
 }
 
+// SyncS2Charges 将技能二的可触发充能次数与干员当前技力 op.sp 对齐。
+// 当处于未挂载 SkillSpec / SPCost<=0 的纯单元测试夹具时保持 rt.Charges 不变。
+func (rt *OxiRuntime) SyncS2Charges(op *operator) {
+	if rt == nil || rt.Config == nil || rt.Config.Slot != 2 {
+		return
+	}
+	if op == nil || op.spec.Skill == nil || rt.Config.SPCost <= 0 {
+		return
+	}
+	maxCharges := rt.Config.MaxCharge
+	if maxCharges <= 0 {
+		maxCharges = op.spec.Skill.MaxCharge
+	}
+	if maxCharges <= 0 {
+		maxCharges = rt.Config.S2MaxStackCnt
+	}
+	if maxCharges <= 0 {
+		maxCharges = 1
+	}
+	spCost := float64(rt.Config.SPCost)
+	charges := 0
+	for charges < maxCharges && op.spClock.ReadyNumeric(op.sp, float64(charges+1)*spCost) {
+		charges++
+	}
+	rt.Charges = charges
+}
+
 // OnTakeDamage 技能二受击减伤、反击与生命回复处理
 func (rt *OxiRuntime) OnTakeDamage(t float64, attacker *enemy, incomingDamage float64, op *operator, enemies []*enemy, verdict *Verdict) float64 {
 	if rt == nil || rt.Config == nil || rt.Config.Slot != 2 {
 		return incomingDamage
 	}
 
+	rt.SyncS2Charges(op)
+
 	// 1. 若当前未在生效期且有可用充能，触发技能二
 	if !rt.InActivePeriod && rt.Charges > 0 {
 		rt.Charges--
+		if op != nil && op.spec.Skill != nil && rt.Config.SPCost > 0 {
+			op.sp = op.spClock.SpendNumeric(op.sp, float64(rt.Config.SPCost))
+		}
 		rt.InActivePeriod = true
 		rt.ActiveRemaining = rt.Config.S2SkillDuration
 		if rt.ActiveRemaining <= 0 {

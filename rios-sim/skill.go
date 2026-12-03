@@ -175,6 +175,10 @@ func skillTickMode(ops []*operator, dt, t float64, spec *Spec, cost *float64, ve
 		if sk.OncePerBattle && op.spCharges >= 1 {
 			want = false
 		}
+		// 塔露拉 S2「阂断骤雪」为受击触发多充能技能，不可因 SP 满而自动开技清零技力
+		if op.spec.CharID == oxiCharID && op.oxiRuntime != nil && op.oxiRuntime.Config != nil && op.oxiRuntime.Config.Slot == 2 {
+			want = false
+		}
 		if ready && want {
 			activate(op, t, spec, cost, verdict, false)
 		}
@@ -249,13 +253,17 @@ func activate(op *operator, t float64, spec *Spec, cost *float64,
 		want := op.maxHP() * sk.SelfHealMaxHPRatio
 		got := op.heal(want)
 		trace("SELFHEAL t=%.4f op=%s ratio=%.4f got=%.3f hp=%.3f", t, op.spec.Name, sk.SelfHealMaxHPRatio, got, op.hp)
-		verdict.Events = append(verdict.Events, Event{T: t, Kind: "self_heal", Who: op.spec.Name, Heal: &HealEventDetail{Want: want, Got: got, HPAfter: op.hp, MaxHP: op.maxHP()}})
+		if verdict != nil {
+			verdict.Events = append(verdict.Events, Event{T: t, Kind: "self_heal", Who: op.spec.Name, Heal: &HealEventDetail{Want: want, Got: got, HPAfter: op.hp, MaxHP: op.maxHP()}})
+		}
 	}
-	if sk.CostGain != 0 {
+	if sk.CostGain != 0 && cost != nil && spec != nil {
 		*cost = math.Min(spec.CostMax, *cost+sk.CostGain)
 	}
-	verdict.Events = append(verdict.Events,
-		Event{T: t, Kind: "skill", Who: op.spec.Name})
+	if verdict != nil {
+		verdict.Events = append(verdict.Events,
+			Event{T: t, Kind: "skill", Who: op.spec.Name})
+	}
 }
 
 // deactivate 关技能（`sim._deactivate` 的已移植子集）：技力清零、状态归位。

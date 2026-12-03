@@ -158,12 +158,16 @@ func tockaSimTick(ops []*operator, enemies []*enemy, dt, t float64, spec *Spec, 
 
 			// 若处于 S2 自动开启托管期且技能满 SP，自动触发开启
 			if st.S2AutoTrigger {
-				if ally.spec.Skill != nil && ally.spec.Skill.SPCost > 0 {
+				if ally.spec.Skill != nil && ally.spec.Skill.SPCost > 0 &&
+					!ally.spec.Skill.Passive && !(ally.spec.Skill.OncePerBattle && ally.spCharges >= 1) {
 					maxSP := float64(ally.spec.Skill.SPCost)
-					if ally.sp >= maxSP && !ally.skillActive {
-						ally.skillActive = true
-						ally.sp = 0
-						// 如果同时持有 S3 标记，触发 S3 开技
+					if (ally.sp >= maxSP || ally.spClock.ReadyNumeric(ally.sp, maxSP)) && !ally.skillActive {
+						var costPtr *float64
+						if ally.sim != nil {
+							costPtr = ally.sim.cost
+						}
+						activate(ally, t, spec, costPtr, verdict, false)
+						// 无 simCtx 的纯单测夹具下，补触发 S3 协同响应
 						if st.TriggerKind == TockaTriggerS3 {
 							rt.HandleAllySkillActivated(ally, op, ops)
 						}

@@ -970,7 +970,7 @@ func runSimContext(cancelCtx context.Context, spec *Spec) (*Verdict, error) {
 	// 机制看到的世界：**读**用只读视图，**写**一律走效果请求，由主循环施加
 	// （帧内顺序的权威只有一处）。空机制时这一层不产生任何行为——`Empty()` 直接跳。
 	ctx := &simCtx{spec: spec, objs: &objs, enemies: &enemies, mechanisms: mechanisms,
-		time: &t, frame: &frameNo, verdict: verdict,
+		time: &t, frame: &frameNo, verdict: verdict, cost: &cost,
 		//: 召唤物的下标发号从**出怪表之后**开始。见 `simCtx.nextEnemyIndex`。
 		nextEnemyIndex: len(spec.Spawns)}
 	// 干员在这里才拿得到 ctx（对象数组比 ctx 先建），所以回填一次。
@@ -1785,6 +1785,7 @@ type simCtx struct {
 	time       *float64
 	frame      *int
 	verdict    *Verdict
+	cost       *float64
 	//: 部署身份号的发号器（见 `operator.deploySeq`）
 	deploySeq int
 

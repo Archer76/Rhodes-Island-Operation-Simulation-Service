@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"math"
+	"strings"
 	"testing"
 )
 
@@ -531,5 +533,203 @@ func TestOxiFullSimulationIntegration(t *testing.T) {
 
 	if verdict.DamageDealt <= 0 {
 		t.Fatalf("Expected Talulah to deal damage, got %f", verdict.DamageDealt)
+	}
+}
+
+// TestOxiS3ProductionATKNoDoubleBuff 验证生产 BuildSpecFull 路径下塔露拉 S3 不会重复加攻。
+func TestOxiS3ProductionATKNoDoubleBuff(t *testing.T) {
+	chdirRepoRootForData(t)
+	roster := writeTempRoster(t, `[{"name":"塔露拉","charId":"char_4247_oxi","elite":2,"level":90,"potential":6,"mainSkillLvl":7,"mastery":{"skchr_oxi_3":3}}]`)
+	plan := json.RawMessage(`{"stage":"main_01-07","deploys":[{"operator":"塔露拉","position":[3,5],"direction":"Up","skill":3}]}`)
+	built, err := BuildSpecFull("main_01-07", "", BuildSpecQuery{
+		Plan:        plan,
+		Roster:      json.RawMessage(`"` + strings.ReplaceAll(roster, `\`, `\\`) + `"`),
+		AllowSkills: true,
+	})
+	if err != nil {
+		t.Fatalf("BuildSpecFull failed: %v", err)
+	}
+	blob, err := json.Marshal(built.Spec)
+	if err != nil {
+		t.Fatalf("marshal Spec failed: %v", err)
+	}
+	var spec Spec
+	if err := json.Unmarshal(blob, &spec); err != nil {
+		t.Fatalf("unmarshal Spec failed: %v", err)
+	}
+	if len(spec.Operators) != 1 {
+		t.Fatalf("expected 1 operator, got %d", len(spec.Operators))
+	}
+	opSpec := spec.Operators[0]
+	if opSpec.Active == nil {
+		t.Fatalf("expected Active profile on production oxi S3")
+	}
+	expectedATK := opSpec.ATK * 2.4 // +140% ATK
+	if math.Abs(opSpec.Active.ATK-expectedATK) > 1e-6 {
+		t.Fatalf("Active.ATK expected %f, got %f", expectedATK, opSpec.Active.ATK)
+	}
+
+	op := &operator{
+		spec:        opSpec,
+		hp:          opSpec.MaxHP,
+		cell:        [2]float64{float64(opSpec.Cell[0]), float64(opSpec.Cell[1])},
+		skillActive: true,
+	}
+	if err := (oxiHandler{}).OnDeploy(op, &spec, 0, &Verdict{}); err != nil {
+		t.Fatalf("oxi OnDeploy failed: %v", err)
+	}
+	gotATK := op.atk()
+	if math.Abs(gotATK-expectedATK) > 1e-6 {
+		t.Fatalf("oxi S3 op.atk() expected %f (+140%%), got %f (double buff would be %f)",
+			expectedATK, gotATK, opSpec.ATK*3.8)
+	}
+}
+
+// TestOxiS2ProductionChargesInitHitAndRecharge 验证生产 BuildSpecFull 路径下塔露拉 S2
+// 初始充能按 InitSP/SPCost 初始化、skillTickFrame 不误开技清 SP、受击扣减 1 层、以及持续回充同步。
+func TestOxiS2ProductionChargesInitHitAndRecharge(t *testing.T) {
+	chdirRepoRootForData(t)
+
+	buildOxiS2Spec := func(skillLevel int) (Spec, OperatorSpec) {
+		mainSkill := skillLevel
+		mastery := 0
+		if skillLevel > 7 {
+			mainSkill = 7
+			mastery = skillLevel - 7
+		}
+		rosterJSON := `[{"name":"塔露拉","charId":"char_4247_oxi","elite":2,"level":90,"potential":6,"mainSkillLvl":` +
+			string(rune('0'+mainSkill)) + `,"mastery":{"skchr_oxi_2":` + string(rune('0'+mastery)) + `}}]`
+		roster := writeTempRoster(t, rosterJSON)
+		plan := json.RawMessage(`{"stage":"main_01-07","deploys":[{"operator":"塔露拉","position":[3,5],"direction":"Up","skill":2}]}`)
+		built, err := BuildSpecFull("main_01-07", "", BuildSpecQuery{
+			Plan:        plan,
+			Roster:      json.RawMessage(`"` + strings.ReplaceAll(roster, `\`, `\\`) + `"`),
+			AllowSkills: true,
+		})
+		if err != nil {
+			t.Fatalf("BuildSpecFull Lv%d failed: %v", skillLevel, err)
+		}
+		blob, err := json.Marshal(built.Spec)
+		if err != nil {
+			t.Fatalf("marshal Spec failed: %v", err)
+		}
+		var spec Spec
+		if err := json.Unmarshal(blob, &spec); err != nil {
+			t.Fatalf("unmarshal Spec failed: %v", err)
+		}
+		return spec, spec.Operators[0]
+	}
+
+	// 1. 验证 Lv7 (InitSP=18, SPCost=8 -> 2 层) 与 Lv10 (InitSP=21, SPCost=7 -> 3 层) 初始充能
+	specLv7, opSpecLv7 := buildOxiS2Spec(7)
+	opLv7 := &operator{spec: opSpecLv7, hp: opSpecLv7.MaxHP, sp: opSpecLv7.Skill.InitSP, cell: [2]float64{3, 5}}
+	if err := (oxiHandler{}).OnDeploy(opLv7, &specLv7, 0, &Verdict{}); err != nil {
+		t.Fatalf("OnDeploy Lv7 failed: %v", err)
+	}
+	if opLv7.oxiRuntime.Charges != 2 {
+		t.Fatalf("Lv7 expected 2 initial charges (18/8), got %d", opLv7.oxiRuntime.Charges)
+	}
+
+	spec, opSpec := buildOxiS2Spec(10)
+	op := &operator{spec: opSpec, hp: opSpec.MaxHP, sp: opSpec.Skill.InitSP, cell: [2]float64{3, 5}}
+	if err := (oxiHandler{}).OnDeploy(op, &spec, 0, &Verdict{}); err != nil {
+		t.Fatalf("OnDeploy Lv10 failed: %v", err)
+	}
+	if op.oxiRuntime.Charges != 3 {
+		t.Fatalf("Lv10 expected 3 initial charges (21/7), got %d", op.oxiRuntime.Charges)
+	}
+
+	// 2. 验证未受击时 skillTickFrame 不误开技清零 SP，且能随时间充能至满层 5 层 (35 SP)
+	cost := 0.0
+	verdict := &Verdict{}
+	ops := []*operator{op}
+	for frame := 0; frame < 420; frame++ { // 14.0s: 21 -> 35 SP (5 charges)
+		tm := float64(frame) * gameLogicDT
+		skillTickFrame(ops, tm, &spec, &cost, verdict)
+		oxiSimTick(ops, nil, gameLogicDT, tm, &spec, verdict)
+		if op.skillActive {
+			t.Fatalf("oxi S2 must not auto-activate in skillTickFrame without taking damage (frame=%d)", frame)
+		}
+	}
+	if math.Abs(op.sp-35.0) > 1e-6 || op.oxiRuntime.Charges != 5 {
+		t.Fatalf("expected full 5 charges (35 SP) after 14s, got sp=%f charges=%d", op.sp, op.oxiRuntime.Charges)
+	}
+
+	// 3. 验证受击扣减 1 层与 SP 同步，耗尽后经 7.0s 回充可再次触发反击
+	attacker := &enemy{index: 1, hp: 50000, position: [2]float64{3, 5}, spec: SpawnSpec{Name: "测试敌", RES: 0}}
+	enemies := []*enemy{attacker}
+	// 耗尽全部 5 层充能（每次间隔 1.4s 避开 1.3s 生效期）
+	tNow := 14.0
+	for hit := 0; hit < 5; hit++ {
+		op.oxiRuntime.OnTakeDamage(tNow, attacker, 1000, op, enemies, verdict)
+		if op.oxiRuntime.TotalRetaliates != hit+1 {
+			t.Fatalf("hit %d expected TotalRetaliates=%d, got %d", hit+1, hit+1, op.oxiRuntime.TotalRetaliates)
+		}
+		for f := 0; f < 42; f++ { // 1.4s 仅够走过 1.3s ActiveRemaining，但 5*1.4=7.0s 会有回充，故此处直接 TickS2 推进窗口不攒 SP
+			tNow += gameLogicDT
+			op.oxiRuntime.TickS2(tNow, gameLogicDT)
+		}
+	}
+	if op.oxiRuntime.Charges != 0 || math.Abs(op.sp) > 1e-6 {
+		t.Fatalf("expected 0 charges and 0 SP after 5 hits, got charges=%d sp=%f", op.oxiRuntime.Charges, op.sp)
+	}
+	// 无充能时受击不触发反击
+	op.oxiRuntime.OnTakeDamage(tNow, attacker, 1000, op, enemies, verdict)
+	if op.oxiRuntime.TotalRetaliates != 5 {
+		t.Fatalf("expected no retaliate at 0 charges, got %d", op.oxiRuntime.TotalRetaliates)
+	}
+	// 推进 7.0s (210 帧) 攒回 1 层充能并同步
+	for f := 0; f < 210; f++ {
+		tm := tNow + float64(f)*gameLogicDT
+		skillTickFrame(ops, tm, &spec, &cost, verdict)
+		oxiSimTick(ops, enemies, gameLogicDT, tm, &spec, verdict)
+	}
+	if op.oxiRuntime.Charges != 1 || math.Abs(op.sp-7.0) > 1e-6 {
+		t.Fatalf("expected 1 charge (7 SP) after 7s recharge, got charges=%d sp=%f", op.oxiRuntime.Charges, op.sp)
+	}
+	op.oxiRuntime.OnTakeDamage(tNow+7.0, attacker, 1000, op, enemies, verdict)
+	if op.oxiRuntime.TotalRetaliates != 6 {
+		t.Fatalf("expected retaliate #6 after recharge, got %d", op.oxiRuntime.TotalRetaliates)
+	}
+
+	// 4. 端到端 runSimContext 闭环验证（剥离占位后运行）
+	spec.Placeholders = nil
+	for i := range spec.Operators {
+		spec.Operators[i].Placeholders = nil
+	}
+	spec.CostInit = 99
+	spec.CostMax = 99
+	spec.MaxTime = 12.0
+	spec.Spawns = []SpawnSpec{
+		{
+			EnemyID:        "test_melee",
+			Name:           "测试近战",
+			Time:           0.5,
+			HP:             50000,
+			ATK:            300,
+			DEF:            0,
+			RES:            0,
+			MoveSpeed:      1.0,
+			Interval:       1.5,
+			Weight:         1.0,
+			DamageType:     "PHYSICAL",
+			ApplyWay:       "MELEE",
+			LifeCost:       1,
+			Legs:           []LegSpec{{Kind: "walk", Length: 2.0, Points: [][2]float64{{3, 4}, {3, 5}, {3, 6}}}},
+		},
+	}
+	simVerdict, err := runSimContext(context.Background(), &spec)
+	if err != nil {
+		t.Fatalf("runSimContext failed: %v", err)
+	}
+	retaliateEvents := 0
+	for _, ev := range simVerdict.Events {
+		if ev.Kind == "oxi_s2_retaliate" {
+			retaliateEvents++
+		}
+	}
+	if retaliateEvents < 3 {
+		t.Fatalf("expected >= 3 oxi_s2_retaliate events in 12s production sim (init 3 charges + 1 recharge), got %d (events=%+v deploys=%+v)",
+			retaliateEvents, simVerdict.Events, spec.Deploys)
 	}
 }
