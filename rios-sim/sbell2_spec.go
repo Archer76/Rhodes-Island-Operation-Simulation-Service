@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"rios-sim/mechanisms"
+	"sort"
 )
 
 const (
@@ -40,6 +41,9 @@ type Sbell2SourceSpec struct {
 	ModuleCandidates    []json.RawMessage          `json:"module_candidates,omitempty"`
 	ModuleKind          string                     `json:"module_kind,omitempty"`
 	TraitOverride       json.RawMessage            `json:"trait_override,omitempty"`
+	Direction           string                     `json:"direction,omitempty"`
+	SkillRangeAbsCells  [][2]int                   `json:"skill_range_abs_cells,omitempty"`
+	WalkableCells       [][2]int                   `json:"walkable_cells,omitempty"`
 	Evidence            map[string]json.RawMessage `json:"evidence"`
 	Unresolved          []string                   `json:"unresolved"`
 	RNGSeed             uint64                     `json:"rng_seed,omitempty"`
@@ -208,18 +212,104 @@ func buildSbell2SourceSpec(st *OperatorStats, slot, skillLevel int) (*Sbell2Sour
 		if err := json.Unmarshal(modLvl.Raw, &phaseObj); err == nil {
 			for _, p := range phaseObj.Parts {
 				if len(p.OverrideTraitDataBundle.Candidates) > 0 {
-					out.TraitOverride = append(json.RawMessage(nil), p.OverrideTraitDataBundle.Candidates[0]...)
-				}
-				if len(p.AddOrOverrideTalentDataBundle.Candidates) > 0 {
-					for _, c := range p.AddOrOverrideTalentDataBundle.Candidates {
-						out.ModuleCandidates = append(out.ModuleCandidates, append(json.RawMessage(nil), c...))
+					var bestTrait json.RawMessage
+					bestRank := -1
+					for _, candRaw := range p.OverrideTraitDataBundle.Candidates {
+						var cond struct {
+							RequiredPotentialRank int `json:"requiredPotentialRank"`
+						}
+						if err := json.Unmarshal(candRaw, &cond); err == nil {
+							if cond.RequiredPotentialRank <= potIndex && cond.RequiredPotentialRank > bestRank {
+								bestTrait = candRaw
+								bestRank = cond.RequiredPotentialRank
+							}
+						}
 					}
+					if bestTrait != nil {
+						out.TraitOverride = append(json.RawMessage(nil), bestTrait...)
+					}
+				}
+				bestByIndex := map[string]json.RawMessage{}
+				bestRankByIndex := map[string]int{}
+				for _, candRaw := range p.AddOrOverrideTalentDataBundle.Candidates {
+					var cond struct {
+						TalentIndex           int  `json:"talentIndex"`
+						IsHideTalent          bool `json:"isHideTalent"`
+						RequiredPotentialRank int  `json:"requiredPotentialRank"`
+					}
+					if err := json.Unmarshal(candRaw, &cond); err == nil {
+						if cond.RequiredPotentialRank <= potIndex {
+							k := fmt.Sprintf("%d:%t", cond.TalentIndex, cond.IsHideTalent)
+							if rank, ok := bestRankByIndex[k]; !ok || cond.RequiredPotentialRank > rank {
+								bestByIndex[k] = candRaw
+								bestRankByIndex[k] = cond.RequiredPotentialRank
+							}
+						}
+					}
+				}
+				for _, candRaw := range bestByIndex {
+					out.ModuleCandidates = append(out.ModuleCandidates, append(json.RawMessage(nil), candRaw...))
 				}
 			}
 		}
 	}
 
 	return out, nil
+}
+
+// attachSbell2SkillRange 将技能 rangeId（如 S3 x-2）折算为绝对格坐标并缓存。
+func attachSbell2SkillRange(spec *Sbell2SourceSpec, direction string, pos [2]int) error {
+	if spec == nil {
+		return nil
+	}
+	cfg, err := decodeSbell2RuntimeConfig(spec)
+	if err != nil {
+		return err
+	}
+	if cfg.SkillRangeID == "" {
+		return nil
+	}
+	tbl, err := LoadRangeTable()
+	if err != nil {
+		return err
+	}
+	rel, ok := tbl[cfg.SkillRangeID]
+	if !ok {
+		return fmt.Errorf("sbell2 spec: unknown skill range %s", cfg.SkillRangeID)
+	}
+	fp, err := Footprint(rel, direction, pos[0], pos[1])
+	if err != nil {
+		return fmt.Errorf("sbell2 spec: skill range %s: %w", cfg.SkillRangeID, err)
+	}
+	out := make([][2]int, 0, len(fp))
+	seen := map[[2]int]bool{}
+	for _, c := range fp {
+		v := [2]int{c[0], c[1]}
+		if seen[v] {
+			continue
+		}
+		seen[v] = true
+		out = append(out, v)
+	}
+	sortRangeCells(out)
+	spec.SkillRangeAbsCells = out
+	return nil
+}
+
+// attachSbell2StageWalkable 缓存关卡的可行走地面格坐标，供 S1/S2/S3 积雪扩散与扩范围零读盘使用。
+func attachSbell2StageWalkable(spec *Sbell2SourceSpec, walkable [][2]int) {
+	if spec == nil || len(walkable) == 0 {
+		return
+	}
+	out := make([][2]int, len(walkable))
+	copy(out, walkable)
+	sort.Slice(out, func(i, j int) bool {
+		if out[i][0] != out[j][0] {
+			return out[i][0] < out[j][0]
+		}
+		return out[i][1] < out[j][1]
+	})
+	spec.WalkableCells = out
 }
 
 func sbell2RemainingGapsFromSpec(source *Sbell2SourceSpec, opName string, instance int) []mechanisms.Gap {
@@ -257,6 +347,14 @@ func sbell2RemainingGapsFromSpec(source *Sbell2SourceSpec, opName string, instan
 	for _, key := range cfg.UnusedKeys {
 		add("sbell2.unknown_key."+key, "skill", key,
 			"圣聆初雪的该黑板键没有运行期消费者；未消费即具名登记，不作静默忽略")
+	}
+	if cfg.Slot == 1 && cfg.S1Force != 0 {
+		add("sbell2.skill1.displacement", "skill", "force",
+			"技能一「铃音吹雪」的「朝部署方向推动」（force）属通用位移框架 M-X2 缺口；按零近似原则具名上报，不作静默近似")
+	}
+	if cfg.Slot == 3 && cfg.S3AttractTime != 0 {
+		add("sbell2.skill3.displacement", "skill", "attract_time",
+			"技能三「群山俯首」的「诱导吸引敌人」（attract_time）属通用位移框架 M-X2 缺口；按零近似原则具名上报，不作静默近似")
 	}
 
 	return gaps

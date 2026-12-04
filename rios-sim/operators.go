@@ -1083,6 +1083,11 @@ func buildOperatorOutWithInputs(r DeployRow, covered map[string]int, healMode st
 			sk.Infinite = false
 			sk.Duration = 0
 		}
+		// 圣聆初雪 S1「铃音吹雪」官方 duration=-1.0 是瞬发可充能技能，不是无限持续技能。
+		if out.Sbell2Source != nil && out.Sbell2Source.Slot == 1 {
+			sk.Infinite = false
+			sk.Duration = 0
+		}
 		if out.McnistSource != nil && out.McnistSource.Slot == 1 {
 			if cfg, err := decodeMcnistRuntimeConfig(out.McnistSource); err == nil && cfg.S1TriggerTime > 0 {
 				sk.Ammo = cfg.S1TriggerTime

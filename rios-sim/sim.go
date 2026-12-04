@@ -1843,7 +1843,7 @@ func (c *simCtx) Operators() []mech.OpView {
 		c.opViewBuf = c.opViewBuf[:0]
 	}
 	for i, op := range objs {
-		c.opViewBuf = append(c.opViewBuf, mech.OpView{
+		v := mech.OpView{
 			Index: i, CharID: op.spec.CharID, Name: op.spec.Name,
 			Cell: [2]int{int(op.cell[0]), int(op.cell[1])}, HP: op.hp,
 			MaxHP: op.spec.MaxHP,
@@ -1851,7 +1851,39 @@ func (c *simCtx) Operators() []mech.OpView {
 			// `atk()` 而不是 `op.spec.ATK`：后者是"无技能帧的定值"，
 			// 而积雪的踏入伤害读的是**当前**攻击力（会随技能开关变）。
 			ATK: op.atk(),
-		})
+		}
+		if op.spec.CharID == sbell2CharID && op.sbell2Runtime != nil && op.sbell2Runtime.Config != nil {
+			cfg := op.sbell2Runtime.Config
+			v.SnowIntervalOverride = cfg.T1Interval
+			v.SnowMaxLayersOverride = cfg.T1MaxCastCnt
+			v.SnowSlowOverride = math.Abs(cfg.T1MoveSpeed)
+			v.SnowMagicScaleOverride = cfg.T1TalentMagicScale
+			v.SnowFirstSnow = cfg.T1FirstSnow
+			if op.spec.Sbell2Source != nil {
+				v.SnowWalkable = op.spec.Sbell2Source.WalkableCells
+			}
+			if op.skillActive && cfg.Slot == 2 {
+				v.SnowSpreadCap = cfg.S2MaxCastTileCount
+				v.SnowDotScale = cfg.S2TalentS2MagicScale
+				v.SnowLeaveCold = cfg.S2TalentCold
+			} else if op.skillActive && cfg.Slot == 3 {
+				if cfg.S3Interval > 0 {
+					v.SnowIntervalOverride = cfg.S3Interval
+				}
+				if len(v.SnowWalkable) > 0 {
+					walkSet := make(map[[2]int]bool, len(v.SnowWalkable))
+					for _, wc := range v.SnowWalkable {
+						walkSet[wc] = true
+					}
+					for _, rc := range op.targetRange() {
+						if walkSet[rc] {
+							v.SnowGroundOverride = append(v.SnowGroundOverride, rc)
+						}
+					}
+				}
+			}
+		}
+		c.opViewBuf = append(c.opViewBuf, v)
 	}
 	return c.opViewBuf
 }
@@ -2046,6 +2078,13 @@ func (c *simCtx) IsGoalCell(cell [2]int) bool {
 func (c *simCtx) SetEnemyFrozen(index int, on bool) {
 	if e := c.enemyAt(index); e != nil {
 		e.frozenSnow = on
+	}
+}
+
+// ApplyEnemyCold 对存活且未漏怪/离场的敌人施加寒冷秒数（已有寒冷时由 applyCold 转为冻结）。
+func (c *simCtx) ApplyEnemyCold(index int, seconds float64, friendly bool) {
+	if e := c.enemyAt(index); e != nil && e.alive() && !e.leaked && !e.offMap {
+		e.applyCold(seconds, friendly)
 	}
 }
 
