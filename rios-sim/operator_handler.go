@@ -111,6 +111,12 @@ type IntervalModifier interface {
 	ModifyInterval(o *operator, cur float64) float64
 }
 
+// BaseAttackTimeModifier 修正干员在攻速折算前的基础攻击间隔。
+type BaseAttackTimeModifier interface {
+	OperatorHandler
+	ModifyBaseAttackTime(o *operator, base float64) float64
+}
+
 var (
 	operatorHandlers = map[string]OperatorHandler{}
 	operatorTickers  []Ticker

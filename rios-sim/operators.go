@@ -809,9 +809,9 @@ func buildOperatorOutWithInputs(r DeployRow, covered map[string]int, healMode st
 	}
 	out.HPAttackSpeed = hpASPD
 	out.EnemyCountAttackSpeed = countASPD
+	out.AttackTiming = &AttackTimingSpec{BaseAttackTime: base, ASPD: spd}
 	if freeASPD != 0 || hpASPD != nil || countASPD != nil {
 		out.AttackSpeedWhenFree = freeASPD
-		out.AttackTiming = &AttackTimingSpec{BaseAttackTime: base, ASPD: spd}
 	}
 	//: 势力代号：取不到就是空串（等于不翻倍），原版据此**不送这个键**。
 	if st.NationID != "" {
@@ -1048,21 +1048,21 @@ func buildOperatorOutWithInputs(r DeployRow, covered map[string]int, healMode st
 		//: 「伤害类型变为 …」时按那句话切换（`DamageTypeFromSkillText`，按短语不按名字）。
 		//: 留空串会让技能期间每一次出手都带空类型往下走：`sim.go` 按它选物理/法术，
 		//: 空串既不是物理也不是法术，**不报错**，只是伤害算错。
+		id, _, err := selectedSkillID(e.CharID, r.Skill)
+		if err != nil {
+			return OperatorOut{}, err
+		}
+		meta, err := inputs.skillMeta(id, skillLevel)
+		if err != nil {
+			return OperatorOut{}, err
+		}
+		mods, _ := ApplyBlackboard(meta.Blackboard)
+		rawBase := base
+		if mods.BaseAttackTime > 0 {
+			rawBase = mods.BaseAttackTime
+		}
+		act.AttackTiming = &AttackTimingSpec{BaseAttackTime: rawBase, ASPD: spd + mods.AttackSpeed}
 		if out.AttackSpeedWhenFree != 0 || out.HPAttackSpeed != nil || out.EnemyCountAttackSpeed != nil {
-			id, _, err := selectedSkillID(e.CharID, r.Skill)
-			if err != nil {
-				return OperatorOut{}, err
-			}
-			meta, err := inputs.skillMeta(id, skillLevel)
-			if err != nil {
-				return OperatorOut{}, err
-			}
-			mods, _ := ApplyBlackboard(meta.Blackboard)
-			rawBase := base
-			if mods.BaseAttackTime > 0 {
-				rawBase = mods.BaseAttackTime
-			}
-			act.AttackTiming = &AttackTimingSpec{BaseAttackTime: rawBase, ASPD: spd + mods.AttackSpeed}
 			act.Interval = timingInterval(act.AttackTiming, 0)
 		}
 		act.TargetRange, err = bindSkillTargetRange(r, inputs)
@@ -1075,6 +1075,11 @@ func buildOperatorOutWithInputs(r DeployRow, covered map[string]int, healMode st
 		if out.TyphonSource != nil && out.TyphonSource.Slot == 3 {
 			if cfg, err := decodeTyphonRuntimeConfig(out.TyphonSource); err == nil && cfg.S3TriggerTime > 0 {
 				sk.Ammo = cfg.S3TriggerTime
+			}
+		}
+		if out.McnistSource != nil && out.McnistSource.Slot == 1 {
+			if cfg, err := decodeMcnistRuntimeConfig(out.McnistSource); err == nil && cfg.S1TriggerTime > 0 {
+				sk.Ammo = cfg.S1TriggerTime
 			}
 		}
 		out.Skill, out.Active = sk, act

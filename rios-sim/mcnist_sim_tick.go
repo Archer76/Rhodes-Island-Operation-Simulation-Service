@@ -114,7 +114,7 @@ func mcnistSimTick(ops []*operator, enemies []*enemy, dt, t float64, spec *Spec,
 				// 技能激活瞬间：若召唤物在场且尚未冲锋，执行结构性原理冲锋
 				if !rt.S3DashTriggered && rt.TokenDeployed && rt.TokenOp != nil && rt.TokenOp.alive() {
 					rt.S3DashTriggered = true
-					performTokenDash(rt, op, enemies, spec)
+					performTokenDash(rt, op, enemies, spec, t, verdict)
 				}
 			}
 		} else {
@@ -131,7 +131,7 @@ func mcnistSimTick(ops []*operator, enemies []*enemy, dt, t float64, spec *Spec,
 }
 
 // performTokenDash 执行结构性原理向前冲锋并施加虚弱光环与 300% 物理范围伤害
-func performTokenDash(rt *McnistRuntime, ownerOp *operator, enemies []*enemy, spec *Spec) {
+func performTokenDash(rt *McnistRuntime, ownerOp *operator, enemies []*enemy, spec *Spec, t float64, verdict *Verdict) {
 	tokenOp := rt.TokenOp
 	if tokenOp == nil || !tokenOp.alive() {
 		return
@@ -187,16 +187,26 @@ func performTokenDash(rt *McnistRuntime, ownerOp *operator, enemies []*enemy, sp
 	tokenOp.cell[1] = float64(targetY)
 
 	// 对停下地块半径 1.5 范围内的所有敌人造成 300% 机械师攻击力的物理伤害
-	dashDmg := ownerOp.atk() * rt.Config.S3DashAtkScale
+	atk := ownerOp.atk()
 	for _, e := range enemies {
 		if e == nil || e.hp <= 0 || e.offMap {
 			continue
 		}
 		dist := math.Hypot(e.position[0]-float64(targetX), e.position[1]-float64(targetY))
 		if dist <= rt.Config.S3ProjectileRange {
-			dealt := e.take(dashDmg, ownerOp)
+			dmg := resolveDamage(atk, "PHYSICAL", rt.Config.S3DashAtkScale, e.spec.DEF, e.res(), e.dodgeVs("PHYSICAL"))
+			dealt := e.take(dmg, ownerOp)
 			if dealt > 0 {
 				rt.TotalDashDamageHits++
+				if verdict != nil {
+					verdict.DamageDealt += dealt
+				}
+				if !e.alive() && !e.pendingReborn() {
+					e.deathTime = t
+					if verdict != nil {
+						verdict.Events = append(verdict.Events, Event{T: t, Kind: "kill", Who: e.spec.Name})
+					}
+				}
 			}
 		}
 	}
@@ -231,16 +241,32 @@ func (r *McnistRuntime) CheckAndHandleS2BarrierBurst(isOwner bool, ownerOp *oper
 		defer func() { r.S2BarrierBurstProcessing = false }()
 
 		// 对半径 1.5 内的所有敌人造成 200% 法术伤害并施加战栗
-		burstDmg := ownerOp.atk() * r.Config.S2AtkScale
+		atk := ownerOp.atk()
 		for _, e := range enemies {
 			if e == nil || e.hp <= 0 || e.offMap {
 				continue
 			}
 			dist := math.Hypot(e.position[0]-centerCell[0], e.position[1]-centerCell[1])
 			if dist <= r.Config.S2RangeRadius {
-				dealt := e.take(burstDmg, ownerOp)
+				dmg := resolveDamage(atk, "MAGIC", r.Config.S2AtkScale, e.spec.DEF, e.res(), e.dodgeVs("MAGIC"))
+				dmg += e.logosMagicFlat()
+				dealt := e.take(dmg, ownerOp)
 				if dealt > 0 {
 					r.TotalBurstDamageHits++
+					if ownerOp.sim != nil && ownerOp.sim.verdict != nil {
+						ownerOp.sim.verdict.DamageDealt += dealt
+					}
+					if !e.alive() && !e.pendingReborn() && ownerOp.sim != nil {
+						var tm float64
+						if ownerOp.sim.time != nil {
+							tm = *ownerOp.sim.time
+						}
+						e.deathTime = tm
+						if ownerOp.sim.verdict != nil {
+							ownerOp.sim.verdict.Events = append(ownerOp.sim.verdict.Events,
+								Event{T: tm, Kind: "kill", Who: e.spec.Name})
+						}
+					}
 				}
 				// 施加战栗 (not_combat 秒)
 				r.TrembleDebuffs[e.index] = r.Config.S2TrembleSec

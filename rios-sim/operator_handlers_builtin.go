@@ -93,14 +93,29 @@ type shuHandler struct{}
 func (shuHandler) CharID() string { return "char_2025_shu" }
 func (shuHandler) BuildSource(out *OperatorOut, st *OperatorStats, row DeployRow, skillLevel int) error {
 	src, err := buildShuSourceSpec(st, row.Skill, skillLevel)
+	if err != nil {
+		return err
+	}
+	if err := attachShuSkillRange(src, row.Direction, row.Position); err != nil {
+		return fmt.Errorf("%s（%s）的技能范围：%v", row.Operator, row.Entry.CharID, err)
+	}
 	out.ShuSource = src
-	return err
+	return nil
 }
 func (shuHandler) RemainingGaps(op OperatorSpec, instance int) []mechanisms.Gap {
 	if op.ShuSource != nil && op.ShuSource.ConsumerImplemented {
 		return shuRemainingGapsFromSpec(op.ShuSource, op.Name, instance)
 	}
 	return nil
+}
+func (shuHandler) TargetRange(o *operator) ([][2]int, bool) {
+	if o.skillActive && o.shuState != nil && (o.shuState.Config.Slot == 2 || o.shuState.Config.Slot == 3) {
+		cells := shuSkillCells(o, o.shuState.Config)
+		if len(cells) > 0 {
+			return cells, true
+		}
+	}
+	return nil, false
 }
 func (shuHandler) Tick(ops []*operator, enemies []*enemy, dt, t float64, spec *Spec, verdict *Verdict) {
 	shuTick(ops, enemies, dt, t, spec, verdict)
@@ -115,11 +130,11 @@ func (shuHandler) OnSkillActivate(op *operator, t float64, passive bool, verdict
 		op.shuState.Charges++
 	}
 }
-func (shuHandler) ModifyInterval(o *operator, cur float64) float64 {
+func (shuHandler) ModifyBaseAttackTime(o *operator, base float64) float64 {
 	if o.shuState != nil && o.skillActive && o.shuState.Config.Slot == 2 {
-		return cur + shuS2SpecialIntervalBonus
+		return base + shuS2SpecialIntervalBonus
 	}
-	return cur
+	return base
 }
 
 type asclnHandler struct{}
@@ -356,6 +371,23 @@ func (mcnistHandler) TargetRange(o *operator) ([][2]int, bool) {
 func (mcnistHandler) Tick(ops []*operator, enemies []*enemy, dt, t float64, spec *Spec, verdict *Verdict) {
 	mcnistSimTick(ops, enemies, dt, t, spec, verdict)
 }
+func (mcnistHandler) DamageType(o *operator) (string, bool) {
+	if o.mcnistRuntime != nil && o.skillActive && o.mcnistRuntime.Config.Slot == 3 {
+		return "MAGIC", true
+	}
+	return "", false
+}
+func (mcnistHandler) OnSkillActivate(op *operator, t float64, passive bool, verdict *Verdict) {
+	if op.mcnistRuntime == nil {
+		return
+	}
+	if op.mcnistRuntime.Config.Slot == 1 {
+		op.mcnistRuntime.AmmoRemaining = op.mcnistRuntime.Config.S1TriggerTime
+		if op.ammoLeft == 0 {
+			op.ammoLeft = op.mcnistRuntime.Config.S1TriggerTime
+		}
+	}
+}
 func (mcnistHandler) MaxTarget(o *operator) (int, bool) {
 	if o.mcnistRuntime != nil && o.skillActive {
 		cfg := o.mcnistRuntime.Config
@@ -370,6 +402,9 @@ func (mcnistHandler) AtkScale(o *operator) (float64, bool) {
 		cfg := o.mcnistRuntime.Config
 		if cfg.Slot == 1 && cfg.S1AtkScale > 0 {
 			return cfg.S1AtkScale, true
+		} else if cfg.Slot == 2 {
+			// S2 黑板 atk_scale 是屏障爆破倍率，常规普攻保持 1.0 倍率
+			return 1.0, true
 		} else if cfg.Slot == 3 && cfg.S3CrossAtkScale > 0 {
 			return cfg.S3CrossAtkScale, true
 		}
@@ -383,7 +418,9 @@ func (mcnistHandler) HitCount(o *operator) (int, bool) {
 	return 0, false
 }
 func (mcnistHandler) ModifyATK(o *operator, cur float64) float64 {
-	if o.mcnistRuntime != nil && o.skillActive {
+	// 生产 BuildSpecFull 路径已通过通用键表 atk 在 spec.Active.ATK 中计入 S2/S3 加攻，
+	// 仅在未装配 Active 的手工测试夹具下兜底补偿。
+	if o.spec.Active == nil && o.mcnistRuntime != nil && o.skillActive {
 		cfg := o.mcnistRuntime.Config
 		if cfg.Slot == 2 && cfg.S2Atk > 0 {
 			cur += o.spec.ATK * cfg.S2Atk
@@ -736,22 +773,6 @@ func (tockaHandler) OnHitEnemy(op *operator, target *enemy, dealt, t float64, en
 		if stunSec := op.tockaRuntime.Config.S3AttackStun; stunSec > 0 {
 			target.applyStun(stunSec)
 			op.tockaRuntime.TotalStunsApplied++
-		}
-	}
-}
-
-func (mcnistHandler) OnHitEnemy(op *operator, target *enemy, dealt, t float64, enemies []*enemy, verdict *Verdict) {
-	if op.mcnistRuntime == nil {
-		return
-	}
-	if op.skillActive && op.mcnistRuntime.Config.Slot == 1 {
-		op.mcnistRuntime.TotalClusterAttacks++
-		if op.mcnistRuntime.AmmoRemaining > 0 {
-			op.mcnistRuntime.AmmoRemaining--
-			if op.mcnistRuntime.AmmoRemaining <= 0 {
-				op.skillActive = false
-				op.sp = 0
-			}
 		}
 	}
 }

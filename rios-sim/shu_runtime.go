@@ -235,9 +235,14 @@ func (o *operator) sownProtect() float64 {
 		if other.spec.CharID != shuCharID || other.shuState == nil || !other.alive() {
 			continue
 		}
-		if p := other.shuState.protectAt(cell); p > best {
-			best = p
+		if p := other.shuState.protectAt(cell); p > 0 {
+			if other.skillActive && other.shuState.Config != nil && other.shuState.Config.Slot == 2 && other.shuState.Config.S2TalentScale > 0 {
+				p *= other.shuState.Config.S2TalentScale
+			}
+			if p > best {
+				best = p
+			}
 		}
 	}
-	return best
+	return math.Min(1.0, best)
 }

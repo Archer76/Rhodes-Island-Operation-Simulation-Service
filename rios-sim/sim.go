@@ -3299,6 +3299,17 @@ func operatorsAttackMode(ops []*operator, enemies []*enemy, dt, t float64, spec 
 				op.typhonRuntime.S3RemainingAmmo = op.ammoLeft
 			}
 		}
+		if op.skillActive && op.spec.CharID == mcnistCharID && op.mcnistRuntime != nil && op.mcnistRuntime.Config.Slot == 1 {
+			op.mcnistRuntime.TotalClusterAttacks++
+			if op.mcnistRuntime.AmmoRemaining > 0 {
+				op.mcnistRuntime.AmmoRemaining--
+				if op.mcnistRuntime.AmmoRemaining <= 0 {
+					deactivate(op)
+				}
+			} else if op.spec.Skill != nil && op.spec.Skill.Ammo > 0 && op.ammoLeft <= 0 {
+				deactivate(op)
+			}
+		}
 	}
 	return nil
 }
