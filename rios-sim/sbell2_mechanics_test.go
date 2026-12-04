@@ -1,7 +1,14 @@
 package main
 
 import (
+	"context"
+	"encoding/json"
+	"errors"
 	"math"
+	"rios-sim/mech"
+	"rios-sim/mechanisms"
+	"strconv"
+	"strings"
 	"testing"
 )
 
@@ -221,5 +228,515 @@ func TestSbell2ModuleDamageScale(t *testing.T) {
 	}
 	if mult := rt.DamageMultiplier(10); math.Abs(mult-1.15) > 1e-4 {
 		t.Fatalf("10 enemies: expected 1.15 (capped), got %v", mult)
+	}
+}
+
+func sbell2BuildSpecForTest(t *testing.T, pos [2]int, dir string, skill, pot int, maxTime float64) (BuildSpecOut, Spec) {
+	t.Helper()
+	chdirRepoRootForData(t)
+	roster := writeTempRoster(t, `[{"name":"圣聆初雪","charId":"char_1046_sbell2","elite":2,"level":90,"potential":`+
+		strconv.Itoa(pot)+`,"module":"uniequip_002_sbell2","module_level":3,"skill_level":7,"mastery":{"skchr_sbell2_1":3,"skchr_sbell2_2":3,"skchr_sbell2_3":3}}]`)
+	planBytes, err := json.Marshal(map[string]any{
+		"stage": "main_01-07",
+		"deploys": []map[string]any{{
+			"operator":  "圣聆初雪",
+			"position":  pos,
+			"direction": dir,
+			"skill":     skill,
+			"time":      0.0,
+		}},
+	})
+	if err != nil {
+		t.Fatalf("marshal plan: %v", err)
+	}
+	built, err := BuildSpecFull("main_01-07", "", BuildSpecQuery{
+		Difficulty:  "NORMAL",
+		MaxTime:     maxTime,
+		Plan:        planBytes,
+		Roster:      json.RawMessage(`"` + strings.ReplaceAll(roster, `\`, `\\`) + `"`),
+		AllowSkills: true,
+	})
+	if err != nil {
+		t.Fatalf("BuildSpecFull sbell2 skill=%d failed: %v", skill, err)
+	}
+	if len(built.MissingKeys) != 0 {
+		t.Fatalf("expected 0 MissingKeys, got %v", built.MissingKeys)
+	}
+	blob, err := json.Marshal(built.Spec)
+	if err != nil {
+		t.Fatalf("marshal Spec: %v", err)
+	}
+	var spec Spec
+	if err := json.Unmarshal(blob, &spec); err != nil {
+		t.Fatalf("unmarshal Spec: %v", err)
+	}
+	if len(spec.Operators) != 1 {
+		t.Fatalf("expected 1 operator, got %d", len(spec.Operators))
+	}
+	return built, spec
+}
+
+func hasMechGapID(gaps []mechanisms.Gap, id string) bool {
+	for _, g := range gaps {
+		if g.ID == id {
+			return true
+		}
+	}
+	return false
+}
+
+func snowFieldCellsMap(t *testing.T, v *Verdict) map[string]int {
+	t.Helper()
+	raw, ok := v.MechState["snow.field"]
+	if !ok {
+		t.Fatalf("missing snow.field in Verdict.MechState: %+v", v.MechState)
+	}
+	m, ok := raw.(map[string]any)
+	if !ok {
+		t.Fatalf("unexpected snow.field state type %T", raw)
+	}
+	fields, ok := m["fields"].([]map[string]any)
+	if !ok {
+		t.Fatalf("unexpected snow.field fields type %T", m["fields"])
+	}
+	if len(fields) == 0 {
+		t.Fatalf("expected at least 1 snow field")
+	}
+	cellsSlice, _ := fields[0]["cells"].([]string)
+	out := make(map[string]int, len(cellsSlice))
+	for _, entry := range cellsSlice {
+		parts := strings.SplitN(entry, "=", 2)
+		if len(parts) == 2 {
+			if n, err := strconv.Atoi(parts[1]); err == nil {
+				out[parts[0]] = n
+			}
+		}
+	}
+	return out
+}
+
+// TestSbell2Potential1ModuleLv3NoPotential5Leak 验证潜能1+Y模组3级不会错选潜能5候选（1.00 而非 1.05）
+func TestSbell2Potential1ModuleLv3NoPotential5Leak(t *testing.T) {
+	chdirRepoRootForData(t)
+	st := &OperatorStats{
+		CharID:      sbell2CharID,
+		Name:        "圣聆初雪",
+		Elite:       2,
+		Level:       90,
+		Potential:   1,
+		Module:      sbell2YModuleID,
+		ModuleLevel: 3,
+	}
+	src, err := buildSbell2SourceSpec(st, 2, 10)
+	if err != nil {
+		t.Fatalf("buildSbell2SourceSpec failed: %v", err)
+	}
+	cfg, err := decodeSbell2RuntimeConfig(src)
+	if err != nil {
+		t.Fatalf("decodeSbell2RuntimeConfig failed: %v", err)
+	}
+	if math.Abs(cfg.T1TalentMagicScale-1.00) > 1e-6 {
+		t.Fatalf("Pot1 Module Lv3 T1TalentMagicScale expected 1.00, got %v", cfg.T1TalentMagicScale)
+	}
+	if !cfg.T1FirstSnow {
+		t.Fatalf("Pot1 Module Lv3 expected T1FirstSnow=true")
+	}
+}
+
+// TestSbell2ProductionS1GapsAndNonDisplacement 验证 S1 生产规格：
+// 1. SkillSpec 为瞬发可充能（Infinite=false, Duration=0, MaxCharge=2）；
+// 2. sbell2RemainingGapsFromSpec 具名上报 sbell2.skill1.displacement，runSimContext 拒判；
+// 3. 剥离未建模推力后，S1 瞬发 AoE 法伤、3.5s 寒冷、向前扩散积雪（trig_cnt=5）及 2 层充能保留在主循环真实生效。
+func TestSbell2ProductionS1GapsAndNonDisplacement(t *testing.T) {
+	_, spec := sbell2BuildSpecForTest(t, [2]int{5, 2}, "Right", 1, 1, 10.0)
+	opSpec := spec.Operators[0]
+	if opSpec.Skill == nil {
+		t.Fatal("expected S1 SkillSpec")
+	}
+	if opSpec.Skill.Infinite || opSpec.Skill.Duration != 0 || opSpec.Skill.MaxCharge != 2 {
+		t.Fatalf("S1 SkillSpec mismatch: infinite=%v dur=%v maxCharge=%d",
+			opSpec.Skill.Infinite, opSpec.Skill.Duration, opSpec.Skill.MaxCharge)
+	}
+
+	// 1. 清空通用 Placeholders，验证 sbell2RemainingGapsFromSpec 仍具名上报 sbell2.skill1.displacement
+	spec.Operators[0].Placeholders = nil
+	spec.Placeholders = nil
+	gaps := specMechanismGaps(&spec)
+	if !hasMechGapID(gaps, "sbell2.skill1.displacement") {
+		t.Fatalf("expected sbell2.skill1.displacement in gaps, got %+v", gaps)
+	}
+	if _, err := runSimContext(context.Background(), &spec); err == nil {
+		t.Fatalf("expected runSimContext to reject S1 displacement gap")
+	} else {
+		var inc *mechanisms.IncompleteError
+		if !errors.As(err, &inc) || !hasMechGapID(inc.Placeholders, "sbell2.skill1.displacement") {
+			t.Fatalf("expected IncompleteError with sbell2.skill1.displacement, got %v", err)
+		}
+	}
+
+	// 2. 剥离测试副本中的 force 键以隔离验证 S1 非位移战斗结算（2 次充能、AoE 法伤、致死记账、3.5s 寒冷、积雪前扩）
+	rawSkill := string(spec.Operators[0].Sbell2Source.OperatorSkill.Raw)
+	rawSkillZeroForce := strings.ReplaceAll(rawSkill, `"key":"force","value":1.0`, `"key":"force","value":0.0`)
+	rawSkillZeroForce = strings.ReplaceAll(rawSkillZeroForce, `"key":"force","value":1`, `"key":"force","value":0`)
+	specNoForce := spec
+	srcCopy := *spec.Operators[0].Sbell2Source
+	srcCopy.OperatorSkill.Raw = json.RawMessage(rawSkillZeroForce)
+	opCopy := spec.Operators[0]
+	opCopy.Sbell2Source = &srcCopy
+	opCopy.Skill.AutoTrigger = false
+	opCopy.Skill.InitSP = 24 // 满 2 层充能（spCost=12）
+	specNoForce.Operators = []OperatorSpec{opCopy}
+	specNoForce.Deploys[0].AutoSkill = false
+	specNoForce.CostInit = 99
+	specNoForce.MaxTime = 2.0
+	specNoForce.SkillUses = []SkillUseSpec{
+		{Time: 0.5, Cell: [2]int{5, 2}},
+		{Time: 1.0, Cell: [2]int{5, 2}},
+	}
+	specNoForce.Spawns = []SpawnSpec{
+		{
+			EnemyID: "s1_tank", Name: "高血木桩", Time: 0.1, HP: 50000, ATK: 0, DEF: 0, RES: 0, Weight: 1, MoveSpeed: 0,
+			Legs:            []LegSpec{{Kind: "static", Points: [][2]float64{{6, 1}}}},
+			CountVisibility: &CountVisibility{Hidden: false, Camouflage: false},
+		},
+		{
+			EnemyID: "s1_fragile", Name: "残血杂兵", Time: 0.1, HP: 2000, ATK: 0, DEF: 0, RES: 0, Weight: 1, MoveSpeed: 0,
+			Legs:            []LegSpec{{Kind: "static", Points: [][2]float64{{4, 1}}}},
+			CountVisibility: &CountVisibility{Hidden: false, Camouflage: false},
+		},
+	}
+
+	v, err := runSimContext(context.Background(), &specNoForce)
+	if err != nil {
+		t.Fatalf("runSimContext S1 non-displacement failed: %v", err)
+	}
+	s1Casts := 0
+	s1Kills := 0
+	for _, ev := range v.Events {
+		if ev.Kind == "sbell2_s1_cast" {
+			s1Casts++
+		}
+		if ev.Kind == "kill" && ev.Who == "残血杂兵" {
+			s1Kills++
+		}
+	}
+	if s1Casts != 2 {
+		t.Fatalf("expected 2 S1 casts from 24 SP (multi-charge SP preserved across deactivate), got %d (events=%+v)", s1Casts, v.Events)
+	}
+	if s1Kills != 1 {
+		t.Fatalf("expected S1 to kill 残血杂兵 with death/kill event, got %d (events=%+v)", s1Kills, v.Events)
+	}
+	// 期望伤害包含首雪踏入 2×(1.0*ATK) + 2 次 S1 5.2×ATK*Y增伤
+	if v.DamageDealt < 10.0*opCopy.ATK {
+		t.Fatalf("expected S1 AoE damage + snow enter damage >= %.1f, got %.1f", 10.0*opCopy.ATK, v.DamageDealt)
+	}
+	// 验证 S1 向前方扩散：原始 x-1 右边界是 x=6（(6,1),(6,3)），扩散后应出现 x=7/8 的积雪格
+	cells := snowFieldCellsMap(t, v)
+	if cells["7,1"] == 0 || cells["7,3"] == 0 {
+		t.Fatalf("expected S1 forward snow spread to reach (7,1) and (7,3), got cells=%v", cells)
+	}
+	if cells["8,1"] == 0 || cells["8,3"] == 0 {
+		t.Fatalf("expected 2nd S1 cast to continue forward snow spread to (8,1) and (8,3), got cells=%v", cells)
+	}
+}
+
+// TestSbell2ProductionS2SpreadDoTAndLeaveColdEndToEnd 验证 S2 生产规格全链路：
+// 1. sbell2RemainingGapsFromSpec 零缺口放行，Active 无重复加攻/攻速；
+// 2. 射程满 5 层后突破至最多 20 格扩展扩散（含多跳扩散）；
+// 3. 积雪格上的敌人每秒承受 0.2×ATK 法术 DoT（过法抗、进 Verdict.DamageDealt、致死写 kill/deathTime）；
+// 4. 敌人离开积雪时施加 5.0s 寒冷（可观测到 -30 ASPD 攻速下降）；
+// 5. 负对照（未开 S2）不扩散、无 DoT、离雪不施加寒冷。
+func TestSbell2ProductionS2SpreadDoTAndLeaveColdEndToEnd(t *testing.T) {
+	_, spec := sbell2BuildSpecForTest(t, [2]int{5, 2}, "Right", 2, 6, 40.0)
+	spec.Operators[0].Placeholders = nil
+	spec.Placeholders = nil
+	if gaps := specMechanismGaps(&spec); len(gaps) != 0 {
+		t.Fatalf("expected 0 remaining gaps for S2, got %+v", gaps)
+	}
+	opSpec := spec.Operators[0]
+	if opSpec.Active == nil {
+		t.Fatal("expected S2 Active profile")
+	}
+	if math.Abs(opSpec.Active.ATK-opSpec.ATK) > 1e-9 || math.Abs(opSpec.Active.Interval-opSpec.AttackInterval) > 1e-9 {
+		t.Fatalf("S2 Active should not alter base ATK/Interval: atk=%v/%v interval=%v/%v",
+			opSpec.Active.ATK, opSpec.ATK, opSpec.Active.Interval, opSpec.AttackInterval)
+	}
+
+	// 子场景 A：S2 扩展扩散（t=0 首雪 1 层，t=5/10/15/20 满 5 层并向外扩散至多 20 格）+ 负对照
+	specSpread := spec
+	opSpread := opSpec
+	opSpread.Skill.InitSP = 45 // 开场立即开启 S2
+	opSpread.Skill.AutoTrigger = true
+	specSpread.Operators = []OperatorSpec{opSpread}
+	// 放一只远端静止木桩维持战斗循环跑满 MaxTime（否则 0 怪会在第 0 帧提前结束）
+	specSpread.Spawns = []SpawnSpec{{
+		EnemyID: "keeper", Name: "计时木桩", Time: 0.0, HP: 1e6, ATK: 0, DEF: 0, RES: 0, Weight: 1, MoveSpeed: 0,
+		Legs:            []LegSpec{{Kind: "static", Points: [][2]float64{{10, 5}}}},
+		CountVisibility: &CountVisibility{Hidden: false, Camouflage: false},
+	}}
+	specSpread.CostInit = 99
+	specSpread.MaxTime = 26.0
+	vSpread, err := runSimContext(context.Background(), &specSpread)
+	if err != nil {
+		t.Fatalf("runSimContext S2 spread failed: %v", err)
+	}
+	spreadCells := snowFieldCellsMap(t, vSpread)
+	if len(spreadCells) <= 8 {
+		t.Fatalf("expected S2 snow spread beyond base 8 walkable cells, got %d cells: %v", len(spreadCells), spreadCells)
+	}
+	if len(spreadCells) > 20 {
+		t.Fatalf("expected S2 snow spread capped at 20 cells, got %d cells: %v", len(spreadCells), spreadCells)
+	}
+	// 验证第 2 跳扩散格（如 (8,1)）也被铺上了雪
+	if spreadCells["8,1"] == 0 {
+		t.Fatalf("expected multi-hop S2 spread to reach (8,1), got cells=%v", spreadCells)
+	}
+
+	// 负对照：未开启 S2 时不向外扩散
+	specNoS2 := specSpread
+	opNoS2 := opSpread
+	opNoS2.Skill = &SkillSpec{SPType: spAuto, SPCost: 45, InitSP: 0, Increment: 0, AutoTrigger: false, Infinite: true}
+	specNoS2.Operators = []OperatorSpec{opNoS2}
+	specNoS2.Deploys = []DeploySpec{{Time: 0.0, Index: 0, CharID: opNoS2.CharID, AutoSkill: false}}
+	vNoS2, err := runSimContext(context.Background(), &specNoS2)
+	if err != nil {
+		t.Fatalf("runSimContext S2 inactive control failed: %v", err)
+	}
+	noS2Cells := snowFieldCellsMap(t, vNoS2)
+	if len(noS2Cells) != 8 {
+		t.Fatalf("expected inactive S2 to stay at 8 base walkable cells, got %d: %v", len(noS2Cells), noS2Cells)
+	}
+
+	// 子场景 B：S2 雪格 DoT 扣血、法抗结算、Verdict.DamageDealt 记账与致死 kill 事件
+	// 在 Sbell2 x-1 攻击范围外、S2 扩散格 (8,1) 上于 t=25.5 刷出静止靶（排除平A，纯考雪层踏入+DoT）
+	// 以 Sbell2 ATK≈945 计：踏入 1.05×ATK×0.5 ≈ 496，每秒 DoT 0.2×ATK×0.5 ≈ 94.5/s（50 法抗）
+	// 设 HP=800, RES=50 -> 踏入剩 ~304，约 3.2s 后被雪格 DoT 击杀
+	specDot := specSpread
+	specDot.MaxTime = 35.0
+	specDot.Spawns = []SpawnSpec{{
+		EnemyID: "dot_victim", Name: "雪层DoT靶", Time: 25.5, HP: 800, ATK: 0, DEF: 0, RES: 50, Weight: 1, MoveSpeed: 0,
+		Legs:            []LegSpec{{Kind: "static", Points: [][2]float64{{8, 1}}}},
+		CountVisibility: &CountVisibility{Hidden: false, Camouflage: false},
+	}}
+	vDot, err := runSimContext(context.Background(), &specDot)
+	if err != nil {
+		t.Fatalf("runSimContext S2 DoT failed: %v", err)
+	}
+	if vDot.Kills != 1 {
+		t.Fatalf("expected S2 snow DoT to kill enemy on (8,1), got kills=%d dmg=%.1f events=%+v",
+			vDot.Kills, vDot.DamageDealt, vDot.Events)
+	}
+	if math.Abs(vDot.DamageDealt-800.0) > 10.0 {
+		t.Fatalf("expected Verdict.DamageDealt ~800.0 from snow enter + DoT, got %.2f", vDot.DamageDealt)
+	}
+	dotKillSeen := false
+	for _, ev := range vDot.Events {
+		if ev.Kind == "kill" && ev.Who == "雪层DoT靶" {
+			dotKillSeen = true
+			if ev.T <= 25.6 {
+				t.Fatalf("expected kill after DoT ticks (>25.6s), got %.3f", ev.T)
+			}
+		}
+	}
+	if !dotKillSeen {
+		t.Fatalf("expected kill event for 雪层DoT靶, got %+v", vDot.Events)
+	}
+
+	// 负对照：未开 S2 且雪在射程 (6,1) 仅 1 层时，(8,1) 无雪、射程外无 DoT、无击杀
+	specNoDot := specNoS2
+	specNoDot.MaxTime = 35.0
+	specNoDot.Spawns = specDot.Spawns
+	vNoDot, err := runSimContext(context.Background(), &specNoDot)
+	if err != nil {
+		t.Fatalf("runSimContext S2 no-DoT control failed: %v", err)
+	}
+	if vNoDot.DamageDealt != 0 || vNoDot.Kills != 0 {
+		t.Fatalf("expected 0 damage/kills when S2 inactive, got dmg=%.2f kills=%d", vNoDot.DamageDealt, vNoDot.Kills)
+	}
+
+	// 子场景 C：敌人离开积雪时施加 5.0s 寒冷（通过生产 snow.field + simCtx 与主循环双路径验证）
+	// 1) 直接以生产 spec 的 Snow 机制 + simCtx 验证敌人从 (6,1) 走到 (7,1) 离雪时精确施加 5.0s 寒冷
+	snowMech, err := mech.Load(specSpread.MechConfig, specSpread.Mechanisms...)
+	if err != nil {
+		t.Fatalf("mech.Load snow.field failed: %v", err)
+	}
+	simTime := 0.0
+	simFrame := 0
+	sbell2Op := &operator{
+		spec:        opSpread,
+		hp:          opSpread.MaxHP,
+		cell:        [2]float64{float64(opSpread.Cell[0]), float64(opSpread.Cell[1])},
+		skillActive: true,
+	}
+	sbell2Op.sbell2Runtime = newSbell2Runtime(mustDecodeSbell2Cfg(t, opSpread.Sbell2Source))
+	objs := []*operator{sbell2Op}
+	walker := &enemy{
+		index:    0,
+		spec:     SpawnSpec{Name: "离雪敌", HP: 10000, Interval: 1.0},
+		hp:       10000,
+		position: [2]float64{6.0, 1.0},
+		rebornAt: -1,
+	}
+	enemies := []*enemy{walker}
+	ctx := &simCtx{spec: &specSpread, objs: &objs, enemies: &enemies, mechanisms: snowMech, time: &simTime, frame: &simFrame, verdict: &Verdict{}}
+	if err := snowMech.Start(ctx); err != nil {
+		t.Fatalf("snowMech.Start failed: %v", err)
+	}
+	// 第 1 帧：位于有雪格 (6,1)（first_snow 立即铺 1 层），不应该触发离雪寒冷
+	snowMech.SnowTickFrame(ctx)
+	if walker.coldTimer != 0 {
+		t.Fatalf("expected coldTimer=0 while on snow (6,1), got %v", walker.coldTimer)
+	}
+	// 第 2 帧：移动到无雪格 (7,1)，应触发离雪寒冷 5.0s
+	simFrame++
+	simTime = float64(simFrame) / gameLogicFPS
+	walker.position = [2]float64{7.0, 1.0}
+	snowMech.SnowTickFrame(ctx)
+	if math.Abs(walker.coldTimer-5.0) > 1e-6 {
+		t.Fatalf("expected coldTimer=5.0 after leaving snow (6,1)->(7,1), got %v", walker.coldTimer)
+	}
+	// 负对照：若 S2 关闭，离雪不施加寒冷
+	walker2 := &enemy{
+		index:    1,
+		spec:     SpawnSpec{Name: "离雪敌2", HP: 10000, Interval: 1.0},
+		hp:       10000,
+		position: [2]float64{5.0, 1.0},
+		rebornAt: -1,
+	}
+	enemies = append(enemies, walker2)
+	sbell2Op.skillActive = false
+	simFrame++
+	simTime = float64(simFrame) / gameLogicFPS
+	snowMech.SnowTickFrame(ctx) // 进入 (5,1)
+	simFrame++
+	simTime = float64(simFrame) / gameLogicFPS
+	walker2.position = [2]float64{7.0, 1.0} // 离开 (5,1) 到无雪格
+	snowMech.SnowTickFrame(ctx)
+	if walker2.coldTimer != 0 {
+		t.Fatalf("expected coldTimer=0 when S2 inactive, got %v", walker2.coldTimer)
+	}
+
+	// 2) 主循环 runSimContext 端到端验证离雪寒冷（-30 ASPD 延缓敌方普攻致死时刻）：
+	// 敌人从首雪格 (6,1) 走入射程外无雪格 (7,1) 攻击阻挡干员（MaxHP=250, 敌ATK=100, Interval=1.0s）：
+	// 未开 S2 时 4.0s 内挨 3 刀阵亡（OperatorDeaths=1）；开启 S2 离雪施加 5s 寒冷后攻速 -30（间隔 1.4286s），4.0s 内仅挨 2 刀存活（OperatorDeaths=0）。
+	runLeaveColdSim := func(s2Active bool) *Verdict {
+		sp := specSpread
+		opS := opSpread
+		if !s2Active {
+			opS.Skill = &SkillSpec{SPType: spAuto, SPCost: 45, InitSP: 0, Increment: 0, AutoTrigger: false, Infinite: true}
+		}
+		tank := OperatorSpec{
+			Name: "前排承伤桩", CharID: "dummy_tank", Cell: [2]int{7, 1}, MaxHP: 250, ATK: 0, DEF: 0, RES: 0,
+			AttackInterval: 1.0, DamageType: "PHYSICAL", BlockCnt: 1, Range: [][2]int{{7, 1}},
+		}
+		sp.Operators = []OperatorSpec{opS, tank}
+		sp.Deploys = []DeploySpec{
+			{Time: 0.0, Index: 0, CharID: opS.CharID, AutoSkill: s2Active},
+			{Time: 0.0, Index: 1, CharID: tank.CharID},
+		}
+		sp.MaxTime = 4.0
+		sp.Spawns = []SpawnSpec{{
+			EnemyID: "leave_cold_walker", Name: "离雪行者", Time: 0.1, HP: 1e6, ATK: 100, DEF: 0, RES: 0, Weight: 1,
+			MoveSpeed: 3.0, Interval: 1.0, DamageType: "PHYSICAL",
+			Legs:            []LegSpec{{Kind: "walk", Points: [][2]float64{{6, 1}, {7, 1}}, Length: 1.0}},
+			CountVisibility: &CountVisibility{Hidden: false, Camouflage: false},
+		}}
+		v, err := runSimContext(context.Background(), &sp)
+		if err != nil {
+			t.Fatalf("runSimContext leave-cold (s2Active=%v) failed: %v", s2Active, err)
+		}
+		return v
+	}
+	vColdOn := runLeaveColdSim(true)
+	if vColdOn.OperatorDeaths != 0 {
+		t.Fatalf("expected tank to survive 4.0s when S2 leave-snow cold (-30 ASPD) applies, got deaths=%d events=%+v",
+			vColdOn.OperatorDeaths, vColdOn.Events)
+	}
+	vColdOff := runLeaveColdSim(false)
+	if vColdOff.OperatorDeaths != 1 {
+		t.Fatalf("expected tank to die within 4.0s when S2 inactive (no leave-snow cold), got deaths=%d events=%+v",
+			vColdOff.OperatorDeaths, vColdOff.Events)
+	}
+}
+
+func mustDecodeSbell2Cfg(t *testing.T, src *Sbell2SourceSpec) *Sbell2RuntimeConfig {
+	t.Helper()
+	cfg, err := decodeSbell2RuntimeConfig(src)
+	if err != nil {
+		t.Fatalf("decodeSbell2RuntimeConfig failed: %v", err)
+	}
+	return cfg
+}
+
+// TestSbell2ProductionS3RangeAccelSnowAndNoDoubleBuff 验证 S3 生产规格：
+// 1. 具名上报 sbell2.skill3.displacement；
+// 2. Active 与 Sbell2Handler 不重复叠加 atk / attack_speed；
+// 3. 开启 S3 后射程扩展至 x-2、攻击倍率切换为 S3AtkScaleS3、落雪间隔加速至 1.5s 且覆盖 x-2 扩展格。
+func TestSbell2ProductionS3RangeAccelSnowAndNoDoubleBuff(t *testing.T) {
+	_, spec := sbell2BuildSpecForTest(t, [2]int{5, 2}, "Right", 3, 6, 20.0)
+	spec.Operators[0].Placeholders = nil
+	spec.Placeholders = nil
+	gaps := specMechanismGaps(&spec)
+	if !hasMechGapID(gaps, "sbell2.skill3.displacement") {
+		t.Fatalf("expected sbell2.skill3.displacement in gaps, got %+v", gaps)
+	}
+
+	opSpec := spec.Operators[0]
+	if opSpec.Active == nil {
+		t.Fatal("expected S3 Active profile")
+	}
+	cfg := mustDecodeSbell2Cfg(t, opSpec.Sbell2Source)
+	wantActiveATK := opSpec.ATK * (1.0 + cfg.S3Atk)
+	if math.Abs(opSpec.Active.ATK-wantActiveATK) > 1e-6 {
+		t.Fatalf("Active.ATK mismatch: got %v, want %v", opSpec.Active.ATK, wantActiveATK)
+	}
+
+	op := &operator{
+		spec:        opSpec,
+		hp:          opSpec.MaxHP,
+		cell:        [2]float64{float64(opSpec.Cell[0]), float64(opSpec.Cell[1])},
+		skillActive: true,
+	}
+	op.sbell2Runtime = newSbell2Runtime(cfg)
+
+	// 验证不与 Active 重复叠加面板加攻和攻速
+	if got := op.atk(); math.Abs(got-opSpec.Active.ATK) > 1e-6 {
+		t.Fatalf("S3 op.atk() double-stacked! got %v, expected Active.ATK %v", got, opSpec.Active.ATK)
+	}
+	if got := op.interval(); math.Abs(got-opSpec.Active.Interval) > 1e-6 {
+		t.Fatalf("S3 op.interval() double-stacked! got %v, expected Active.Interval %v", got, opSpec.Active.Interval)
+	}
+	if got := op.atkScale(); math.Abs(got-cfg.S3AtkScaleS3) > 1e-6 {
+		t.Fatalf("S3 op.atkScale() expected %v, got %v", cfg.S3AtkScaleS3, got)
+	}
+	// 验证射程扩大至 x-2 (21 格 > x-1 13 格)
+	if got := op.targetRange(); len(got) != 21 || len(got) <= len(opSpec.Range) {
+		t.Fatalf("S3 targetRange expected 21 cells (x-2), got %d", len(got))
+	}
+
+	// 验证 S3 开启后积雪生成间隔缩短至 1.5s 且覆盖 x-2 中的新增可行走格 (7,1)/(7,3)
+	snowMech, err := mech.Load(spec.MechConfig, spec.Mechanisms...)
+	if err != nil {
+		t.Fatalf("mech.Load snow.field failed: %v", err)
+	}
+	simTime := 0.0
+	simFrame := 0
+	objs := []*operator{op}
+	var enemies []*enemy
+	verdict := &Verdict{}
+	ctx := &simCtx{spec: &spec, objs: &objs, enemies: &enemies, mechanisms: snowMech, time: &simTime, frame: &simFrame, verdict: verdict}
+	if err := snowMech.Start(ctx); err != nil {
+		t.Fatalf("snowMech.Start failed: %v", err)
+	}
+	// 运行 3.2s（96 帧）：t=0 首雪 1 层，t=1.5s 第 2 层，t=3.0s 第 3 层（若未加速则 5.0s 才会出第 2 层）
+	for f := 0; f < 96; f++ {
+		simFrame = f
+		simTime = float64(f) / gameLogicFPS
+		snowMech.SnowTickFrame(ctx)
+	}
+	verdict.MechState = snowMech.States()
+	cells := snowFieldCellsMap(t, verdict)
+	if cells["7,1"] != 3 || cells["7,3"] != 3 {
+		t.Fatalf("expected S3 accelerated snowfall (1.5s interval) on expanded x-2 cells (7,1)/(7,3) to reach 3 layers in 3.2s, got %v", cells)
 	}
 }

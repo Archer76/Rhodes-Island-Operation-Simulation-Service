@@ -116,10 +116,11 @@ func dbgSnowCell(cell [2]int) bool { return cell == dbgSnowCellWant }
 
 // SnowFieldSpec 是**一片**雪的参数（对应一个带该天赋的干员）。
 type SnowFieldSpec struct {
-	Owner  string   `json:"owner"`
-	CharID string   `json:"char_id"`
-	Cell   [2]int   `json:"cell"`
-	Ground [][2]int `json:"ground"`
+	Owner     string   `json:"owner"`
+	CharID    string   `json:"char_id"`
+	Cell      [2]int   `json:"cell"`
+	Direction string   `json:"direction,omitempty"`
+	Ground    [][2]int `json:"ground"`
 	//: 施放者在 `Spec.Operators` 里的下标（与 `deploys[].index` 同一个计数器）。
 	//: `Start` 会核对它与 `char_id`/`cell` 对得上，见 `OWNER_INDEX_NOTE`。
 	Index        int     `json:"operator_index"`
@@ -194,9 +195,57 @@ type SnowField struct {
 	nbrs  map[string][][2]int
 	timer float64
 	clock timing.Accumulator
-	//: 技能期才非 0（见文件头"没有移植的一处"）。
-	spreadCap int
-	dotScale  float64
+	//: 技能/模组运行期联动字段（每帧由 OpView 同步）
+	spreadCap          int
+	dotScale           float64
+	leaveCold          float64
+	activeInterval     float64
+	activeMaxLayers    int
+	activeSlowPerLayer float64
+	activeMagicScale   float64
+	activeGround       [][2]int
+	walkable           map[[2]int]bool
+	firstSnowDone      bool
+}
+
+var snowDirs = [8][2]int{
+	{-1, 0}, {0, -1}, {0, 1}, {1, 0},
+	{-1, -1}, {-1, 1}, {1, -1}, {1, 1},
+}
+
+func (f *SnowField) effectiveInterval() float64 {
+	if f.activeInterval > 0 {
+		return f.activeInterval
+	}
+	return f.spec.Interval
+}
+
+func (f *SnowField) effectiveMaxLayers() int {
+	if f.activeMaxLayers > 0 {
+		return f.activeMaxLayers
+	}
+	return f.spec.MaxLayers
+}
+
+func (f *SnowField) effectiveSlowPerLayer() float64 {
+	if f.activeSlowPerLayer > 0 {
+		return f.activeSlowPerLayer
+	}
+	return f.spec.SlowPerLayer
+}
+
+func (f *SnowField) effectiveMagicScale() float64 {
+	if f.activeMagicScale > 0 {
+		return f.activeMagicScale
+	}
+	return f.spec.MagicScale
+}
+
+func (f *SnowField) effectiveGround() [][2]int {
+	if len(f.activeGround) > 0 {
+		return f.activeGround
+	}
+	return f.spec.Ground
 }
 
 // Snow 是这一层的全部雪片（一片 = 一个带该天赋的干员）。
@@ -294,10 +343,6 @@ func (s *Snow) snowTickMode(ctx Ctx, dt float64, frameMode bool) {
 		}
 		return ops[i], true
 	}
-	alive := func(i int) bool {
-		v, ok := opAt(i)
-		return ok && v.Alive
-	}
 	// 敌人视图同样**这一帧只取一次**：清雪、减速、冻结、踏入四段都要用它，
 	// 而且必须用**同一份**（中途重取会让"这一帧的现场"在四段之间漂）。
 	enemies := ctx.Enemies()
@@ -328,13 +373,22 @@ func (s *Snow) snowTickMode(ctx Ctx, dt float64, frameMode bool) {
 	}
 
 	// ---- 积层 ----
+	ownerAll := map[int]OpView{}
 	for _, f := range s.fields {
-		// 技能期的那两个数（见文件头"没有移植的一处"）：Go 侧没有送，
-		// 所以恒为 0 —— 也就是"技能关闭"的形态。原版每帧重置这两个值
-		// （`sim.py:1121-1122`），所以这里也每帧重置。
+		v, ok := opAt(f.spec.Index)
+		if !ok || !v.Alive {
+			continue
+		}
+		ownerAll[f.spec.Index] = v
+	}
+	for _, f := range s.fields {
+		// 每帧从施放者视图同步技能/模组运行期参数（S2 扩散上限/DoT/离雪寒冷、S3 加速间隔/扩范围）。
 		f.spreadCap = 0
 		f.dotScale = 0.0
-		if !alive(f.spec.Index) {
+		f.leaveCold = 0.0
+		f.activeGround = nil
+		v, ok := ownerAll[f.spec.Index]
+		if !ok {
 			// 施放者不在场（未部署 / 已退场）→ 这片雪**不积层**。
 			// 原版判的是 `op is None or not op.alive`（`sim.py:1117`）。
 			if debugSnowOwner {
@@ -342,6 +396,30 @@ func (s *Snow) snowTickMode(ctx Ctx, dt float64, frameMode bool) {
 					ctx.Now(), f.spec.Index, ops[f.spec.Index].Alive)
 			}
 			continue
+		}
+		prevInterval := f.effectiveInterval()
+		f.activeInterval = v.SnowIntervalOverride
+		f.activeMaxLayers = v.SnowMaxLayersOverride
+		f.activeSlowPerLayer = v.SnowSlowOverride
+		f.activeMagicScale = v.SnowMagicScaleOverride
+		f.activeGround = v.SnowGroundOverride
+		f.spreadCap = v.SnowSpreadCap
+		f.dotScale = v.SnowDotScale
+		f.leaveCold = v.SnowLeaveCold
+		if len(v.SnowWalkable) > 0 && len(f.walkable) == 0 {
+			f.walkable = make(map[[2]int]bool, len(v.SnowWalkable))
+			for _, c := range v.SnowWalkable {
+				f.walkable[c] = true
+			}
+		}
+		newInterval := f.effectiveInterval()
+		if prevInterval > 0 && newInterval > 0 && newInterval < prevInterval && f.timer > newInterval {
+			f.timer = newInterval
+			f.clock.Reset()
+		}
+		if v.SnowFirstSnow && !f.firstSnowDone {
+			f.firstSnowDone = true
+			f.cast()
 		}
 		f.tickMode(dt, frameMode)
 	}
@@ -421,8 +499,8 @@ func (s *Snow) snowTickMode(ctx Ctx, dt float64, frameMode bool) {
 			if slow := f.slowAt(cell); slow < 1.0 {
 				mult *= slow
 			}
-			if s.spec.Freeze && f.spec.MaxLayers > 0 &&
-				f.layers[cell] >= f.spec.MaxLayers && !s.goals[cell] {
+			if maxL := f.effectiveMaxLayers(); s.spec.Freeze && maxL > 0 &&
+				f.layers[cell] >= maxL && !s.goals[cell] {
 				frozen = true
 			}
 			if f.dotScale > 0 && f.layers[cell] > 0 {
@@ -470,36 +548,27 @@ func (s *Snow) snowTickMode(ctx Ctx, dt float64, frameMode bool) {
 			if !ok {
 				continue
 			}
-			hit := f.enter(ctx, cell, e, f.spec.MagicScale*v.ATK)
-			//: 踏入伤害**必须留痕**：它是这一层最主要的可观测量，而在此之前
-			//: 它是**静默**的（`enter` 直接 `return ctx.HitEnemy(...)`，什么也不打）。
-			//: 原版那边每次踏入都会往 `result.log` 写一行
-			//: `{t}s {owner} 积雪伤害 {hit} → {name}`，两边因此**对不上账**：
-			//: 判决只报"总伤害 +1,392.0"，看不出是哪一笔多的。
-			//: 有了这条，两边可以**逐笔**比（时刻 / 敌人 / 数值），
-			//: 而不是拿一个总数去猜。
+			hit := f.enter(ctx, cell, e, f.effectiveMagicScale()*v.ATK)
 			if hit > 0 {
 				ctx.Trace("SNOWENTRY t=%.4f enemy=%s idx=%d cell=%v atk=%.4f dmg=%.4f",
 					ctx.Now(), e.Name, e.Index, cell, v.ATK, hit)
 			}
-			// 原版 `if not e.alive: sf.leave_all(key); break`：被打死就
-			// **摘掉这一片雪对这个敌人的记账**，并跳出这一只敌人的雪片循环
-			// （后面还有 dot 那一段，而它读的是已经被清掉的 `layers`）。
-			//
-			// ⚠ `break` 跳出的是**雪片**循环，不是敌人循环——原版 `break` 也在
-			// 同一个 `for sf in self.snow_fields` 里。搞错这一层会让后面每一只
-			// 敌人都不再结算踏入。
-			if hit > 0 && !e.Alive {
+			if hit > 0 && ctx.EnemyHP(e.Index) <= 0 {
 				f.leaveAll(e.Index)
 				break
 			}
 		}
-		if !e.Alive {
+		if ctx.EnemyHP(e.Index) <= 0 {
 			continue
 		}
-		// 技能2 的每秒伤害（当前恒不触发，见文件头"没有移植的一处"）。
+		// 技能2 的每秒伤害（按法抗结算并计入 Verdict.DamageDealt；致死时摘掉雪格归属）。
 		if dotTotal > 0 {
-			ctx.HitEnemy(e.Index, dotTotal, "MAGIC", -1)
+			dotHit := ctx.HitEnemy(e.Index, dotTotal, "MAGIC", -1)
+			if dotHit > 0 && ctx.EnemyHP(e.Index) <= 0 {
+				for _, f := range s.fields {
+					f.leaveAll(e.Index)
+				}
+			}
 		}
 	}
 }
@@ -530,7 +599,8 @@ func (s *Snow) snowTickMode(ctx Ctx, dt float64, frameMode bool) {
 // 故不返回。
 func (f *SnowField) tick(dt float64) { f.tickMode(dt, false) }
 func (f *SnowField) tickMode(dt float64, frameMode bool) {
-	if f.spec.Interval <= 0 {
+	interval := f.effectiveInterval()
+	if interval <= 0 {
 		return
 	}
 	if frameMode {
@@ -541,20 +611,17 @@ func (f *SnowField) tickMode(dt float64, frameMode bool) {
 	}
 	due := func() bool {
 		if frameMode {
-			return f.clock.TimeAtLeast(f.spec.Interval)
+			return f.clock.TimeAtLeast(interval)
 		}
-		return f.timer >= f.spec.Interval
+		return f.timer >= interval
 	}
 	for due() {
 		if frameMode {
-			f.timer = f.clock.ConsumeTime(f.spec.Interval)
+			f.timer = f.clock.ConsumeTime(interval)
 		} else {
-			f.timer -= f.spec.Interval
+			f.timer -= interval
 		}
 		f.cast()
-		if f.spreadCap > 0 {
-			f.spreadFrontier()
-		}
 	}
 }
 
@@ -613,15 +680,17 @@ func (s *Snow) State() any {
 // 所以技能关闭时这两段整段不发生——那是当前作业的情形，但它**不是**"这段可以
 // 随便写"的理由：技能一开，两处理解错都会静默地把雪铺错地方。
 func (f *SnowField) cast() {
-	for _, cell := range f.spec.Ground {
+	ground := f.effectiveGround()
+	maxL := f.effectiveMaxLayers()
+	for _, cell := range ground {
 		f.add(cell)
 	}
 	if f.spreadCap <= 0 {
 		return
 	}
 	allFull := true
-	for _, cell := range f.spec.Ground {
-		if f.layers[cell] < f.spec.MaxLayers {
+	for _, cell := range ground {
+		if f.layers[cell] < maxL {
 			allFull = false
 			break
 		}
@@ -659,6 +728,12 @@ func (f *SnowField) spreadFrontier() [][2]int {
 	for c := range f.layers {
 		cells = append(cells, c)
 	}
+	sort.Slice(cells, func(i, j int) bool {
+		if cells[i][0] != cells[j][0] {
+			return cells[i][0] < cells[j][0]
+		}
+		return cells[i][1] < cells[j][1]
+	})
 	out := make([][2]int, 0, len(cells)*2)
 	for _, c := range cells {
 		for _, n := range f.neighboursOf(c) {
@@ -672,9 +747,22 @@ func (f *SnowField) spreadFrontier() [][2]int {
 	return out
 }
 
-// neighboursOf 取这一格的相邻可行走格（规格里带来的表；没有就是空）。
+// neighboursOf 取这一格的相邻可行走格（规格表优先；若多跳扩散越出首跳表且持有地图可行走格，则按同序动态求八邻）。
 func (f *SnowField) neighboursOf(cell [2]int) [][2]int {
-	return f.nbrs[key(cell)]
+	if list, ok := f.nbrs[key(cell)]; ok {
+		return list
+	}
+	if len(f.walkable) == 0 {
+		return nil
+	}
+	var out [][2]int
+	for _, d := range snowDirs {
+		n := [2]int{cell[0] + d[0], cell[1] + d[1]}
+		if f.walkable[n] {
+			out = append(out, n)
+		}
+	}
+	return out
 }
 
 // add 给一格加一层（原版 `SnowField._add`，talents.py:1074）。
@@ -687,7 +775,7 @@ func (f *SnowField) neighboursOf(cell [2]int) [][2]int {
 // 写会把射程内的格一起冻住，那是另一回事。
 func (f *SnowField) add(cell [2]int) {
 	cur := f.layers[cell]
-	if cur >= f.spec.MaxLayers {
+	if cur >= f.effectiveMaxLayers() {
 		return
 	}
 	if _, existed := f.layers[cell]; !existed &&
@@ -704,7 +792,7 @@ func (f *SnowField) slowAt(cell [2]int) float64 {
 	if n <= 0 {
 		return 1.0
 	}
-	return math.Max(0.05, 1.0-f.spec.SlowPerLayer*float64(n))
+	return math.Max(0.05, 1.0-f.effectiveSlowPerLayer()*float64(n))
 }
 
 // enter 是"敌人踏入这一格"的判定与伤害（原版 `SnowField.enter`，talents.py:1093）。
@@ -728,6 +816,7 @@ func (f *SnowField) enter(ctx Ctx, cell [2]int, e EnemyView, raw float64) float6
 	if had && prev == cell {
 		return 0
 	}
+	prevHasSnow := had && f.layers[prev] > 0
 	// 离开旧格：如果自己是那格的"第一个敌人"，整格雪消失。
 	//
 	// ⚠ 判据必须用**双值**形式：原版是 `self.first_enemy.get(prev) == enemy_id`，
@@ -749,6 +838,12 @@ func (f *SnowField) enter(ctx Ctx, cell [2]int, e EnemyView, raw float64) float6
 		ctx.Trace("SNOWKEEP t=%.4f idx=%d/%s 离开 %v（层 %d）→ %v："+
 			"它不是那一格的首敌（首敌=%d/%t），**不清雪**",
 			ctx.Now(), e.Index, e.Name, prev, f.layers[prev], cell, owner, ok)
+	}
+	// 技能二「霜涛覆岭」：敌人离开积雪（从有雪格进入无雪格）时施加寒冷。
+	if had && prev != cell && prevHasSnow && f.layers[cell] == 0 && f.leaveCold > 0 {
+		if ca, ok := ctx.(EnemyColdApplier); ok {
+			ca.ApplyEnemyCold(e.Index, f.leaveCold, true)
+		}
 	}
 	if f.layers[cell] <= 0 {
 		return 0
@@ -784,6 +879,79 @@ func (f *SnowField) leaveAll(index int) {
 		delete(f.layers, prev)
 		delete(f.firstOn, prev)
 	}
+}
+
+// SpreadForward 实现圣聆初雪 S1「铃音吹雪」的积雪向前方地面扩散（最多 maxTiles 格）。
+func (s *Snow) SpreadForward(opIndex int, dir [2]int, maxTiles int, walkable [][2]int) int {
+	if s == nil || maxTiles <= 0 || (dir[0] == 0 && dir[1] == 0) {
+		return 0
+	}
+	var target *SnowField
+	for _, f := range s.fields {
+		if f.spec.Index == opIndex {
+			target = f
+			break
+		}
+	}
+	if target == nil || len(target.layers) == 0 {
+		return 0
+	}
+	walkSet := make(map[[2]int]bool, len(walkable)+len(target.walkable)+len(target.spec.Ground))
+	for _, c := range walkable {
+		walkSet[c] = true
+	}
+	for c := range target.walkable {
+		walkSet[c] = true
+	}
+	if len(walkSet) == 0 {
+		for _, c := range target.spec.Ground {
+			walkSet[c] = true
+		}
+		for _, list := range target.nbrs {
+			for _, c := range list {
+				walkSet[c] = true
+			}
+		}
+		for c := range target.layers {
+			walkSet[c] = true
+		}
+	}
+	seen := make(map[[2]int]bool, len(target.layers)+maxTiles)
+	wave := make([][2]int, 0, len(target.layers))
+	for c := range target.layers {
+		seen[c] = true
+		wave = append(wave, c)
+	}
+	sort.Slice(wave, func(i, j int) bool {
+		pi := wave[i][0]*dir[0] + wave[i][1]*dir[1]
+		pj := wave[j][0]*dir[0] + wave[j][1]*dir[1]
+		if pi != pj {
+			return pi > pj
+		}
+		if wave[i][0] != wave[j][0] {
+			return wave[i][0] < wave[j][0]
+		}
+		return wave[i][1] < wave[j][1]
+	})
+	added := 0
+	for step := 0; step < maxTiles && len(wave) > 0 && added < maxTiles; step++ {
+		var nextWave [][2]int
+		for _, c := range wave {
+			n := [2]int{c[0] + dir[0], c[1] + dir[1]}
+			if seen[n] || !walkSet[n] {
+				continue
+			}
+			seen[n] = true
+			target.layers[n] = 1
+			added++
+			nextWave = append(nextWave, n)
+			if added >= maxTiles {
+				break
+			}
+		}
+		wave = nextWave
+	}
+	return added
 }
 
 func key(c [2]int) string { return fmt.Sprintf("%d,%d", c[0], c[1]) }

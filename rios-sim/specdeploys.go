@@ -88,6 +88,22 @@ type DeployRow struct {
 	SkillLevel         int
 	WaitForCost        bool
 	AdjacentHighground bool
+	WalkableCells      [][2]int
+}
+
+func stageWalkableCells(stage *Stage) [][2]int {
+	if stage == nil || stage.Map.Tiles == nil {
+		return nil
+	}
+	var out [][2]int
+	for y := 0; y < stage.Map.Height; y++ {
+		for x := 0; x < stage.Map.Width; x++ {
+			if stage.Map.Walkable(x, y) {
+				out = append(out, [2]int{x, y})
+			}
+		}
+	}
+	return out
 }
 
 func stageHasAdjacentHighground(stage *Stage, col, row int) bool {
@@ -155,11 +171,16 @@ func buildDeployRowsWithInputs(plan PlayPlan, roster RosterRead, stage *Stage, i
 		if err != nil {
 			return nil, fmt.Errorf("%s 的技能练度：%w", d.Operator, err)
 		}
+		var walkable [][2]int
+		if e.CharID == sbell2CharID {
+			walkable = stageWalkableCells(stage)
+		}
 		rows = append(rows, DeployRow{
 			PlanIdx: i, Operator: d.Operator, Position: d.Position,
 			Direction: d.Direction, Entry: e, Cost: cost, At: at,
 			AutoSkill: d.AutoSkill, Skill: slot, Mastery: mastery, SkillLevel: skillLevel, WaitForCost: d.Time == nil,
 			AdjacentHighground: stageHasAdjacentHighground(stage, d.Position[0], d.Position[1]),
+			WalkableCells:      walkable,
 		})
 	}
 	// Preserve plan identity/order. Explicit deadlines are independent at runtime.

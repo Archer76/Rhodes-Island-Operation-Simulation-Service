@@ -608,8 +608,18 @@ type sbell2Handler struct{}
 func (sbell2Handler) CharID() string { return sbell2CharID }
 func (sbell2Handler) BuildSource(out *OperatorOut, st *OperatorStats, row DeployRow, skillLevel int) error {
 	src, err := buildSbell2SourceSpec(st, row.Skill, skillLevel)
+	if err != nil {
+		return err
+	}
+	if src != nil {
+		src.Direction = row.Direction
+		attachSbell2StageWalkable(src, row.WalkableCells)
+		if err := attachSbell2SkillRange(src, row.Direction, row.Position); err != nil {
+			return fmt.Errorf("%s（%s）的技能范围：%v", row.Operator, row.Entry.CharID, err)
+		}
+	}
 	out.Sbell2Source = src
-	return err
+	return nil
 }
 func (sbell2Handler) RemainingGaps(op OperatorSpec, instance int) []mechanisms.Gap {
 	if op.Sbell2Source != nil && op.Sbell2Source.ConsumerImplemented {
@@ -617,14 +627,56 @@ func (sbell2Handler) RemainingGaps(op OperatorSpec, instance int) []mechanisms.G
 	}
 	return nil
 }
+func (sbell2Handler) TargetRange(o *operator) ([][2]int, bool) {
+	if o.skillActive && o.spec.Sbell2Source != nil && len(o.spec.Sbell2Source.SkillRangeAbsCells) > 0 {
+		return o.spec.Sbell2Source.SkillRangeAbsCells, true
+	}
+	return nil, false
+}
 func (sbell2Handler) Tick(ops []*operator, enemies []*enemy, dt, t float64, spec *Spec, verdict *Verdict) {
 	sbell2SimTick(ops, enemies, dt, t, spec, verdict)
+}
+func (sbell2Handler) DamageType(o *operator) (string, bool) {
+	return "MAGIC", true
 }
 func (sbell2Handler) MaxTarget(o *operator) (int, bool) {
 	if o.skillActive {
 		return 99, true
 	}
 	return 0, false
+}
+func (sbell2Handler) AtkScale(o *operator) (float64, bool) {
+	if o.sbell2Runtime == nil || o.sbell2Runtime.Config == nil || !o.skillActive {
+		return 0, false
+	}
+	cfg := o.sbell2Runtime.Config
+	if cfg.Slot == 2 && cfg.S2AtkScaleS2 > 0 {
+		return cfg.S2AtkScaleS2, true
+	}
+	if cfg.Slot == 3 && cfg.S3AtkScaleS3 > 0 {
+		return cfg.S3AtkScaleS3, true
+	}
+	return 0, false
+}
+func (sbell2Handler) ModifyATK(o *operator, cur float64) float64 {
+	// 生产 BuildSpecFull 路径已通过通用键表 atk 在 spec.Active.ATK 中计入 S3 加攻，
+	// 仅在未装配 Active 的手工测试夹具下兜底补偿，杜绝与 Active 重复叠加。
+	if o.spec.Active == nil && o.skillActive && o.sbell2Runtime != nil && o.sbell2Runtime.Config != nil {
+		if o.sbell2Runtime.Config.Slot == 3 && o.sbell2Runtime.Config.S3Atk != 0 {
+			cur += o.spec.ATK * o.sbell2Runtime.Config.S3Atk
+		}
+	}
+	return cur
+}
+func (sbell2Handler) ModifyInterval(o *operator, cur float64) float64 {
+	// 生产 BuildSpecFull 路径已通过通用键表 attack_speed 在 spec.Active.Interval 中计入 S3 攻速，
+	// 仅在未装配 Active 的手工测试夹具下兜底补偿，杜绝与 Active 重复叠加。
+	if o.spec.Active == nil && o.skillActive && o.sbell2Runtime != nil && o.sbell2Runtime.Config != nil {
+		if o.sbell2Runtime.Config.Slot == 3 && o.sbell2Runtime.Config.S3AttackSpeed != 0 {
+			cur *= 100.0 / math.Max(aspdMin, 100.0+o.sbell2Runtime.Config.S3AttackSpeed)
+		}
+	}
+	return cur
 }
 func (sbell2Handler) ModifyDEF(o *operator, cur float64) float64 {
 	if o.sbell2Runtime != nil {
@@ -637,6 +689,88 @@ func (sbell2Handler) ModifyRES(o *operator, cur float64) float64 {
 		cur += o.sbell2Runtime.TraitBonusRES(o.skillActive)
 	}
 	return cur
+}
+func (sbell2Handler) OnSkillActivate(op *operator, t float64, passive bool, verdict *Verdict) {
+	if op.sbell2Runtime == nil || op.sbell2Runtime.Config == nil {
+		return
+	}
+	rt := op.sbell2Runtime
+	cfg := rt.Config
+	switch cfg.Slot {
+	case 1:
+		var enemies []*enemy
+		if op.sim != nil && op.sim.enemies != nil {
+			enemies = *op.sim.enemies
+		}
+		rangeSet := make(map[[2]int]bool, len(op.targetRange()))
+		for _, c := range op.targetRange() {
+			rangeSet[c] = true
+		}
+		var targets []*enemy
+		for _, e := range enemies {
+			if e == nil || !e.alive() || e.leaked || e.offMap {
+				continue
+			}
+			cx, cy := e.cell()
+			if rangeSet[[2]int{cx, cy}] {
+				targets = append(targets, e)
+			}
+		}
+		dmgMult := rt.DamageMultiplier(len(targets))
+		atkNow := op.atk()
+		for _, target := range targets {
+			if cfg.S1AtkScale > 0 {
+				dmg := resolveDamage(atkNow, "MAGIC", cfg.S1AtkScale, target.spec.DEF, target.res(), target.dodgeVs("MAGIC"))
+				dmg *= dmgMult
+				dealt := target.take(dmg, op)
+				if dealt > 0 {
+					rt.TotalMagicDamage += dealt
+					if verdict != nil {
+						verdict.DamageDealt += dealt
+						if !target.alive() && !target.pendingReborn() {
+							target.deathTime = t
+							verdict.Events = append(verdict.Events, Event{T: t, Kind: "kill", Who: target.spec.Name})
+						}
+					}
+				}
+			}
+			if target.alive() && cfg.S1Cold > 0 {
+				target.applyCold(cfg.S1Cold, true)
+				rt.ColdApplications++
+			}
+		}
+		if cfg.S1TrigCnt > 0 && op.sim != nil && op.sim.mechanisms != nil {
+			opIndex := -1
+			if op.sim.objs != nil {
+				for i, candidate := range *op.sim.objs {
+					if candidate == op {
+						opIndex = i
+						break
+					}
+				}
+			}
+			if opIndex >= 0 {
+				dirStr := "Right"
+				var walkable [][2]int
+				if op.spec.Sbell2Source != nil {
+					if op.spec.Sbell2Source.Direction != "" {
+						dirStr = op.spec.Sbell2Source.Direction
+					}
+					walkable = op.spec.Sbell2Source.WalkableCells
+				}
+				op.sim.mechanisms.SnowSpreadForward(opIndex, facingVector(dirStr), cfg.S1TrigCnt, walkable)
+			}
+		}
+		if verdict != nil {
+			verdict.Events = append(verdict.Events, Event{
+				T:    t,
+				Kind: "sbell2_s1_cast",
+				Who:  op.spec.Name,
+			})
+		}
+	case 3:
+		rt.S3AttractRemaining = cfg.S3AttractTime
+	}
 }
 
 func (asclnHandler) OnDeploy(op *operator, spec *Spec, t float64, verdict *Verdict) error {

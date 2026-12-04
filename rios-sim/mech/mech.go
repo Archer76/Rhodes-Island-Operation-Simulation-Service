@@ -348,6 +348,12 @@ type Ctx interface {
 	Log(format string, args ...any)
 }
 
+// EnemyColdApplier lets a mechanism (such as snow.field during Sbell2 S2)
+// apply cold status to an enemy without modifying the core Ctx interface.
+type EnemyColdApplier interface {
+	ApplyEnemyCold(index int, seconds float64, friendly bool)
+}
+
 // OpView 是一名干员在这一帧的样子（只读）。
 type OpView struct {
 	Index  int
@@ -368,6 +374,18 @@ type OpView struct {
 	//:
 	//: 机制层拿到的仍是**快照**（本结构按帧组装），机制不要缓存它。
 	ATK float64
+
+	// ---- 圣聆初雪（snow.field）运行时技能/模组联动字段 ----
+	SnowSpreadCap          int
+	SnowDotScale           float64
+	SnowLeaveCold          float64
+	SnowIntervalOverride   float64
+	SnowMaxLayersOverride  int
+	SnowSlowOverride       float64
+	SnowMagicScaleOverride float64
+	SnowFirstSnow          bool
+	SnowGroundOverride     [][2]int
+	SnowWalkable           [][2]int
 }
 
 // EnemyView 是一只敌人在这一帧的样子（只读）。
@@ -718,6 +736,22 @@ func (s *Set) SnowTickFrame(ctx Ctx) {
 			h.m.SnowTick(ctx, ctx.DT())
 		}
 	}
+}
+
+// SnowSpreadForward triggers S1 directional snow spread on the snow.field owned by opIndex.
+func (s *Set) SnowSpreadForward(opIndex int, dir [2]int, maxTiles int, walkable [][2]int) int {
+	if s == nil || maxTiles <= 0 {
+		return 0
+	}
+	total := 0
+	for _, h := range s.snows {
+		if sp, ok := h.m.(interface {
+			SpreadForward(opIndex int, dir [2]int, maxTiles int, walkable [][2]int) int
+		}); ok {
+			total += sp.SpreadForward(opIndex, dir, maxTiles, walkable)
+		}
+	}
+	return total
 }
 
 // DeployDamage 汇总所有机制的"部署瞬间一次性环境伤害"（见 `DeployDamager`）。
