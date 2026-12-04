@@ -80,9 +80,30 @@ func shuTick(ops []*operator, enemies []*enemy, dt, t float64, spec *Spec, verdi
 	}
 }
 
-// shuSkillCells 把技能范围的相对格平移到黍的落点。
+// shuSkillCells 把技能范围的相对格按部署朝向旋转并平移到黍的落点。
 func shuSkillCells(op *operator, cfg *ShuRuntimeConfig) [][2]int {
+	if op.spec.ShuSource != nil && len(op.spec.ShuSource.SkillRangeAbsCells) > 0 && cellOf(op.cell) == op.spec.Cell {
+		return op.spec.ShuSource.SkillRangeAbsCells
+	}
 	center := cellOf(op.cell)
+	dir := deriveDirectionFromRange(center, op.spec.Range)
+	rel := make([]Cell, 0, len(cfg.SkillRangeCells))
+	for _, c := range cfg.SkillRangeCells {
+		rel = append(rel, Cell{c[0], c[1]})
+	}
+	if fp, err := Footprint(rel, dir, center[0], center[1]); err == nil {
+		cells := make([][2]int, 0, len(fp))
+		seen := make(map[[2]int]bool, len(fp))
+		for _, c := range fp {
+			v := [2]int{c[0], c[1]}
+			if seen[v] {
+				continue
+			}
+			seen[v] = true
+			cells = append(cells, v)
+		}
+		return cells
+	}
 	cx, cy := center[0], center[1]
 	cells := make([][2]int, 0, len(cfg.SkillRangeCells))
 	for _, c := range cfg.SkillRangeCells {
@@ -106,7 +127,7 @@ func applyShuS1Heal(op *operator, ops []*operator, verdict *Verdict) {
 	var target *operator
 	worst := 1.0
 	for _, ally := range ops {
-		if !ally.alive() || ally == op {
+		if !ally.alive() || ally == op || !ally.acceptsFriendlyHealing() {
 			continue
 		}
 		if !inCells(cells, cellOf(ally.cell)) {

@@ -62,8 +62,10 @@ type ShuSourceSpec struct {
 	// 50% 的友方时治疗量提升 15%；Y：受到的伤害减少 15%）。它住
 	// `parts[].overrideTraitDataBundle`，与 talent 改写不是同一个包。
 	TraitOverride json.RawMessage            `json:"trait_override,omitempty"`
-	Evidence      map[string]json.RawMessage `json:"evidence"`
-	Unresolved    []string                   `json:"unresolved"`
+	// SkillRangeAbsCells 是部署时刻按朝向旋转并平移后的技能绝对格坐标（由 attachShuSkillRange 预计算）。
+	SkillRangeAbsCells [][2]int                   `json:"skill_range_abs_cells,omitempty"`
+	Evidence           map[string]json.RawMessage `json:"evidence"`
+	Unresolved         []string                   `json:"unresolved"`
 }
 
 func shuRawRecords(table string, ids ...string) (map[string]json.RawMessage, error) {
@@ -265,6 +267,41 @@ func buildShuSourceSpec(st *OperatorStats, slot, skillLevel int) (*ShuSourceSpec
 	}
 
 	return out, nil
+}
+
+// attachShuSkillRange 把技能 `rangeId` 折成这次部署的**绝对格**（旋转 + 平移）。
+func attachShuSkillRange(spec *ShuSourceSpec, direction string, pos [2]int) error {
+	if spec == nil {
+		return nil
+	}
+	cfg, err := decodeShuRuntimeConfig(spec)
+	if err != nil {
+		return err
+	}
+	if cfg.SkillRangeID == "" || len(cfg.SkillRangeCells) == 0 {
+		return nil
+	}
+	rel := make([]Cell, 0, len(cfg.SkillRangeCells))
+	for _, c := range cfg.SkillRangeCells {
+		rel = append(rel, Cell{c[0], c[1]})
+	}
+	fp, err := Footprint(rel, direction, pos[0], pos[1])
+	if err != nil {
+		return fmt.Errorf("shu spec: skill range %s: %w", cfg.SkillRangeID, err)
+	}
+	out := make([][2]int, 0, len(fp))
+	seen := map[[2]int]bool{}
+	for _, c := range fp {
+		v := [2]int{c[0], c[1]}
+		if seen[v] {
+			continue
+		}
+		seen[v] = true
+		out = append(out, v)
+	}
+	sortRangeCells(out)
+	spec.SkillRangeAbsCells = out
+	return nil
 }
 
 // shuRemainingGapsFromSpec 列出黍机制里**尚未被运行期消费**的黑板键。

@@ -1,7 +1,9 @@
 package main
 
 import (
+	"encoding/json"
 	"math"
+	"strings"
 	"testing"
 )
 
@@ -524,5 +526,172 @@ func TestShuYModuleReductionDoesNotAffectAllies(t *testing.T) {
 	ally.take(100)
 	if math.Abs(ally.hp-900) > 1e-9 {
 		t.Fatalf("友方不该吃到黍的特性减伤，实得掉血 %.2f", 1000-ally.hp)
+	}
+}
+
+// TestShuS1RotationAndFriendlyHealRestrictionFilter 验证：
+// 1) shuSkillCells 按部署朝向正确旋转（非仅平移）；
+// 2) applyShuS1Heal 预滤禁疗干员（如隐德来希），不浪费充能给不可治疗单位。
+func TestShuS1RotationAndFriendlyHealRestrictionFilter(t *testing.T) {
+	chdirRepoRootForData(t)
+
+	// 1. 验证旋转逻辑：自定义非对称相对格 [(1,0)] 朝 Up 时旋转为 (0,-1)
+	shu := shuUnit("黍", [2]float64{3, 4})
+	shu.spec.CharID = shuCharID
+	shu.spec.Range = [][2]int{{3, 4}, {3, 3}} // 朝 Up
+	asymCfg := &ShuRuntimeConfig{SkillRangeCells: [][2]int{{1, 0}}}
+	gotCells := shuSkillCells(shu, asymCfg)
+	if len(gotCells) != 1 || gotCells[0] != [2]int{3, 3} {
+		t.Fatalf("shuSkillCells facing Up expected [(3,3)], got %v", gotCells)
+	}
+
+	// 2. 验证 S1 预滤禁疗单位（隐德来希 10% HP 不抢占 40% HP 可治疗队友）
+	st := shuStateForTest(t, 1)
+	shu.spec.ATK = 500
+	shu.spec.Range = [][2]int{{3, 4}, {4, 4}}
+	shu.shuState = st
+	st.Charges = 1
+
+	restr, err := entelechiaFriendlyHealRestriction(&OperatorStats{CharID: "char_4010_etlchi", Elite: 2, Level: 60, Potential: 1})
+	if err != nil || restr == nil {
+		t.Fatalf("entelechiaFriendlyHealRestriction failed: %v", err)
+	}
+	unhealable := shuUnit("隐德来希", [2]float64{4, 4})
+	unhealable.spec.CharID = "char_4010_etlchi"
+	unhealable.spec.FriendlyHealRestriction = restr
+	unhealable.hp = 100 // 10% HP，若未过滤会优先抢走 S1 充能
+
+	healable := shuUnit("可治疗队友", [2]float64{3, 3})
+	healable.hp = 400 // 40% HP
+
+	v := &Verdict{}
+	applyShuS1Heal(shu, []*operator{shu, unhealable, healable}, v)
+	if st.Charges != 0 {
+		t.Fatalf("expected 1 charge consumed, got %d", st.Charges)
+	}
+	if unhealable.hp != 100 || v.FriendlyHealsRejected != 0 {
+		t.Fatalf("unhealable ally should be pre-filtered, hp=%.1f rejected=%d", unhealable.hp, v.FriendlyHealsRejected)
+	}
+	if healable.hp <= 400 {
+		t.Fatalf("expected healable ally healed, hp=%.1f", healable.hp)
+	}
+}
+
+// TestShuProductionS2S3RangeProtectAndASPD 验证生产 BuildSpecFull 路径下：
+// 1) S2 (x-1, 13格) 与 S3 (x-2, 21格) targetRange() 正确扩域；
+// 2) S2 庇护吃满天赋倍率 (0.17 * 1.5 = 0.255)；
+// 3) S2 特殊间隔 (1.3+1.3=2.6) 与非 100 基础攻速队友在攻速增益下按 BaseAttackTime * 100 / (baseASPD + bonus) 精确计算。
+func TestShuProductionS2S3RangeProtectAndASPD(t *testing.T) {
+	chdirRepoRootForData(t)
+
+	buildShuProd := func(slot int, dir string) (Spec, OperatorSpec) {
+		roster := writeTempRoster(t, `[{"name":"黍","charId":"char_2025_shu","elite":2,"level":60,"potential":5,"mainSkillLvl":7,"mastery":{"skchr_shu_1":3,"skchr_shu_2":3,"skchr_shu_3":3},"module":"uniequip_002_shu","module_level":3}]`)
+		plan := json.RawMessage(`{"stage":"main_01-07","deploys":[{"operator":"黍","position":[3,5],"direction":"` + dir + `","skill":` + string(rune('0'+slot)) + `}]}`)
+		built, err := BuildSpecFull("main_01-07", "", BuildSpecQuery{
+			Plan:        plan,
+			Roster:      json.RawMessage(`"` + strings.ReplaceAll(roster, `\`, `\\`) + `"`),
+			AllowSkills: true,
+		})
+		if err != nil {
+			t.Fatalf("BuildSpecFull shu slot %d failed: %v", slot, err)
+		}
+		blob, err := json.Marshal(built.Spec)
+		if err != nil {
+			t.Fatalf("marshal Spec: %v", err)
+		}
+		var spec Spec
+		if err := json.Unmarshal(blob, &spec); err != nil {
+			t.Fatalf("unmarshal Spec: %v", err)
+		}
+		return spec, spec.Operators[0]
+	}
+
+	// 1. S2 / S3 扩域与庇护倍率
+	spec2, opSpec2 := buildShuProd(2, "Up")
+	if opSpec2.ShuSource == nil || len(opSpec2.ShuSource.SkillRangeAbsCells) != 13 {
+		t.Fatalf("Shu S2 SkillRangeAbsCells expected 13 cells, got %v", opSpec2.ShuSource)
+	}
+	shu2 := &operator{
+		spec: opSpec2,
+		hp:   opSpec2.MaxHP,
+		cell: [2]float64{float64(opSpec2.Cell[0]), float64(opSpec2.Cell[1])},
+	}
+	if err := (shuHandler{}).OnDeploy(shu2, &spec2, 0, &Verdict{}); err != nil {
+		t.Fatalf("shu S2 OnDeploy: %v", err)
+	}
+	if len(shu2.targetRange()) != len(opSpec2.Range) {
+		t.Fatalf("inactive Shu S2 targetRange expected %d, got %d", len(opSpec2.Range), len(shu2.targetRange()))
+	}
+	shu2.skillActive = true
+	if len(shu2.targetRange()) != 13 {
+		t.Fatalf("active Shu S2 targetRange expected 13, got %d", len(shu2.targetRange()))
+	}
+
+	// S2 庇护倍率：模组3级 0.17 * S2 1.5 = 0.255
+	ally := shuUnit("友方", [2]float64{float64(opSpec2.Cell[0]), float64(opSpec2.Cell[1])})
+	ops := []*operator{shu2, ally}
+	ctx := &simCtx{objs: &ops}
+	shu2.sim = ctx
+	ally.sim = ctx
+	if p := ally.sownProtect(); math.Abs(p-0.255) > 1e-9 {
+		t.Fatalf("active Shu S2 sownProtect expected 0.255 (0.17*1.5), got %v", p)
+	}
+	ally.take(1000)
+	if math.Abs(ally.hp-(1000-745)) > 1e-6 {
+		t.Fatalf("ally hp after 0.255 shelter on 1000 dmg expected 255, got %.4f", ally.hp)
+	}
+
+	// S2 攻速公式：(1.3 + 1.3) * 100 / (baseASPD + 12)，非乘算折算
+	if opSpec2.Active == nil || opSpec2.Active.AttackTiming == nil || opSpec2.Active.AttackTiming.ASPD <= 100 {
+		t.Fatalf("expected Shu S2 Active.AttackTiming with ASPD > 100 (Pot5/ModX), got %+v", opSpec2.Active)
+	}
+	shu2.shuAspd = 12
+	wantShuS2Interval := (opSpec2.Active.AttackTiming.BaseAttackTime + shuS2SpecialIntervalBonus) * 100.0 / (opSpec2.Active.AttackTiming.ASPD + 12.0)
+	if got := shu2.interval(); math.Abs(got-wantShuS2Interval) > 1e-9 {
+		t.Fatalf("Shu S2 interval with +12 ASPD expected %.9f, got %.9f", wantShuS2Interval, got)
+	}
+
+	// 2. S3 扩域 (21 格)
+	spec3, opSpec3 := buildShuProd(3, "Left")
+	if opSpec3.ShuSource == nil || len(opSpec3.ShuSource.SkillRangeAbsCells) != 21 {
+		t.Fatalf("Shu S3 SkillRangeAbsCells expected 21 cells, got %v", opSpec3.ShuSource)
+	}
+	shu3 := &operator{
+		spec:        opSpec3,
+		hp:          opSpec3.MaxHP,
+		cell:        [2]float64{float64(opSpec3.Cell[0]), float64(opSpec3.Cell[1])},
+		skillActive: true,
+	}
+	if err := (shuHandler{}).OnDeploy(shu3, &spec3, 0, &Verdict{}); err != nil {
+		t.Fatalf("shu S3 OnDeploy: %v", err)
+	}
+	if len(shu3.targetRange()) != 21 {
+		t.Fatalf("active Shu S3 targetRange expected 21, got %d", len(shu3.targetRange()))
+	}
+
+	// 3. 生产规格下非 100 基础攻速队友（如能天使自带 +15 ASPD -> 基础 115）吃 +12/+25 攻速应按 100/(115+bonus) 折算
+	angelRoster := writeTempRoster(t, `[{"name":"能天使","charId":"char_103_angel","elite":2,"level":90,"potential":1,"mainSkillLvl":7}]`)
+	angelPlan := json.RawMessage(`{"stage":"main_01-07","deploys":[{"operator":"能天使","position":[4,5],"direction":"Right","skill":1}]}`)
+	angelBuilt, err := BuildSpecFull("main_01-07", "", BuildSpecQuery{
+		Plan:        angelPlan,
+		Roster:      json.RawMessage(`"` + strings.ReplaceAll(angelRoster, `\`, `\\`) + `"`),
+		AllowSkills: true,
+	})
+	if err != nil {
+		t.Fatalf("BuildSpecFull angel failed: %v", err)
+	}
+	angelBlob, _ := json.Marshal(angelBuilt.Spec)
+	var angelSpec Spec
+	if err := json.Unmarshal(angelBlob, &angelSpec); err != nil {
+		t.Fatalf("unmarshal angelSpec: %v", err)
+	}
+	angelOpSpec := angelSpec.Operators[0]
+	if angelOpSpec.AttackTiming == nil || angelOpSpec.AttackTiming.ASPD <= 100 {
+		t.Fatalf("expected angel AttackTiming with ASPD > 100, got %+v", angelOpSpec.AttackTiming)
+	}
+	angel := &operator{spec: angelOpSpec, hp: angelOpSpec.MaxHP, shuAspd: 25}
+	wantAngelInterval := timingInterval(angelOpSpec.AttackTiming, 25)
+	if got := angel.interval(); math.Abs(got-wantAngelInterval) > 1e-9 {
+		t.Fatalf("angel interval with +25 shuAspd expected %.9f, got %.9f", wantAngelInterval, got)
 	}
 }

@@ -70,7 +70,30 @@ func mcnistRemainingGapsFromSpec(source *McnistSourceSpec, opName string, instan
 	if source == nil {
 		return nil
 	}
+	cfg, err := decodeMcnistRuntimeConfig(source)
+	if err != nil {
+		return []mechanisms.Gap{{
+			ID: "mcnist.config.decode", CharID: mcnistCharID, Operator: opName,
+			Source: "skill", Status: "incomplete", Instance: instance,
+			Reason: fmt.Sprintf("机械师的配置解码失败：%v", err),
+		}}
+	}
 	var gaps []mechanisms.Gap
+	add := func(id, src, key, status, reason string) {
+		gaps = append(gaps, mechanisms.Gap{
+			ID: id, CharID: mcnistCharID, Operator: opName,
+			Source: src, SourceID: src + ":mcnist", Key: key,
+			Status: status, Instance: instance, Reason: reason,
+		})
+	}
+	for _, key := range cfg.UnusedKeys {
+		add("mcnist.unknown_key."+key, "skill", key, "unidentified",
+			"机械师的该黑板键没有运行期消费者；未消费即具名登记，不作静默忽略")
+	}
+	if cfg.Slot == 3 {
+		add("mcnist.skill3.token_deploy", "skill", "token_deploy", "unimplemented",
+			"技能三「工程学十字星」依赖结构性原理（token_10069_mcnist_mcgraf）在场冲锋、阻挡扩展与施加衰减虚弱光环，通用召唤物框架（M-X1）尚未支持玩家计划指定召唤物格位导致生产环境无部署入口；按零近似原则具名拒判，绝不静默空转")
+	}
 	return gaps
 }
 

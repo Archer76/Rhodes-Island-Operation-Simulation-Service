@@ -288,6 +288,10 @@ func deactivate(op *operator) {
 			op.typhonRuntime.S3RemainingAmmo = 0
 		}
 	}
+	if op.mcnistRuntime != nil && (op.mcnistRuntime.Config.Slot == 1 || op.mcnistRuntime.Config.Slot == 2) {
+		op.mcnistRuntime.AmmoRemaining = 0
+		op.mcnistRuntime.S1Firing = false
+	}
 	// 生命上限还原（原版 `revert_max_hp_bonus`，unit.py:956）：上限回到基准，
 	// 当前血量按新上限夹一次——**不是**把涨上去那部分再扣掉。
 	op.hp = math.Min(op.hp, op.spec.MaxHP)
@@ -500,27 +504,30 @@ func (o *operator) interval() float64 {
 		}
 	}
 	var interval float64
-	if o.spec.AttackSpeedWhenFree != 0 || o.spec.HPAttackSpeed != nil || extraAspd != 0 {
-		timing := o.spec.AttackTiming
-		if p := o.profile(); p != nil && p.AttackTiming != nil {
-			timing = p.AttackTiming
+	timing := o.spec.AttackTiming
+	if p := o.profile(); p != nil && p.AttackTiming != nil {
+		timing = p.AttackTiming
+	}
+	bm, hasBM := operatorHandlerFor(o.spec.CharID).(BaseAttackTimeModifier)
+	if timing != nil && (o.spec.AttackSpeedWhenFree != 0 || o.spec.HPAttackSpeed != nil || extraAspd != 0 || hasBM) {
+		baseTime := timing.BaseAttackTime
+		if hasBM {
+			baseTime = bm.ModifyBaseAttackTime(o, baseTime)
 		}
-		if timing != nil {
-			interval = timingInterval(timing, o.freeAttackSpeed()+o.hpAttackSpeed()+extraAspd)
-		} else {
-			if p := o.profile(); p != nil {
-				interval = p.Interval
-			} else {
-				interval = o.spec.AttackInterval
-			}
-			if extraAspd != 0 {
-				interval *= 100 / math.Max(aspdMin, 100+extraAspd)
-			}
-		}
-	} else if p := o.profile(); p != nil {
-		interval = p.Interval
+		adjTiming := AttackTimingSpec{BaseAttackTime: baseTime, ASPD: timing.ASPD}
+		interval = timingInterval(&adjTiming, o.freeAttackSpeed()+o.hpAttackSpeed()+extraAspd)
 	} else {
-		interval = o.spec.AttackInterval
+		if p := o.profile(); p != nil {
+			interval = p.Interval
+		} else {
+			interval = o.spec.AttackInterval
+		}
+		if hasBM {
+			interval = bm.ModifyBaseAttackTime(o, interval)
+		}
+		if extraAspd != 0 {
+			interval *= 100 / math.Max(aspdMin, 100+extraAspd)
+		}
 	}
 	if im, ok := operatorHandlerFor(o.spec.CharID).(IntervalModifier); ok {
 		interval = im.ModifyInterval(o, interval)
