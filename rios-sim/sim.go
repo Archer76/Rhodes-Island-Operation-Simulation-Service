@@ -1695,6 +1695,7 @@ func runSimContext(cancelCtx context.Context, spec *Spec) (*Verdict, error) {
 
 		// ---- 8. 结算（1886 → 3720）
 		resolve(enemies, &cost, &life, t, verdict)
+		asclnResolveDeaths(ops, enemies, t, verdict)
 		intrinsicCountTick(enemies, t)
 		// 离场时刻（1743-1750）：阵亡统一在这里记一次，再部署冷却靠它
 		for _, op := range ops {
@@ -2924,6 +2925,11 @@ func operatorsAttackMode(ops []*operator, enemies []*enemy, dt, t float64, spec 
 		}
 		op.attackTimer = 0
 		op.attackClock.Reset()
+		// 阿斯卡纶技能一「追袭」：每次出手前若有充能则消耗一层，本次攻击倍率改为 atk_scale 且连续攻击两次。
+		if op.spec.CharID == asclnCharID && op.asclnRuntime != nil && op.asclnRuntime.Config != nil && op.asclnRuntime.Config.Slot == 1 {
+			op.asclnRuntime.TryConsumeS1Attack(op, t, verdict)
+			scaleNow = op.atkScale()
+		}
 		// 黍技能一「化被草木」：下一次攻击为周围血量不足一半的一名友方
 		// 恢复攻击力 × heal_scale 的生命，消耗一层充能。
 		if op.spec.CharID == shuCharID && op.shuState != nil {
@@ -3259,6 +3265,9 @@ func operatorsAttackMode(ops []*operator, enemies []*enemy, dt, t float64, spec 
 						sluggishSlowPct, target.sluggishTimer)
 				}
 			}
+		}
+		if op.spec.CharID == asclnCharID && op.asclnRuntime != nil {
+			op.asclnRuntime.S1EmpoweredSwing = false
 		}
 		// 收割者特性（隐德来希）：每击中一名敌人回复 50 点生命值，上限为自身阻挡数
 		if op.spec.CharID == "char_4010_etlchi" && entelechiaHits > 0 {

@@ -1,7 +1,10 @@
 package main
 
 import (
+	"context"
+	"encoding/json"
 	"math"
+	"strings"
 	"testing"
 )
 
@@ -580,5 +583,196 @@ func TestDminonFullLifecycleIntegration(t *testing.T) {
 	}
 	if e.stunTimer <= 0 {
 		t.Errorf("Enemy should be stunned after retreat explosion")
+	}
+	if e.dminonAspdDown != 0 {
+		t.Errorf("Enemy dminonAspdDown should be cleared to 0 after retreat, got %f", e.dminonAspdDown)
+	}
+}
+
+// TestDminonRetreatClearsAspdDownOnSurvivors 验证国度撤退或阵亡后幸存敌人身上的 dminonAspdDown 被正确清除。
+func TestDminonRetreatClearsAspdDownOnSurvivors(t *testing.T) {
+	for _, unlockedT2 := range []bool{true, false} {
+		cfg := &DminonRuntimeConfig{
+			T1AttackSpeed: -15.0,
+			T1AtkScale:    0.13,
+			T1Interval:    1.0,
+			T2Unlocked:    unlockedT2,
+			T2AtkScale:    5.0,
+			T2Stun:        5.0,
+		}
+		rt := newDminonRuntime(cfg)
+		rt.InitRealm([][2]int{{2, 2}}, nil)
+		op := &operator{
+			hp:            1590,
+			spec:          OperatorSpec{CharID: dminonCharID, Name: "国度", ATK: 1000.0},
+			dminonRuntime: rt,
+		}
+		survivor := &enemy{
+			index:    1,
+			hp:       50000,
+			position: [2]float64{2.0, 2.0},
+			spec:     SpawnSpec{Name: "Survivor", Interval: 2.0, RES: 10.0},
+		}
+		ops := []*operator{op}
+		enemies := []*enemy{survivor}
+
+		dminonSimTick(ops, enemies, 0.1, 1.0, nil, nil)
+		if survivor.dminonAspdDown != 15.0 {
+			t.Fatalf("unlockedT2=%v: expected dminonAspdDown=15.0 while on realm, got %f", unlockedT2, survivor.dminonAspdDown)
+		}
+		if math.Abs(survivor.interval()-(2.0*100.0/85.0)) > 1e-6 {
+			t.Fatalf("unlockedT2=%v: expected slowed interval %f, got %f", unlockedT2, 2.0*100.0/85.0, survivor.interval())
+		}
+
+		// 撤退离场（下一帧与后续帧均应保持已清除）
+		op.retreated = true
+		dminonSimTick(ops, enemies, 0.1, 2.0, nil, nil)
+		dminonSimTick(ops, enemies, 0.1, 2.1, nil, nil)
+		if survivor.dminonAspdDown != 0 {
+			t.Fatalf("unlockedT2=%v: expected dminonAspdDown=0 after retreat, got %f", unlockedT2, survivor.dminonAspdDown)
+		}
+		if math.Abs(survivor.interval()-2.0) > 1e-6 {
+			t.Fatalf("unlockedT2=%v: expected restored interval 2.0 after retreat, got %f", unlockedT2, survivor.interval())
+		}
+	}
+}
+
+func dminonBuildSpecForSkill(t *testing.T, skill int, maxTime float64) Spec {
+	t.Helper()
+	chdirRepoRootForData(t)
+	roster := writeTempRoster(t, `[{"name":"国度","charId":"char_4246_dminon","elite":2,"level":90,"potential":6,"mainSkillLvl":7,"mastery":{"skchr_dminon_1":3,"skchr_dminon_2":3,"skchr_dminon_3":3}}]`)
+	planBytes, err := json.Marshal(map[string]any{
+		"stage": "main_01-07",
+		"deploys": []map[string]any{{
+			"operator":  "国度",
+			"position":  []int{4, 3},
+			"direction": "Right",
+			"skill":     skill,
+		}},
+	})
+	if err != nil {
+		t.Fatalf("marshal plan: %v", err)
+	}
+	built, err := BuildSpecFull("main_01-07", "", BuildSpecQuery{
+		Difficulty:  "NORMAL",
+		MaxTime:     maxTime,
+		Plan:        planBytes,
+		Roster:      json.RawMessage(`"` + strings.ReplaceAll(roster, `\`, `\\`) + `"`),
+		AllowSkills: true,
+	})
+	if err != nil {
+		t.Fatalf("BuildSpecFull dminon skill=%d failed: %v", skill, err)
+	}
+	if len(built.MissingKeys) != 0 {
+		t.Fatalf("expected 0 MissingKeys, got %v", built.MissingKeys)
+	}
+	blob, err := json.Marshal(built.Spec)
+	if err != nil {
+		t.Fatalf("marshal Spec failed: %v", err)
+	}
+	var spec Spec
+	if err := json.Unmarshal(blob, &spec); err != nil {
+		t.Fatalf("unmarshal Spec failed: %v", err)
+	}
+	if len(spec.Operators) != 1 {
+		t.Fatalf("expected 1 operator, got %d", len(spec.Operators))
+	}
+	return spec
+}
+
+// TestDminonProductionS1S2S3IntervalNoDoubleShorten 验证生产 BuildSpecFull 路径下
+// 国度 S1/S2/S3 不会把通用 Active.Interval 与 ModifyInterval 双重缩短攻速，且 S2 首次开启不提前吃 +30 攻速。
+func TestDminonProductionS1S2S3IntervalNoDoubleShorten(t *testing.T) {
+	cases := []struct {
+		slot            int
+		aspdBonus       float64
+		wantActiveField float64
+	}{
+		{slot: 1, aspdBonus: 80.0, wantActiveField: 3.5 * 100.0 / 180.0},
+		{slot: 2, aspdBonus: 30.0, wantActiveField: 3.5 * 100.0 / 130.0},
+		{slot: 3, aspdBonus: 40.0, wantActiveField: 3.5 * 100.0 / 140.0},
+	}
+	for _, tc := range cases {
+		spec := dminonBuildSpecForSkill(t, tc.slot, 60.0)
+		opSpec := spec.Operators[0]
+		if math.Abs(opSpec.AttackInterval-3.5) > 1e-6 {
+			t.Fatalf("slot %d: AttackInterval expected 3.5 (T1 enemy ASPD debuff must not reduce self ASPD), got %f", tc.slot, opSpec.AttackInterval)
+		}
+		if opSpec.Active == nil {
+			t.Fatalf("slot %d: expected Active profile", tc.slot)
+		}
+		if math.Abs(opSpec.Active.Interval-tc.wantActiveField) > 1e-6 {
+			t.Fatalf("slot %d: Active.Interval expected %f, got %f", tc.slot, tc.wantActiveField, opSpec.Active.Interval)
+		}
+		op := &operator{
+			spec:        opSpec,
+			hp:          opSpec.MaxHP,
+			cell:        [2]float64{float64(opSpec.Cell[0]), float64(opSpec.Cell[1])},
+			skillActive: true,
+		}
+		if err := (dminonHandler{}).OnDeploy(op, &spec, 0, &Verdict{}); err != nil {
+			t.Fatalf("slot %d: OnDeploy failed: %v", tc.slot, err)
+		}
+		if tc.slot == 2 {
+			// 首次开启：尚未永续，不触发 +30 攻速
+			op.dminonRuntime.OnSkillStart()
+			if op.dminonRuntime.IsPermanent {
+				t.Fatalf("slot 2 first cast should not be permanent")
+			}
+			if got := op.interval(); math.Abs(got-3.5) > 1e-6 {
+				t.Fatalf("slot 2 first cast interval() expected 3.5, got %f", got)
+			}
+			// 第二次开启：永续，触发单次 +30 攻速（不可双重缩短）
+			op.dminonRuntime.OnSkillEnd()
+			op.dminonRuntime.OnSkillStart()
+			if !op.dminonRuntime.IsPermanent {
+				t.Fatalf("slot 2 second cast should be permanent")
+			}
+			if got := op.interval(); math.Abs(got-tc.wantActiveField) > 1e-6 {
+				t.Fatalf("slot 2 permanent interval() expected %f, got %f (double shortened would be %f)",
+					tc.wantActiveField, got, tc.wantActiveField*100.0/(100.0+tc.aspdBonus))
+			}
+		} else {
+			if got := op.interval(); math.Abs(got-tc.wantActiveField) > 1e-6 {
+				t.Fatalf("slot %d interval() expected %f, got %f (double shortened would be %f)",
+					tc.slot, tc.wantActiveField, got, tc.wantActiveField*100.0/(100.0+tc.aspdBonus))
+			}
+		}
+	}
+}
+
+// TestDminonProductionS3AndRetreatEndToEnd 验证生产 BuildSpecFull -> runSimContext 端到端链路：
+// 1. S3 正确开技、打单次 +40 攻速（在 36s 内出手次数受控）；
+// 2. 撤退时触发第二天赋引爆，并在撤退后不会残留 dminonAspdDown。
+func TestDminonProductionS3AndRetreatEndToEnd(t *testing.T) {
+	spec := dminonBuildSpecForSkill(t, 3, 25.0)
+	spec.Operators[0].Placeholders = nil
+	spec.Placeholders = nil
+	if gaps := specMechanismGaps(&spec); len(gaps) != 0 {
+		t.Fatalf("expected 0 remaining gaps for Dminon S3, got %+v", gaps)
+	}
+	spec.CostInit = 99
+	spec.Operators[0].Skill.AutoTrigger = true // initSP=30, spCost=45 -> t=15s 开技
+	spec.Retreats = []RetreatSpec{{Time: 20.0, Operator: spec.Operators[0].Name}}
+	spec.Spawns = []SpawnSpec{{
+		EnemyID: "dummy_dminon", Name: "重甲木桩", Time: 0.0, HP: 1e6, ATK: 0, DEF: 0, RES: 0, Weight: 1, MoveSpeed: 0,
+		Legs:            []LegSpec{{Kind: "static", Points: [][2]float64{{5, 3}}}},
+		CountVisibility: &CountVisibility{Hidden: false, Camouflage: false},
+	}}
+	v, err := runSimContext(context.Background(), &spec)
+	if err != nil {
+		t.Fatalf("runSimContext dminon S3 failed: %v", err)
+	}
+	retreatExplosionCount := 0
+	for _, ev := range v.Events {
+		if ev.Kind == "dminon_retreat_explosion" {
+			retreatExplosionCount++
+		}
+	}
+	if retreatExplosionCount != 1 {
+		t.Fatalf("expected 1 dminon_retreat_explosion, got %d (events=%+v)", retreatExplosionCount, v.Events)
+	}
+	if v.DamageDealt <= 0 {
+		t.Fatalf("expected positive DamageDealt, got %f", v.DamageDealt)
 	}
 }

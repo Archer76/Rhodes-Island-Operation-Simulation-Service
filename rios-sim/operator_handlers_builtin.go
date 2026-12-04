@@ -127,8 +127,17 @@ type asclnHandler struct{}
 func (asclnHandler) CharID() string { return "char_4132_ascln" }
 func (asclnHandler) BuildSource(out *OperatorOut, st *OperatorStats, row DeployRow, skillLevel int) error {
 	src, err := buildAsclnSourceSpec(st, row.Skill, skillLevel)
+	if err != nil {
+		return err
+	}
+	if src != nil {
+		src.AdjacentHighground = row.AdjacentHighground
+		if err := attachAsclnSkillRange(src, row.Direction, row.Position); err != nil {
+			return fmt.Errorf("%s（%s）的技能范围：%v", row.Operator, row.Entry.CharID, err)
+		}
+	}
 	out.AsclnSource = src
-	return err
+	return nil
 }
 func (asclnHandler) RemainingGaps(op OperatorSpec, instance int) []mechanisms.Gap {
 	if op.AsclnSource != nil && op.AsclnSource.ConsumerImplemented {
@@ -136,11 +145,62 @@ func (asclnHandler) RemainingGaps(op OperatorSpec, instance int) []mechanisms.Ga
 	}
 	return nil
 }
+func (asclnHandler) TargetRange(o *operator) ([][2]int, bool) {
+	if o.skillActive && o.spec.AsclnSource != nil && len(o.spec.AsclnSource.SkillRangeAbsCells) > 0 {
+		return o.spec.AsclnSource.SkillRangeAbsCells, true
+	}
+	return nil, false
+}
 func (asclnHandler) Tick(ops []*operator, enemies []*enemy, dt, t float64, spec *Spec, verdict *Verdict) {
 	asclnSimTick(ops, enemies, dt, t, spec, verdict)
 }
 func (asclnHandler) MaxTarget(o *operator) (int, bool) {
 	return 99, true
+}
+func (asclnHandler) AtkScale(o *operator) (float64, bool) {
+	if o.asclnRuntime != nil && o.asclnRuntime.Config != nil && o.asclnRuntime.Config.Slot == 1 && o.asclnRuntime.S1EmpoweredSwing && o.asclnRuntime.Config.S1AtkScale > 0 {
+		return o.asclnRuntime.Config.S1AtkScale, true
+	}
+	return 0, false
+}
+func (asclnHandler) HitCount(o *operator) (int, bool) {
+	if o.asclnRuntime != nil && o.asclnRuntime.Config != nil && o.asclnRuntime.Config.Slot == 1 && o.asclnRuntime.S1EmpoweredSwing {
+		return 2, true
+	}
+	return 0, false
+}
+func (asclnHandler) ModifyInterval(o *operator, cur float64) float64 {
+	if o.asclnRuntime == nil || o.asclnRuntime.Config == nil {
+		return cur
+	}
+	rt := o.asclnRuntime
+	cfg := rt.Config
+	if o.skillActive && cfg.Slot == 3 && cfg.S3BaseAttackTime != 0 {
+		baseTime := cfg.BaseAttackTime
+		if baseTime <= 0 {
+			baseTime = o.spec.AttackInterval
+		}
+		if baseTime > 0 && baseTime+cfg.S3BaseAttackTime > 0 {
+			cur *= (baseTime + cfg.S3BaseAttackTime) / baseTime
+		}
+	}
+	if cfg.T2Unlocked {
+		if o.spec.AsclnSource != nil || o.spec.Active != nil {
+			if rt.AdjacentHighground && cfg.T2AttackSpeedAdd != 0 {
+				baseAspd := 100.0 + cfg.T2AttackSpeed
+				cur *= baseAspd / math.Max(aspdMin, baseAspd+cfg.T2AttackSpeedAdd)
+			}
+		} else {
+			aspdBonus := cfg.T2AttackSpeed
+			if rt.AdjacentHighground {
+				aspdBonus += cfg.T2AttackSpeedAdd
+			}
+			if aspdBonus != 0 {
+				cur *= 100.0 / math.Max(aspdMin, 100.0+aspdBonus)
+			}
+		}
+	}
+	return math.Max(opsMinInterval, cur)
 }
 
 type logosHandler struct{}
@@ -477,21 +537,31 @@ func (dminonHandler) DodgeVs(o *operator, damageType string) (float64, bool) {
 	return 0.50, true
 }
 func (dminonHandler) ModifyInterval(o *operator, cur float64) float64 {
-	if o.dminonRuntime != nil && o.skillActive {
-		aspd := 0.0
-		switch o.dminonRuntime.Config.Slot {
-		case 1:
-			aspd = o.dminonRuntime.Config.S1AttackSpeed
-		case 2:
-			if o.dminonRuntime.IsPermanent {
-				aspd = o.dminonRuntime.Config.S2AttackSpeed
-			}
-		case 3:
-			aspd = o.dminonRuntime.Config.S3AttackSpeed
+	if o.dminonRuntime == nil || !o.skillActive {
+		return cur
+	}
+	cfg := o.dminonRuntime.Config
+	// 生产 BuildSpecFull 路径已通过通用键表 attack_speed 在 spec.Active.Interval 中计入技能攻速，
+	// 仅在未装配 Active 的手工测试夹具下兜底补偿；S2 首次开启尚未触发 +30 攻速时剔除提前计入的加成。
+	if o.spec.Active != nil {
+		if cfg.Slot == 2 && !o.dminonRuntime.IsPermanent && cfg.S2AttackSpeed != 0 {
+			cur *= math.Max(aspdMin, 100+cfg.S2AttackSpeed) / 100.0
 		}
-		if aspd != 0 {
-			cur *= 100 / math.Max(aspdMin, 100+aspd)
+		return cur
+	}
+	aspd := 0.0
+	switch cfg.Slot {
+	case 1:
+		aspd = cfg.S1AttackSpeed
+	case 2:
+		if o.dminonRuntime.IsPermanent {
+			aspd = cfg.S2AttackSpeed
 		}
+	case 3:
+		aspd = cfg.S3AttackSpeed
+	}
+	if aspd != 0 {
+		cur *= 100 / math.Max(aspdMin, 100+aspd)
 	}
 	return cur
 }
@@ -542,12 +612,17 @@ func (asclnHandler) OnDeploy(op *operator, spec *Spec, t float64, verdict *Verdi
 	}
 	cfg.RNGSeed = operatorProbSeed(op.spec)
 	op.asclnRuntime = newAsclnRuntime(cfg)
-	col, row := int(op.cell[0]), int(op.cell[1])
-	if spec != nil && spec.Stage != "" {
-		if stObj, err := LoadStage(spec.Stage); err == nil && stObj != nil {
-			op.asclnRuntime.CheckAdjacentHighground(stObj, col, row)
+	op.asclnRuntime.AdjacentHighground = op.spec.AsclnSource.AdjacentHighground
+	if !op.asclnRuntime.AdjacentHighground && spec != nil && len(spec.HighlandCells) > 0 {
+		col, row := int(op.cell[0]), int(op.cell[1])
+		for _, n := range [4][2]int{{col, row - 1}, {col, row + 1}, {col - 1, row}, {col + 1, row}} {
+			if hasCell(spec.HighlandCells, n[0], n[1]) {
+				op.asclnRuntime.AdjacentHighground = true
+				break
+			}
 		}
 	}
+	op.asclnRuntime.SyncS1Charges(op)
 	if verdict != nil {
 		verdict.Events = append(verdict.Events, Event{
 			T: t, Kind: "ascln_rng_seed",

@@ -16,6 +16,7 @@ func dminonSimTick(ops []*operator, enemies []*enemy, dt, t float64, spec *Spec,
 		// 1. 第二天赋【此身为界】：离场（被击倒或主动撤退）瞬间引爆并清空国度
 		if rt.WasAlive && !op.alive() {
 			rt.TriggerRetreatExplosion(enemies, op, t, verdict)
+			clearDminonAspdDown(enemies)
 			rt.WasAlive = false
 			continue
 		}

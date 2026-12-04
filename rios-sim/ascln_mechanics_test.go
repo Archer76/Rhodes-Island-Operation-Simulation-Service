@@ -1,7 +1,10 @@
 package main
 
 import (
+	"context"
+	"encoding/json"
 	"math"
+	"strings"
 	"testing"
 )
 
@@ -201,5 +204,263 @@ func TestAsclnS2CorpseExplosion(t *testing.T) {
 	}
 	if _, ok := rt.Debuffs[3]; ok {
 		t.Errorf("distant enemy 3 should not receive T1 debuff")
+	}
+}
+
+func asclnBuildSpecForTest(t *testing.T, pos [2]int, dir string, skill int, maxTime float64) (BuildSpecOut, Spec) {
+	t.Helper()
+	chdirRepoRootForData(t)
+	roster := writeTempRoster(t, `[{"name":"阿斯卡纶","charId":"char_4132_ascln","elite":2,"level":90,"potential":6,"mainSkillLvl":7,"mastery":{"skchr_ascln_1":3,"skchr_ascln_2":3,"skchr_ascln_3":3}}]`)
+	planBytes, err := json.Marshal(map[string]any{
+		"stage": "main_01-07",
+		"deploys": []map[string]any{{
+			"operator":  "阿斯卡纶",
+			"position":  pos,
+			"direction": dir,
+			"skill":     skill,
+		}},
+	})
+	if err != nil {
+		t.Fatalf("marshal plan: %v", err)
+	}
+	built, err := BuildSpecFull("main_01-07", "", BuildSpecQuery{
+		Difficulty:  "NORMAL",
+		MaxTime:     maxTime,
+		Plan:        planBytes,
+		Roster:      json.RawMessage(`"` + strings.ReplaceAll(roster, `\`, `\\`) + `"`),
+		AllowSkills: true,
+	})
+	if err != nil {
+		t.Fatalf("BuildSpecFull ascln skill=%d pos=%v failed: %v", skill, pos, err)
+	}
+	if len(built.MissingKeys) != 0 {
+		t.Fatalf("expected 0 MissingKeys, got %v", built.MissingKeys)
+	}
+	blob, err := json.Marshal(built.Spec)
+	if err != nil {
+		t.Fatalf("marshal Spec failed: %v", err)
+	}
+	var spec Spec
+	if err := json.Unmarshal(blob, &spec); err != nil {
+		t.Fatalf("unmarshal Spec failed: %v", err)
+	}
+	if len(spec.Operators) != 1 {
+		t.Fatalf("expected 1 operator, got %d", len(spec.Operators))
+	}
+	return built, spec
+}
+
+// TestAsclnProductionT2HighgroundPrecomputeAndInterval 验证生产 BuildSpecFull 路径下：
+// 1. 四邻高台判定在构建阶段预计算进 AsclnSource，OnDeploy 不依赖 spec.Stage 读盘；
+// 2. T2 常驻攻速不重复计算，四邻有高台时准确叠加 +6 攻速；
+// 3. S3 的 -1.5s 基础攻击间隔与 y-10 范围生效，且 taunt_level 具名进 Gap。
+func TestAsclnProductionT2HighgroundPrecomputeAndInterval(t *testing.T) {
+	// [2,2] 在 main_01-07 上相邻 [2,1] 与 [1,2] 均为 HIGHLAND
+	_, specHigh := asclnBuildSpecForTest(t, [2]int{2, 2}, "Right", 3, 60.0)
+	opHighSpec := specHigh.Operators[0]
+	if opHighSpec.AsclnSource == nil || !opHighSpec.AsclnSource.AdjacentHighground {
+		t.Fatalf("expected AdjacentHighground=true at [2,2], got %+v", opHighSpec.AsclnSource)
+	}
+
+	// 验证 S3 taunt_level 在 asclnRemainingGapsFromSpec 具名上报
+	opHighSpecNoPlaceholders := opHighSpec
+	opHighSpecNoPlaceholders.Placeholders = nil
+	s3Spec := Spec{Operators: []OperatorSpec{opHighSpecNoPlaceholders}}
+	s3Gaps := specMechanismGaps(&s3Spec)
+	foundTauntGap := false
+	for _, g := range s3Gaps {
+		if g.ID == "ascln.skill3.taunt_level" {
+			foundTauntGap = true
+		}
+	}
+	if !foundTauntGap {
+		t.Fatalf("expected ascln.skill3.taunt_level gap in S3, got %+v", s3Gaps)
+	}
+
+	// 清空 specHigh.Stage 验证 OnDeploy 零读盘也能还原 AdjacentHighground
+	specHigh.Stage = ""
+	opHigh := &operator{
+		spec: opHighSpec,
+		hp:   opHighSpec.MaxHP,
+		cell: [2]float64{float64(opHighSpec.Cell[0]), float64(opHighSpec.Cell[1])},
+	}
+	if err := (asclnHandler{}).OnDeploy(opHigh, &specHigh, 0, &Verdict{}); err != nil {
+		t.Fatalf("OnDeploy high failed: %v", err)
+	}
+	if !opHigh.asclnRuntime.AdjacentHighground {
+		t.Fatalf("expected runtime AdjacentHighground=true without spec.Stage")
+	}
+	// 常态间隔：3.5 * 100 / (100 + 10 + 6)
+	wantHighIdle := 3.5 * 100.0 / 116.0
+	if got := opHigh.interval(); math.Abs(got-wantHighIdle) > 1e-6 {
+		t.Fatalf("highground idle interval expected %f, got %f", wantHighIdle, got)
+	}
+	// S3 开启后间隔：(3.5 - 1.5) * 100 / 116 且目标范围切换为 y-10
+	opHigh.skillActive = true
+	wantHighS3 := 2.0 * 100.0 / 116.0
+	if got := opHigh.interval(); math.Abs(got-wantHighS3) > 1e-6 {
+		t.Fatalf("highground S3 interval expected %f, got %f", wantHighS3, got)
+	}
+	if len(opHigh.targetRange()) <= len(opHighSpec.Range) {
+		t.Fatalf("S3 targetRange expected expanded y-10 (> %d cells), got %d", len(opHighSpec.Range), len(opHigh.targetRange()))
+	}
+
+	// [4,3] 在 main_01-07 上四邻均为 LOWLAND（无高台）
+	_, specLow := asclnBuildSpecForTest(t, [2]int{4, 3}, "Right", 3, 60.0)
+	opLowSpec := specLow.Operators[0]
+	if opLowSpec.AsclnSource == nil || opLowSpec.AsclnSource.AdjacentHighground {
+		t.Fatalf("expected AdjacentHighground=false at [4,3], got %+v", opLowSpec.AsclnSource)
+	}
+	specLow.Stage = ""
+	opLow := &operator{
+		spec: opLowSpec,
+		hp:   opLowSpec.MaxHP,
+		cell: [2]float64{float64(opLowSpec.Cell[0]), float64(opLowSpec.Cell[1])},
+	}
+	if err := (asclnHandler{}).OnDeploy(opLow, &specLow, 0, &Verdict{}); err != nil {
+		t.Fatalf("OnDeploy low failed: %v", err)
+	}
+	wantLowIdle := 3.5 * 100.0 / 110.0
+	if got := opLow.interval(); math.Abs(got-wantLowIdle) > 1e-6 {
+		t.Fatalf("non-highground idle interval expected %f, got %f", wantLowIdle, got)
+	}
+	opLow.skillActive = true
+	wantLowS3 := 2.0 * 100.0 / 110.0
+	if got := opLow.interval(); math.Abs(got-wantLowS3) > 1e-6 {
+		t.Fatalf("non-highground S3 interval expected %f, got %f", wantLowS3, got)
+	}
+}
+
+// TestAsclnProductionS1ChargeAndDoubleHitEndToEnd 验证生产 BuildSpecFull -> runSimContext 路径下
+// S1「追袭」可充能 3 次且每次强击按 2 连击 × atk_scale 结算（不再误判为 Infinite 永久开启）。
+func TestAsclnProductionS1ChargeAndDoubleHitEndToEnd(t *testing.T) {
+	_, spec := asclnBuildSpecForTest(t, [2]int{4, 3}, "Right", 1, 25.0)
+	opSpec := spec.Operators[0]
+	if opSpec.Skill == nil {
+		t.Fatal("expected S1 SkillSpec")
+	}
+	if opSpec.Skill.Infinite {
+		t.Fatalf("Ascln S1 must not be Infinite")
+	}
+	if opSpec.Skill.MaxCharge != 3 {
+		t.Fatalf("Ascln S1 MaxCharge expected 3, got %d", opSpec.Skill.MaxCharge)
+	}
+	spec.Operators[0].Placeholders = nil
+	spec.Placeholders = nil
+	if gaps := specMechanismGaps(&spec); len(gaps) != 0 {
+		t.Fatalf("expected 0 remaining gaps for Ascln S1, got %+v", gaps)
+	}
+	spec.CostInit = 99
+	// t=0 部署后空转至 t=18s 攒满 3 层充能（initSP=4, spCost=7 -> 17s 达 21 SP）
+	// 随后在 [18.0, 25.0] 内按 3.18s 间隔连续打出 3 次强化 2 连击（t=18.0, 21.2, 24.4），消耗完 3 层充能
+	spec.MaxTime = 25.0
+	spec.Spawns = []SpawnSpec{{
+		EnemyID: "dummy_s1", Name: "木桩S1", Time: 18.0, HP: 1e6, ATK: 0, DEF: 0, RES: 0, Weight: 1, MoveSpeed: 0,
+		Legs:            []LegSpec{{Kind: "static", Points: [][2]float64{{5, 3}}}},
+		CountVisibility: &CountVisibility{Hidden: false, Camouflage: false},
+	}}
+	v, err := runSimContext(context.Background(), &spec)
+	if err != nil {
+		t.Fatalf("runSimContext S1 failed: %v", err)
+	}
+	skillEvents := 0
+	for _, ev := range v.Events {
+		if ev.Kind == "skill" && ev.Who == opSpec.Name {
+			skillEvents++
+		}
+	}
+	if skillEvents != 3 {
+		t.Fatalf("expected 3 S1 empowered swings in [18.0, 25.0] from 3 banked charges, got %d (events=%+v)", skillEvents, v.Events)
+	}
+	// 3 次 S1 出手：每次 2 击 × 2.1 × ATK = 12.6 × ATK（外加 T1 DoT）
+	minExpected := 3.0 * 2.0 * 2.1 * opSpec.ATK
+	if v.DamageDealt < minExpected {
+		t.Fatalf("expected DamageDealt >= %f (3 empowered 2-hit swings of 2.1x ATK), got %f", minExpected, v.DamageDealt)
+	}
+
+	// 零充能对照：InitSP=0、t=0 出怪、MaxTime=6.5s 内仅普攻 2 次（不触发强化）
+	specNoCharge := spec
+	opNoCharge := specNoCharge.Operators[0]
+	skNoCharge := *opNoCharge.Skill
+	skNoCharge.InitSP = 0
+	opNoCharge.Skill = &skNoCharge
+	specNoCharge.Operators = []OperatorSpec{opNoCharge}
+	specNoCharge.MaxTime = 6.5
+	specNoCharge.Spawns = []SpawnSpec{{
+		EnemyID: "dummy_s1_plain", Name: "木桩普攻", Time: 0.0, HP: 1e6, ATK: 0, DEF: 0, RES: 0, Weight: 1, MoveSpeed: 0,
+		Legs:            []LegSpec{{Kind: "static", Points: [][2]float64{{5, 3}}}},
+		CountVisibility: &CountVisibility{Hidden: false, Camouflage: false},
+	}}
+	vPlain, err := runSimContext(context.Background(), &specNoCharge)
+	if err != nil {
+		t.Fatalf("runSimContext S1 plain failed: %v", err)
+	}
+	for _, ev := range vPlain.Events {
+		if ev.Kind == "skill" {
+			t.Fatalf("expected 0 S1 skill triggers with InitSP=0 in 6.5s (<7s), got %+v", vPlain.Events)
+		}
+	}
+}
+
+// TestAsclnProductionS2CorpseExplosionEndToEnd 验证生产 BuildSpecFull -> runSimContext 路径下
+// S2「恩赐」击倒地面敌人触发尸爆且同一死敌不重复触发、S2 开启前已死敌人不补爆。
+func TestAsclnProductionS2CorpseExplosionEndToEnd(t *testing.T) {
+	_, spec := asclnBuildSpecForTest(t, [2]int{4, 3}, "Right", 2, 16.0)
+	spec.Operators[0].Placeholders = nil
+	spec.Placeholders = nil
+	if gaps := specMechanismGaps(&spec); len(gaps) != 0 {
+		t.Fatalf("expected 0 remaining gaps for Ascln S2, got %+v", gaps)
+	}
+	spec.CostInit = 99
+	// initSP=15, spCost=20 -> 自动开技（设 AutoTrigger=true 以便在 t=5s 开启 S2）
+	spec.Operators[0].Skill.AutoTrigger = true
+	// t=0.5 刷一只残血地面怪（S2 开启前已死亡，不得在 t=5s 补爆）
+	// t=6.0 刷一只残血地面怪（S2 开启后在范围内死亡，应精确触发 1 次尸爆）
+	// t=6.0 同坐标附近 1.0 格刷一只满血地面靶（不进入阿斯卡纶攻击范围，仅靠尸爆吃到 T1 DoT）
+	// 阿斯卡纶在 [4,3] 朝 Right：范围最远到 x=6；把旁观木桩放在 (5.5, 4.0) 不？不对，(5,4) 在范围内。
+	// 把爆源放 (5,3)，把旁观木桩放 (5.0, 2.0) —— x=5, y=2 在 main_01-07 高台(5,2)上？地面怪站 (4, 2) 距 (5,3) 为 sqrt(2)=1.414 > 1.3；
+	// 放爆源在 (4.0, 2.5) 实格 (4,3)/(4,2)? 放爆源在 (5.0, 3.0)，旁观木桩在 (5.8, 3.0) 对应 cell (6,3) 距 0.8 <= 1.3，
+	// 仅在 6.1s 刷新、于 t=6.1..9.0 之间在阿斯卡纶出手间隙被尸爆波及：
+	// 阿斯卡纶在 t=0 落地，3.18s/次：0, 3.18, 6.36...
+	// 实际上让爆源在 t=5.5 出现且 HP=10（在 t=6.36 被阿斯卡纶第一下击杀），旁观怪于 t=6.5 出现? 不行，t=6.5 才出现尸爆发生在 6.36！
+	// 让旁观怪在 t=5.5 出现且置于 (5.0, 2.1) -> 距 (5.0, 3.0) 为 0.9 <= 1.3，但 cell(5,2) 不在阿斯卡纶基础范围(y=3 row)内！
+	spec.Spawns = []SpawnSpec{
+		{
+			EnemyID: "pre_dead", Name: "早死怪", Time: 0.5, HP: 1, ATK: 0, DEF: 0, RES: 0, Weight: 1, MoveSpeed: 0,
+			Legs:            []LegSpec{{Kind: "static", Points: [][2]float64{{6, 3}}}},
+			CountVisibility: &CountVisibility{Hidden: false, Camouflage: false},
+		},
+		{
+			EnemyID: "s2_victim", Name: "尸爆源", Time: 5.5, HP: 100, ATK: 0, DEF: 0, RES: 0, Weight: 1, MoveSpeed: 0,
+			Legs:            []LegSpec{{Kind: "static", Points: [][2]float64{{6, 3}}}},
+			CountVisibility: &CountVisibility{Hidden: false, Camouflage: false},
+		},
+		{
+			EnemyID: "bystander", Name: "旁观靶", Time: 5.5, HP: 5000, ATK: 0, DEF: 0, RES: 0, Weight: 1, MoveSpeed: 0,
+			Legs:            []LegSpec{{Kind: "static", Points: [][2]float64{{6.0, 4.1}}}},
+			CountVisibility: &CountVisibility{Hidden: false, Camouflage: false},
+		},
+	}
+	v, err := runSimContext(context.Background(), &spec)
+	if err != nil {
+		t.Fatalf("runSimContext S2 failed: %v", err)
+	}
+	explosions := 0
+	for _, ev := range v.Events {
+		if ev.Kind == "ascln_s2_corpse_explosion" {
+			explosions++
+		}
+	}
+	if explosions != 1 {
+		t.Fatalf("expected exactly 1 ascln_s2_corpse_explosion (no pre-S2 or duplicate trigger), got %d (events=%+v)", explosions, v.Events)
+	}
+	// 阿斯卡纶在 [4,3] 朝 Right 的 y-1 范围不含 (6,4)，旁观靶只能通过 (6,3) 尸爆吃到 T1 减益与 DoT 伤害
+	if v.Kills != 2 {
+		t.Fatalf("expected 2 kills (pre_dead + s2_victim), got %d", v.Kills)
+	}
+	// 阿斯卡纶自己普攻仅造成 1 + 100 = 101 实扣伤害；
+	// 旁观靶距 (6,3) 为 1.1 <= 1.3，尸爆给它挂上 1 层 T1 DoT (10% * 2.3*ATK ≈ 230+/s * 9s ≈ 2000+)
+	if v.DamageDealt < 1500.0 {
+		t.Fatalf("expected bystander outside attack range to take T1 DoT from S2 corpse explosion (DamageDealt=%f)", v.DamageDealt)
 	}
 }

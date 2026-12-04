@@ -1077,6 +1077,12 @@ func buildOperatorOutWithInputs(r DeployRow, covered map[string]int, healMode st
 				sk.Ammo = cfg.S3TriggerTime
 			}
 		}
+		// 阿斯卡纶 S1「追袭」官方 duration=-1.0 是强击充能哨兵，不是无限持续技能；
+		// 由运行期在下次出手时消耗一层充能触发 2 连击。
+		if out.AsclnSource != nil && out.AsclnSource.Slot == 1 {
+			sk.Infinite = false
+			sk.Duration = 0
+		}
 		out.Skill, out.Active = sk, act
 		if len(unknown) > 0 {
 			covered["skill_unknown_key_instances"] += len(unknown)
