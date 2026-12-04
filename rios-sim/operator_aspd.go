@@ -189,6 +189,10 @@ func attackSpeedBonus(talents []json.RawMessage, elite, level, potential int,
 	out := AttackSpeedBonus{Sources: []string{}}
 	for _, t := range resolveTalents(talents, elite, level, potential) {
 		if v, ok := toFloat(t.Blackboard["attack_speed"]); ok && v != 0 {
+			// 负值且正文指向「敌人」（如国度「实质坍缩」、酒神「堕梦」）属于敌方攻速减益，不是自身常驻攻速。
+			if v < 0 && strings.Contains(t.Description, "敌人") {
+				continue
+			}
 			out.Flat += v
 			out.Sources = append(out.Sources, fmt.Sprintf("天赋「%s」+%g", t.Name, v))
 		}

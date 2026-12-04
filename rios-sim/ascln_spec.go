@@ -45,6 +45,8 @@ type AsclnSourceSpec struct {
 	ModuleKind          string                     `json:"module_kind,omitempty"`
 	TraitOverride       json.RawMessage            `json:"trait_override,omitempty"`
 	Evidence            map[string]json.RawMessage `json:"evidence"`
+	AdjacentHighground  bool                       `json:"adjacent_highground,omitempty"`
+	SkillRangeAbsCells  [][2]int                   `json:"skill_range_abs_cells,omitempty"`
 	Unresolved          []string                   `json:"unresolved"`
 	RNGSeed             uint64                     `json:"rng_seed,omitempty"`
 }
@@ -223,10 +225,68 @@ func buildAsclnSourceSpec(st *OperatorStats, slot, skillLevel int) (*AsclnSource
 	return out, nil
 }
 
+// attachAsclnSkillRange 将技能 rangeId 折算为绝对格缓存。
+func attachAsclnSkillRange(spec *AsclnSourceSpec, direction string, pos [2]int) error {
+	if spec == nil {
+		return nil
+	}
+	cfg, err := decodeAsclnRuntimeConfig(spec)
+	if err != nil {
+		return err
+	}
+	if cfg.SkillRangeID == "" || len(cfg.SkillRangeCells) == 0 {
+		return nil
+	}
+	rel := make([]Cell, 0, len(cfg.SkillRangeCells))
+	for _, c := range cfg.SkillRangeCells {
+		rel = append(rel, Cell{c[0], c[1]})
+	}
+	fp, err := Footprint(rel, direction, pos[0], pos[1])
+	if err != nil {
+		return fmt.Errorf("ascln spec: skill range %s: %w", cfg.SkillRangeID, err)
+	}
+	out := make([][2]int, 0, len(fp))
+	seen := map[[2]int]bool{}
+	for _, c := range fp {
+		v := [2]int{c[0], c[1]}
+		if seen[v] {
+			continue
+		}
+		seen[v] = true
+		out = append(out, v)
+	}
+	sortRangeCells(out)
+	spec.SkillRangeAbsCells = out
+	return nil
+}
+
 func asclnRemainingGapsFromSpec(source *AsclnSourceSpec, opName string, instance int) []mechanisms.Gap {
 	if source == nil {
 		return nil
 	}
+	cfg, err := decodeAsclnRuntimeConfig(source)
+	if err != nil {
+		return []mechanisms.Gap{{
+			ID: "ascln.config.decode", CharID: asclnCharID, Operator: opName,
+			Source: "skill", Status: "incomplete", Instance: instance,
+			Reason: fmt.Sprintf("阿斯卡纶的配置解码失败：%v", err),
+		}}
+	}
 	var gaps []mechanisms.Gap
+	add := func(id, src, key, reason string) {
+		gaps = append(gaps, mechanisms.Gap{
+			ID: id, CharID: asclnCharID, Operator: opName,
+			Source: src, SourceID: src + ":ascln", Key: key,
+			Status: "unimplemented", Instance: instance, Reason: reason,
+		})
+	}
+	for _, key := range cfg.UnusedKeys {
+		add("ascln.unknown_key."+key, "skill", key,
+			"阿斯卡纶的该黑板键没有运行期消费者；未消费即具名登记，不作静默忽略")
+	}
+	if cfg.Slot == 3 && cfg.S3TauntLevel != 0 {
+		add("ascln.skill3.taunt_level", "skill", "taunt_level",
+			"技能三「降临」的「自身更易受到敌人攻击」（taunt_level）未建模：本仓尚无通用干员嘲讽值选靶权重系统，不做近似")
+	}
 	return gaps
 }

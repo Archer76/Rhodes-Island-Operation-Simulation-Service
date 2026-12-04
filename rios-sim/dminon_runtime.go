@@ -171,6 +171,7 @@ func (r *DminonRuntime) TryS3Counter(attackerCell [2]int) ([][2]int, bool) {
 func (r *DminonRuntime) TriggerRetreatExplosion(enemies []*enemy, op *operator, t float64, verdict *Verdict) float64 {
 	if r.RetreatTriggered || !r.Config.T2Unlocked {
 		r.ClearAllRealm()
+		clearDminonAspdDown(enemies)
 		return 0
 	}
 	r.RetreatTriggered = true
@@ -228,9 +229,18 @@ func (r *DminonRuntime) TriggerRetreatExplosion(enemies []*enemy, op *operator, 
 		})
 	}
 
-	// 随后场上所有“国度”消失
+	// 随后场上所有“国度”消失，并清除所有敌人身上的攻速减益
 	r.ClearAllRealm()
+	clearDminonAspdDown(enemies)
 	return totalDmg
+}
+
+func clearDminonAspdDown(enemies []*enemy) {
+	for _, e := range enemies {
+		if e != nil {
+			e.dminonAspdDown = 0
+		}
+	}
 }
 
 // ClearAllRealm 清空场上所有的国度地块

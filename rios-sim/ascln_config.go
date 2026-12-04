@@ -27,14 +27,16 @@ type AsclnRuntimeConfig struct {
 	TraitMoveSpeed  float64 `json:"trait_move_speed"`  // X 模组特性范围内移速 -0.20
 
 	// 技能槽与通用属性
-	Slot         int     `json:"slot"`
-	SkillLevel   int     `json:"skill_level"`
-	SPType       string  `json:"sp_type"`
-	SPCost       int     `json:"sp_cost"`
-	InitSP       int     `json:"init_sp"`
-	MaxCharge    int     `json:"max_charge"`
-	Duration     float64 `json:"duration"`
-	SkillRangeID string  `json:"skill_range_id"`
+	Slot            int      `json:"slot"`
+	SkillLevel      int      `json:"skill_level"`
+	BaseAttackTime  float64  `json:"base_attack_time"`
+	SPType          string   `json:"sp_type"`
+	SPCost          int      `json:"sp_cost"`
+	InitSP          int      `json:"init_sp"`
+	MaxCharge       int      `json:"max_charge"`
+	Duration        float64  `json:"duration"`
+	SkillRangeID    string   `json:"skill_range_id"`
+	SkillRangeCells [][2]int `json:"skill_range_cells,omitempty"`
 
 	// 技能 1「追袭」
 	S1AtkScale float64 `json:"s1_atk_scale"`
@@ -82,6 +84,27 @@ func decodeAsclnRuntimeConfig(s *AsclnSourceSpec) (*AsclnRuntimeConfig, error) {
 	}
 
 	consumed := make(map[string]bool)
+
+	// 0. 从 character 原始证据提取基础攻击间隔
+	if rawChar, ok := s.Evidence["character"]; ok && len(rawChar) > 0 {
+		var charData struct {
+			Phases []struct {
+				AttributesKeyFrames []struct {
+					Data struct {
+						BaseAttackTime float64 `json:"baseAttackTime"`
+					} `json:"data"`
+				} `json:"attributesKeyFrames"`
+			} `json:"phases"`
+		}
+		if err := json.Unmarshal(rawChar, &charData); err == nil {
+			if s.Elite >= 0 && s.Elite < len(charData.Phases) {
+				kfs := charData.Phases[s.Elite].AttributesKeyFrames
+				if len(kfs) > 0 && kfs[len(kfs)-1].Data.BaseAttackTime > 0 {
+					cfg.BaseAttackTime = kfs[len(kfs)-1].Data.BaseAttackTime
+				}
+			}
+		}
+	}
 
 	// 1. 解析第一天赋 (Group 0)
 	for _, t := range s.Talents {
@@ -256,6 +279,25 @@ func decodeAsclnRuntimeConfig(s *AsclnSourceSpec) (*AsclnRuntimeConfig, error) {
 
 	for k := range consumed {
 		cfg.ConsumedKeys = append(cfg.ConsumedKeys, k)
+	}
+
+	// 4. 若有技能范围改写，提取 range_table 相对格
+	if cfg.SkillRangeID != "" {
+		ranges, err := asclnRawRecords("range_table", cfg.SkillRangeID)
+		if err == nil && len(ranges[cfg.SkillRangeID]) > 0 {
+			var rf struct {
+				Grids []struct {
+					Row int `json:"row"`
+					Col int `json:"col"`
+				} `json:"grids"`
+			}
+			if err := json.Unmarshal(ranges[cfg.SkillRangeID], &rf); err == nil {
+				cfg.SkillRangeCells = make([][2]int, 0, len(rf.Grids))
+				for _, g := range rf.Grids {
+					cfg.SkillRangeCells = append(cfg.SkillRangeCells, [2]int{g.Col, g.Row})
+				}
+			}
+		}
 	}
 
 	return cfg, nil

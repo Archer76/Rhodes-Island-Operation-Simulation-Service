@@ -17,21 +17,17 @@ func asclnSimTick(ops []*operator, enemies []*enemy, dt, t float64, spec *Spec, 
 			continue
 		}
 
-		// 推进干员自身技能持续时间
+		// 推进干员自身技能持续时间与 S1 充能同步
+		if cfg.Slot == 1 {
+			rt.SyncS1Charges(op)
+		}
 		if op.skillActive {
 			rt.SkillActive = true
 		} else {
 			rt.SkillActive = false
 		}
 
-		// 检查第二天赋高台攻速加成应用
-		if cfg.T2Unlocked {
-			aspdBonus := cfg.T2AttackSpeed
-			if rt.AdjacentHighground {
-				aspdBonus += cfg.T2AttackSpeedAdd
-			}
-			_ = aspdBonus
-		}
+		// 第二天赋高台攻速加成由 asclnHandler.ModifyInterval 接入攻击间隔计算。
 
 		// 第一天赋 debuff 推进与 DoT 伤害跳字
 		currentAtk := op.atk()
@@ -89,6 +85,59 @@ func asclnSimTick(ops []*operator, enemies []*enemy, dt, t float64, spec *Spec, 
 					}
 					delete(rt.Debuffs, e.index)
 					break
+				}
+			}
+		}
+	}
+}
+
+// asclnResolveDeaths 在每帧结算期统一处理敌人击倒后的阿斯卡纶专属触发：
+// 1. 模组 Y Lv2/3 击倒带有第一天赋效果的敌人时回复生命；
+// 2. 技能二「恩赐」开启期间，攻击范围内地面敌人被击倒时向周围传播第一天赋效果。
+// 通过 HandledDeaths 保证同一名已死敌人在后续帧不会被重复结算，复活后重新开放。
+func asclnResolveDeaths(ops []*operator, enemies []*enemy, t float64, verdict *Verdict) {
+	for _, op := range ops {
+		if op == nil || op.spec.CharID != asclnCharID || op.asclnRuntime == nil {
+			continue
+		}
+		if !op.alive() {
+			continue
+		}
+		rt := op.asclnRuntime
+		cfg := rt.Config
+		if rt.HandledDeaths == nil {
+			rt.HandledDeaths = make(map[int]bool)
+		}
+		opRange := op.targetRange()
+		for _, e := range enemies {
+			if e == nil {
+				continue
+			}
+			if e.alive() {
+				delete(rt.HandledDeaths, e.index)
+				continue
+			}
+			if e.leaked || e.offMap {
+				rt.HandledDeaths[e.index] = true
+				continue
+			}
+			if rt.HandledDeaths[e.index] {
+				continue
+			}
+			rt.HandledDeaths[e.index] = true
+
+			if heal := rt.OnEnemyKilledByT1(e.index, op.maxHP()); heal > 0 {
+				op.heal(heal)
+			}
+			if op.skillActive && rt.SkillActive && cfg != nil && cfg.Slot == 2 && !e.spec.IsFlying {
+				cx, cy := e.cell()
+				if inCells(opRange, [2]int{cx, cy}) {
+					rt.TriggerS2CorpseExplosion(enemies, e.position)
+					if verdict != nil {
+						verdict.Events = append(verdict.Events, Event{
+							T: t, Kind: "ascln_s2_corpse_explosion", Who: op.spec.Name,
+						})
+					}
 				}
 			}
 		}

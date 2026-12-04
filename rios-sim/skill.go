@@ -179,6 +179,11 @@ func skillTickMode(ops []*operator, dt, t float64, spec *Spec, cost *float64, ve
 		if op.spec.CharID == oxiCharID && op.oxiRuntime != nil && op.oxiRuntime.Config != nil && op.oxiRuntime.Config.Slot == 2 {
 			want = false
 		}
+		// 阿斯卡纶 S1「追袭」为强击类多充能技能，技力攒至 SPCost×MaxCharge，
+		// 仅在出手时由 TryConsumeS1Attack 消耗一层充能并触发 2 连击。
+		if op.spec.CharID == asclnCharID && op.asclnRuntime != nil && op.asclnRuntime.Config != nil && op.asclnRuntime.Config.Slot == 1 {
+			want = false
+		}
 		if ready && want {
 			activate(op, t, spec, cost, verdict, false)
 		}

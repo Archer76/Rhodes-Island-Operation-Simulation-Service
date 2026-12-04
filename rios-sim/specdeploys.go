@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"strings"
 )
 
 // specdeploys.go：规格里的 `deploys` 那一串。
@@ -82,10 +83,26 @@ type DeployRow struct {
 	//: ★ 口径（博士 2026-09-24）：**`0` 不等于「不用技能」**——除了一二星干员是真的
 	//: 没有技能之外，0 都会选到**玩家的默认技能**；测试期间把 `0` 认定为 `1`。
 	//: 绑定发生在 `buildOperatorOut`（走 `OperatorSkillIDs` 把槽号映射成技能 id）。
-	Skill       int
-	Mastery     int
-	SkillLevel  int
-	WaitForCost bool
+	Skill              int
+	Mastery            int
+	SkillLevel         int
+	WaitForCost        bool
+	AdjacentHighground bool
+}
+
+func stageHasAdjacentHighground(stage *Stage, col, row int) bool {
+	if stage == nil || stage.Map.Tiles == nil {
+		return false
+	}
+	for _, n := range [4][2]int{{col, row - 1}, {col, row + 1}, {col - 1, row}, {col + 1, row}} {
+		nc, nr := n[0], n[1]
+		if nr >= 0 && nr < len(stage.Map.Tiles) && nc >= 0 && nc < len(stage.Map.Tiles[nr]) {
+			if strings.EqualFold(stage.Map.Tiles[nr][nc].Height, "HIGHLAND") {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // BuildDeployRows resolves loadouts in plan order without predicting dynamic DP.
@@ -95,6 +112,11 @@ func BuildDeployRows(plan PlayPlan, roster RosterRead,
 	return buildDeployRowsWithInputs(plan, roster, stage, nil)
 }
 func buildDeployRowsWithInputs(plan PlayPlan, roster RosterRead, stage *Stage, inputs *buildInputs) ([]DeployRow, error) {
+	if stage == nil && inputs != nil && (inputs.level != "" || inputs.path != "") {
+		if st, _, err := inputs.stageData(); err == nil {
+			stage = st
+		}
+	}
 	rows := make([]DeployRow, 0, len(plan.Deploys))
 	for i, d := range plan.Deploys {
 		e, err := ResolveLoadout(d, roster)
@@ -137,6 +159,7 @@ func buildDeployRowsWithInputs(plan PlayPlan, roster RosterRead, stage *Stage, i
 			PlanIdx: i, Operator: d.Operator, Position: d.Position,
 			Direction: d.Direction, Entry: e, Cost: cost, At: at,
 			AutoSkill: d.AutoSkill, Skill: slot, Mastery: mastery, SkillLevel: skillLevel, WaitForCost: d.Time == nil,
+			AdjacentHighground: stageHasAdjacentHighground(stage, d.Position[0], d.Position[1]),
 		})
 	}
 	// Preserve plan identity/order. Explicit deadlines are independent at runtime.
