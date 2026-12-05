@@ -33,9 +33,13 @@ type WangSourceSpec struct {
 	OperatorSkill       WangSourceLevel    `json:"operator_skill"`
 	TokenSkill          WangSourceLevel    `json:"token_skill"`
 	RawSlot             json.RawMessage    `json:"raw_slot"`
-	Module              *WangSourceLevel   `json:"module,omitempty"`
-	ModuleCandidates    []json.RawMessage  `json:"module_candidates,omitempty"`
-	SkillRangeAbsCells  [][2]int           `json:"skill_range_abs_cells,omitempty"`
+	Module                *WangSourceLevel  `json:"module,omitempty"`
+	ModuleCandidates      []json.RawMessage `json:"module_candidates,omitempty"`
+	SkillRangeAbsCells    [][2]int          `json:"skill_range_abs_cells,omitempty"`
+	MapKnown              bool              `json:"map_known,omitempty"`
+	DeployableMeleeCells  [][2]int          `json:"deployable_melee_cells,omitempty"`
+	DeployableRangedCells [][2]int          `json:"deployable_ranged_cells,omitempty"`
+	NonDeployGroundCells  [][2]int          `json:"non_deploy_ground_cells,omitempty"`
 	// Includes all talent candidates, all skill levels, token phases/skills and
 	// module phases, so locked evidence remains distinguishable from selected data.
 	Evidence    map[string]json.RawMessage `json:"evidence"`
@@ -116,7 +120,7 @@ func buildWangSourceSpec(st *OperatorStats, slot, skillLevel int) (*WangSourceSp
 			"s2_damage":          "seven-cell straight line or thirteen-cell cross",
 			"s3_trigger":         "enemy enters stone trigger range",
 			"s3_damage":          "thirteen-cell diamond",
-		}, Unresolved: []string{"s1 damage geometry pending verification", "event timing not established by raw source", "stone deployment via M-X1 PlayPlan.EntityDeploys pending"}}
+		}, Unresolved: []string{"s1 damage geometry pending verification", "event timing not established by raw source"}}
 	for _, records := range []map[string]json.RawMessage{chars, skills, modules, ranges} {
 		for id, raw := range records {
 			out.Evidence[id] = raw
@@ -282,43 +286,6 @@ func wangRemainingGapsFromSpec(source *WangSourceSpec, opName string, instance i
 			Level:    source.SkillLevel,
 			Instance: instance,
 			Reason:   "望的该黑板键没有运行期消费者；未消费即具名登记，不作静默忽略",
-		})
-	}
-	sourceID := "talent:0:0"
-	for _, t := range source.Talents {
-		if t.Group == 0 {
-			sourceID = fmt.Sprintf("talent:%d:%d", t.Group, t.Candidate)
-			break
-		}
-	}
-	gaps = append(gaps, mechanisms.Gap{
-		ID:         "wang.trap.deploy",
-		Status:     "unimplemented",
-		Source:     "talent",
-		Operator:   opName,
-		CharID:     wangCharID,
-		SourceID:   sourceID,
-		SourceName: "铸子",
-		Key:        "tokenKey",
-		RawValue:   wangTokenID,
-		Instance:   instance,
-		Reason:     "第一天赋「铸子」与棋子/跟子（token_10064_wang_stone1）依赖通用召唤物/装置落位框架（M-X1，PlayPlan.EntityDeploys）指定部署格位与活体落位；当前生产路径尚无M-X1落位入口，按零近似原则具名拒判",
-	})
-	if cfg.Slot == 3 {
-		gaps = append(gaps, mechanisms.Gap{
-			ID:         "wang.skill3.token_deploy",
-			Status:     "unimplemented",
-			Source:     "skill",
-			Operator:   opName,
-			CharID:     wangCharID,
-			SourceID:   source.OperatorSkill.ID,
-			SourceName: "天下劫",
-			Key:        "trigger_time",
-			RawValue:   cfg.Ammo,
-			Slot:       3,
-			Level:      source.SkillLevel,
-			Instance:   instance,
-			Reason:     "技能三「天下劫」依赖通用召唤物/装置框架（M-X1）支持开技溢出棋子自动落位、敌格部署与 PlayPlan.SkillStops 手动停技入口；当前生产路径尚无M-X1入口，按零近似原则具名拒判",
 		})
 	}
 	return gaps

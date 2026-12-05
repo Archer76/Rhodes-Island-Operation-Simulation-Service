@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"rios-sim/mechanisms"
+	"strings"
 	"testing"
 )
 
@@ -197,8 +198,8 @@ func TestWangSourceRulingsAndUnclaimedMechanisms(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if out.WangSource == nil || out.Skill != nil || out.Active != nil || len(out.Placeholders) == 0 {
-		t.Fatal("production source/gaps lost or ordinary buff remains")
+	if out.WangSource == nil || out.Skill != nil || out.Active != nil || len(out.Placeholders) != 0 {
+		t.Fatalf("expected WangSource zero placeholders after M-X1 close, got source=%v skill=%v active=%v placeholders=%+v", out.WangSource != nil, out.Skill, out.Active, out.Placeholders)
 	}
 	blob, err := json.Marshal(out)
 	if err != nil {
@@ -214,8 +215,19 @@ func TestWangSourceRulingsAndUnclaimedMechanisms(t *testing.T) {
 	battle := deploymentPrimitiveSpec(1)
 	battle.Operators = []OperatorSpec{op}
 	v, err := runSim(battle)
+	if err != nil || v == nil {
+		t.Fatalf("clean Wang spec expected to pass runSim, got v=%v err=%v", v, err)
+	}
+	// Injecting an unknown key into WangSource must still trigger IncompleteError.
+	badOp := op
+	badSrc := *op.WangSource
+	badSrc.OperatorSkill.Raw = json.RawMessage(strings.Replace(string(badSrc.OperatorSkill.Raw), `"blackboard":[`, `"blackboard":[{"key":"unclaimed_wang_key","value":1},`, 1))
+	badOp.WangSource = &badSrc
+	badBattle := deploymentPrimitiveSpec(1)
+	badBattle.Operators = []OperatorSpec{badOp}
+	vBad, errBad := runSim(badBattle)
 	var incomplete *mechanisms.IncompleteError
-	if v != nil || !errors.As(err, &incomplete) {
-		t.Fatalf("source spec falsely produced verdict: %v/%v", v, err)
+	if vBad != nil || !errors.As(errBad, &incomplete) {
+		t.Fatalf("unknown-key Wang spec falsely produced verdict: %v/%v", vBad, errBad)
 	}
 }

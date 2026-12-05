@@ -576,11 +576,10 @@ func operatorMechanismGapsWithInputs(r DeployRow, st *OperatorStats, talents []r
 		}
 		gaps = mechanisms.Merge(gaps, skillGaps)
 	}
-	gaps = filterConsumedOperatorGaps(r.Entry.CharID, gaps)
-	return gaps, nil
+	return filterConsumedOperatorGaps(r.Entry.CharID, st.Module, slot, gaps), nil
 }
 
-func filterConsumedOperatorGaps(charID string, gaps []mechanisms.Gap) []mechanisms.Gap {
+func filterConsumedOperatorGaps(charID, module string, slot int, gaps []mechanisms.Gap) []mechanisms.Gap {
 	if len(gaps) == 0 {
 		return gaps
 	}
@@ -598,6 +597,53 @@ func filterConsumedOperatorGaps(charID string, gaps []mechanisms.Gap) []mechanis
 		out := gaps[:0]
 		for _, g := range gaps {
 			if wisdelConsumedGap(g) {
+				continue
+			}
+			out = append(out, g)
+		}
+		return out
+	case radianCharID:
+		out := gaps[:0]
+		for _, g := range gaps {
+			if g.ID == "trait.summon_entity" || g.ID == "talent.summon_entity" || g.ID == "skill.summon_entity" {
+				continue
+			}
+			out = append(out, g)
+		}
+		return out
+	case wangCharID:
+		consumedIDs := map[string]bool{
+			"trait.trap_placement":                                     true,
+			"talent.summon_entity":                                     true,
+			"skill.summon_entity":                                      true,
+			"talent.blackboard.cnt":                                    true,
+			"talent.blackboard.attack@max_spawn_cnt":                   true,
+			"talent.blackboard.max_cnt":                                true,
+			"talent.blackboard.interval":                               true,
+			"talent.blackboard.attack@per_atk_scale":                   true,
+			"talent.blackboard.attack@per_magic_resist_penetrate_fixed": true,
+			"talent.blackboard.attack@max_trigger_cnt":                 true,
+			"skill.blackboard.cnt":                                     true,
+			"skill.blackboard.attack@atk_scale":                        true,
+			"skill.blackboard.attack@sluggish":                         true,
+			"skill.blackboard.attack@move_speed":                       true,
+			"skill.blackboard.attack@duration":                         true,
+			"skill.blackboard.display_move_speed":                      true,
+			"skill.blackboard.trigger_time":                            true,
+			"skill.blackboard.atk_scale":                               true,
+			"skill.blackboard.ammo_discard_limit_count":                true,
+		}
+		if slot == 3 {
+			consumedIDs["skill.range_override"] = true
+		}
+		if module == wangModuleID {
+			consumedIDs["module.token_attribute.cost"] = true
+			consumedIDs["module.token_attribute.max_deploy_count"] = true
+			consumedIDs["module.wang_non_panel"] = true
+		}
+		out := gaps[:0]
+		for _, g := range gaps {
+			if consumedIDs[g.ID] {
 				continue
 			}
 			out = append(out, g)

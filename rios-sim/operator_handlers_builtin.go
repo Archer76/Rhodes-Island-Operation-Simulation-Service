@@ -125,9 +125,15 @@ func (wangHandler) BuildSource(out *OperatorOut, st *OperatorStats, row DeployRo
 	if err != nil {
 		return err
 	}
-	if src != nil && src.Slot == 3 {
-		if err := attachWangSkillRange(src, row.Direction, row.Position); err != nil {
-			return fmt.Errorf("%s（%s）的技能范围：%v", row.Operator, row.Entry.CharID, err)
+	if src != nil {
+		src.MapKnown = row.MapKnown
+		src.DeployableMeleeCells = append([][2]int(nil), row.DeployableMeleeCells...)
+		src.DeployableRangedCells = append([][2]int(nil), row.DeployableRangedCells...)
+		src.NonDeployGroundCells = append([][2]int(nil), row.NonDeployGroundCells...)
+		if src.Slot == 3 {
+			if err := attachWangSkillRange(src, row.Direction, row.Position); err != nil {
+				return fmt.Errorf("%s（%s）的技能范围：%v", row.Operator, row.Entry.CharID, err)
+			}
 		}
 	}
 	out.WangSource = src
@@ -180,6 +186,12 @@ func (wangHandler) OnSkillDeactivate(op *operator) {
 		return
 	}
 	op.wangState.StopSkill(op)
+}
+func (wangHandler) OnEntityDeploy(ctx *EntityDeployContext, owner *operator, req EntityDeploySpec) (bool, error) {
+	if owner == nil || owner.wangState == nil {
+		return false, nil
+	}
+	return owner.wangState.DeployStoneBatch(ctx, owner, req)
 }
 
 type chen3Handler struct{}
@@ -1458,6 +1470,11 @@ type radianHandler struct{}
 func (radianHandler) CharID() string { return radianCharID }
 func (radianHandler) BuildSource(out *OperatorOut, st *OperatorStats, row DeployRow, skillLevel int) error {
 	src, err := buildRadianSourceSpec(st, row.Skill, skillLevel)
+	if src != nil {
+		src.MapKnown = row.MapKnown
+		src.DeployableMeleeCells = append([][2]int(nil), row.DeployableMeleeCells...)
+		src.DeployableRangedCells = append([][2]int(nil), row.DeployableRangedCells...)
+	}
 	out.RadianSource = src
 	return err
 }
@@ -1551,6 +1568,116 @@ func (radianHandler) OnHitEnemy(op *operator, target *enemy, dealt, t float64, e
 	if (op.skillActive || st.SkillActive) && cfg.Slot == 3 {
 		applyRadianS3Debuffs(target, cfg)
 	}
+}
+func (radianHandler) OnEntityDeploy(ctx *EntityDeployContext, owner *operator, req EntityDeploySpec) (bool, error) {
+	if ctx == nil || owner == nil || owner.radianState == nil {
+		return false, nil
+	}
+	st := owner.radianState
+	cfg := st.Deployment.Config
+	who := cfg.TokenKey
+	switch cfg.Slot {
+	case 1:
+		who = "戴乌"
+	case 2:
+		who = "鳞地"
+	case 3:
+		who = "棱镜塔"
+	}
+	if req.TokenKey != "" && req.TokenKey != cfg.TokenKey {
+		ctx.RecordRejection(req.TokenKey, fmt.Sprintf("电弧当前技能槽 %d 仅允许部署 %s", cfg.Slot, cfg.TokenKey))
+		return true, nil
+	}
+	if ctx.T < st.Deployment.NextDeploy {
+		ctx.RecordRejection(who, fmt.Sprintf("召唤塔部署冷却中（%.2fs）", st.Deployment.NextDeploy))
+		return true, nil
+	}
+	if st.Deployment.Inventory <= 0 {
+		ctx.RecordRejection(who, "召唤物库存不足")
+		return true, nil
+	}
+	if len(st.Deployment.ActiveTokens()) >= cfg.FieldMax {
+		ctx.RecordRejection(who, fmt.Sprintf("场上电弧召唤物已达同时上限（%d）", cfg.FieldMax))
+		return true, nil
+	}
+	const tokenSlots = 1
+	if !ctx.CanOccupySlots(tokenSlots) {
+		ctx.RecordRejection(who, fmt.Sprintf("部署位已满（同时上限 %d，需要 %d）", ctx.Spec.DeployLimit, tokenSlots))
+		return true, nil
+	}
+	src := owner.spec.RadianSource
+	var ops []*operator
+	if ctx.Ops != nil {
+		ops = *ctx.Ops
+	}
+	isMelee := src != nil && inCells(src.DeployableMeleeCells, req.Position)
+	isRanged := src != nil && inCells(src.DeployableRangedCells, req.Position)
+	cell := RadianDeploymentCell{
+		Position:       req.Position,
+		MapKnown:       src != nil && src.MapKnown,
+		Deployable:     isMelee || isRanged,
+		OccupancyKnown: ctx.Ops != nil,
+		RoleOccupied:   roleOccupiedAt(ops, req.Position),
+		IsHighland:     isRanged && (cfg.Slot == 3 || !isMelee),
+	}
+	if err := st.Deployment.CheckDeployable(cell); err != nil {
+		ctx.RecordRejection(who, err.Error())
+		return true, nil
+	}
+	costNeed := int(math.Round(cfg.TokenCost))
+	if costNeed <= 0 && req.Cost > 0 {
+		costNeed = req.Cost
+	}
+	if costNeed > 0 && ctx.AvailableCost() < float64(costNeed) {
+		ctx.RecordCostDenied(who, costNeed)
+		return true, nil
+	}
+	dir := RadianDirection(req.Direction)
+	if dir != RadianDirRight && dir != RadianDirLeft && dir != RadianDirUp && dir != RadianDirDown {
+		dir = RadianDirRight
+	}
+	tok, err := st.Deployment.DeployToken(ctx.T, cell, dir, nil)
+	if err != nil {
+		ctx.RecordRejection(who, err.Error())
+		return true, nil
+	}
+	if costNeed > 0 && !ctx.SpendCost(costNeed) {
+		st.Deployment.Inventory++
+		tok.Alive = false
+		ctx.RecordCostDenied(who, costNeed)
+		return true, nil
+	}
+	dmgType := "PHYSICAL"
+	if cfg.Slot == 3 {
+		dmgType = "MAGIC"
+	}
+	tokSpec := OperatorSpec{
+		CharID:         cfg.TokenKey,
+		Name:           tok.Name,
+		Cell:           req.Position,
+		MaxHP:          tok.MaxHp,
+		ATK:            tok.Atk,
+		DEF:            tok.Def,
+		RES:            tok.MagicResistance,
+		BlockCnt:       tok.BlockCnt,
+		AttackInterval: 0, // 由 radianSimTick 统一驱动召唤塔攻击与技能联动
+		DamageType:     dmgType,
+		DeployCost:     costNeed,
+		Range:          radianTokenRangeCells(tok),
+	}
+	summon, err := ctx.SpawnSummon(owner, tokSpec, tokenSlots, costNeed)
+	if err != nil {
+		return true, err
+	}
+	tok.Unit = summon
+	summon.radianToken = tok
+	if ctx.Ops != nil {
+		dismissWangProjectileAt(*ctx.Ops, req.Position)
+	}
+	ctx.RecordEvent("entity_deploy", tok.Name)
+	trace("RADIAN-ENTITY-DEPLOY t=%.4f owner=%s token=%s id=%d cell=%d,%d dir=%s cost=%d inv=%d",
+		ctx.T, owner.spec.Name, cfg.TokenKey, tok.ID, req.Position[0], req.Position[1], dir, costNeed, st.Deployment.Inventory)
+	return true, nil
 }
 
 type dminonHandler struct{}

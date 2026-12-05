@@ -10,7 +10,7 @@ import (
 	"testing"
 )
 
-func wangBuildSpecForTest(t *testing.T, elite, level, pot, slot, mainSkillLvl int, mastery map[string]int, mod string, modLvl int, maxTime float64, autoSkill bool, skillUses []float64, retreats []map[string]any) Spec {
+func wangBuildPlanSpecForTest(t *testing.T, elite, level, pot, slot, mainSkillLvl int, mastery map[string]int, mod string, modLvl int, maxTime float64, pos [2]int, dir string, autoSkill bool, skillUses []float64, retreats []map[string]any, entityDeploys []map[string]any, skillStops []map[string]any) Spec {
 	t.Helper()
 	chdirRepoRootForData(t)
 	entry := map[string]any{
@@ -38,8 +38,8 @@ func wangBuildSpecForTest(t *testing.T, elite, level, pot, slot, mainSkillLvl in
 		"deploys": []map[string]any{
 			{
 				"operator":   "望",
-				"position":   []int{3, 5},
-				"direction":  "Right",
+				"position":   []int{pos[0], pos[1]},
+				"direction":  dir,
 				"skill":      slot,
 				"auto_skill": autoSkill,
 				"time":       0.0,
@@ -58,6 +58,12 @@ func wangBuildSpecForTest(t *testing.T, elite, level, pot, slot, mainSkillLvl in
 	}
 	if len(retreats) > 0 {
 		planObj["retreats"] = retreats
+	}
+	if len(entityDeploys) > 0 {
+		planObj["entity_deploys"] = entityDeploys
+	}
+	if len(skillStops) > 0 {
+		planObj["skill_stops"] = skillStops
 	}
 	planBlob, err := json.Marshal(planObj)
 	if err != nil {
@@ -90,16 +96,8 @@ func wangBuildSpecForTest(t *testing.T, elite, level, pot, slot, mainSkillLvl in
 	return spec
 }
 
-// wangStripMX1ForIsolatedSim 仅用于测试副本隔离验证本体攻防与运行期闭环，
-// 不得用于生产门禁绕过（生产下 M-X1 棋子/陷阱落位由 wangRemainingGapsFromSpec 强制拦截）。
-func wangStripMX1ForIsolatedSim(t *testing.T, spec *Spec) {
-	t.Helper()
-	if spec == nil || len(spec.Operators) == 0 || spec.Operators[0].WangSource == nil {
-		t.Fatal("invalid wang spec")
-	}
-	spec.Placeholders = nil
-	spec.Operators[0].Placeholders = nil
-	spec.Operators[0].WangSource.ConsumerImplemented = false
+func wangBuildSpecForTest(t *testing.T, elite, level, pot, slot, mainSkillLvl int, mastery map[string]int, mod string, modLvl int, maxTime float64, autoSkill bool, skillUses []float64, retreats []map[string]any) Spec {
+	return wangBuildPlanSpecForTest(t, elite, level, pot, slot, mainSkillLvl, mastery, mod, modLvl, maxTime, [2]int{3, 5}, "Right", autoSkill, skillUses, retreats, nil, nil)
 }
 
 func hasWangGapID(gaps []mechanisms.Gap, id string) bool {
@@ -173,47 +171,30 @@ func TestWangAmmoAccountingUnified(t *testing.T) {
 	}
 }
 
-// TestWangGapGateAndMX1Rejection 验证 wangHandler.RemainingGaps 与生产门禁：
-// 1) BuildSpecFull -> runSim 对所有槽位均按 M-X1 具名拒判（即便清空通用 Placeholders 亦不放行）；
-// 2) 配置解码错误（wang.config.decode）与未知黑板键（wang.unknown_key.*）精确登记。
-func TestWangGapGateAndMX1Rejection(t *testing.T) {
+// TestWangGapGateZeroPassThroughAndUnknownKeyAudit 验证 wangHandler.RemainingGaps 与生产门禁：
+// 1) BuildSpecFull -> runSim 对所有槽位（含 E2+Mod3）零缺口直通，不返回 IncompleteError；
+// 2) 未放宽其他未审干员（如令）的 summon_entity 门禁；
+// 3) 配置解码错误（wang.config.decode）与未知黑板键（wang.unknown_key.*）精确登记并阻断 runSim。
+func TestWangGapGateZeroPassThroughAndUnknownKeyAudit(t *testing.T) {
 	for _, tc := range []struct {
-		elite, level, slot int
-		wantS3Gap          bool
+		elite, level, pot, slot int
+		mod                     string
+		modLvl                  int
 	}{
-		{0, 50, 1, false},
-		{1, 60, 2, false},
-		{2, 60, 3, true},
+		{0, 50, 1, 1, "", 0},
+		{1, 60, 1, 2, "", 0},
+		{2, 60, 1, 3, "", 0},
+		{2, 90, 5, 3, wangModuleID, 3},
 	} {
-		spec := wangBuildSpecForTest(t, tc.elite, tc.level, 1, tc.slot, 7, nil, "", 0, 5.0, false, nil, nil)
-		if spec.Operators[0].WangSource == nil || !spec.Operators[0].WangSource.ConsumerImplemented {
-			t.Fatalf("E%dS%d expected WangSource.ConsumerImplemented=true", tc.elite, tc.slot)
+		spec := wangBuildSpecForTest(t, tc.elite, tc.level, tc.pot, tc.slot, 7, nil, tc.mod, tc.modLvl, 5.0, false, nil, nil)
+		if spec.Operators[0].WangSource == nil || !spec.Operators[0].WangSource.ConsumerImplemented || !spec.Operators[0].WangSource.MapKnown {
+			t.Fatalf("E%dS%d expected WangSource ConsumerImplemented & MapKnown", tc.elite, tc.slot)
 		}
-		if v, err := runSim(&spec); v != nil {
-			t.Fatalf("E%dS%d expected IncompleteError, got verdict=%+v err=%v", tc.elite, tc.slot, v, err)
-		} else {
-			var inc *mechanisms.IncompleteError
-			if !errors.As(err, &inc) || !hasWangGapID(inc.Placeholders, "wang.trap.deploy") {
-				t.Fatalf("E%dS%d expected wang.trap.deploy in %v", tc.elite, tc.slot, err)
-			}
-			if tc.wantS3Gap && !hasWangGapID(inc.Placeholders, "wang.skill3.token_deploy") {
-				t.Fatalf("E2S3 expected wang.skill3.token_deploy in %+v", inc.Placeholders)
-			}
+		if len(spec.Operators[0].Placeholders) != 0 || len(spec.Placeholders) != 0 {
+			t.Fatalf("E%dS%d expected 0 Placeholders after M-X1 close, got op=%+v spec=%+v", tc.elite, tc.slot, spec.Operators[0].Placeholders, spec.Placeholders)
 		}
-
-		// 清空通用 Placeholders 后仍必须由 wangHandler.RemainingGaps 拦截
-		spec.Placeholders = nil
-		spec.Operators[0].Placeholders = nil
-		if _, err := runSim(&spec); err == nil {
-			t.Fatalf("E%dS%d bypassed RemainingGaps after clearing Placeholders", tc.elite, tc.slot)
-		} else {
-			var inc *mechanisms.IncompleteError
-			if !errors.As(err, &inc) || !hasWangGapID(inc.Placeholders, "wang.trap.deploy") {
-				t.Fatalf("E%dS%d expected wang.trap.deploy after clearing Placeholders, got %v", tc.elite, tc.slot, err)
-			}
-			if tc.wantS3Gap && !hasWangGapID(inc.Placeholders, "wang.skill3.token_deploy") {
-				t.Fatalf("E2S3 expected wang.skill3.token_deploy after clearing Placeholders, got %+v", inc.Placeholders)
-			}
+		if v, err := runSim(&spec); err != nil || v == nil {
+			t.Fatalf("E%dS%d expected zero-gap runSim pass, got verdict=%+v err=%v", tc.elite, tc.slot, v, err)
 		}
 	}
 
@@ -230,6 +211,16 @@ func TestWangGapGateAndMX1Rejection(t *testing.T) {
 	unkSrc.OperatorSkill.Raw = json.RawMessage(strings.Replace(rawStr, `"blackboard":[`, `"blackboard":[{"key":"mystery_wang_key","value":42},`, 1))
 	if gaps := wangRemainingGapsFromSpec(&unkSrc, "望", 0); !hasWangGapID(gaps, "wang.unknown_key.mystery_wang_key") {
 		t.Fatalf("expected wang.unknown_key.mystery_wang_key, got %+v", gaps)
+	}
+	specUnk := spec
+	specUnk.Operators[0].WangSource = &unkSrc
+	if v, err := runSim(&specUnk); v != nil {
+		t.Fatalf("expected runSim to reject wang.unknown_key.mystery_wang_key, got v=%+v err=%v", v, err)
+	} else {
+		var inc *mechanisms.IncompleteError
+		if !errors.As(err, &inc) || !hasWangGapID(inc.Placeholders, "wang.unknown_key.mystery_wang_key") {
+			t.Fatalf("expected IncompleteError with wang.unknown_key.mystery_wang_key, got %v", err)
+		}
 	}
 }
 
@@ -251,7 +242,6 @@ func TestWangProductionBodyCombatNoDoubleBuffAndKillAccounting(t *testing.T) {
 		t.Fatalf("expected Mod3 +150 MaxHP over Mod0, got mod0=%v mod3=%v", specNoMod.Operators[0].MaxHP, specMod3.Operators[0].MaxHP)
 	}
 
-	wangStripMX1ForIsolatedSim(t, &specMod3)
 	opSpec := specMod3.Operators[0]
 	enemyDEF := 100.0
 	perHit := resolveDamage(opSpec.ATK, "PHYSICAL", 1.0, enemyDEF, 0, 0)
@@ -471,5 +461,171 @@ func TestWangProductionS1DOTS2SlowS3AOEAndExitCleanup(t *testing.T) {
 	}
 	if math.Abs(v3.DamageDealt-wantS3) > 1e-6 || math.Abs((10000-diag.hp)-wantS3) > 1e-6 {
 		t.Fatalf("S3 diamond AOE mismatch: dealt=%v want=%v", v3.DamageDealt, wantS3)
+	}
+}
+
+// TestWangEntityDeploysS1S2S3AndAmmoLifecycleEndToEnd 通过 PlayPlan.EntityDeploys + PlayPlan.SkillStops ->
+// BuildSpecFull -> runSim 验证望棋子/跟子（deploySlots=0）、S1 DoT/停顿、S2 减速与离场清理、
+// S3 开技溢出部署、1+4 弹药扣减、弹药归零自动停技及 SkillStops 手动停技退还弹药闭环。
+func TestWangEntityDeploysS1S2S3AndAmmoLifecycleEndToEnd(t *testing.T) {
+	chdirRepoRootForData(t)
+
+	// 1. S1 取势：DeployLimit=1 下仍可落子（deploySlots=0）+ 敌格落子拒收 + 棋子与跟子连线触发 DoT 击杀
+	s1Entities := []map[string]any{
+		{"owner": "望", "position": []int{2, 2}, "time": 0.2}, // (2,2) 有地面靶 -> 常态拒收
+		{"owner": "望", "position": []int{4, 2}, "time": 0.5}, // (4,2) 合法落子 + 相邻生成跟子成线
+	}
+	specS1 := wangBuildPlanSpecForTest(t, 2, 90, 5, 1, 7, map[string]int{"skchr_wang_1": 3}, wangModuleID, 3, 6.0, [2]int{3, 5}, "Right", true, nil, nil, s1Entities, nil)
+	specS1.DeployLimit = 1 // 仅容望本人 1 部署位；棋子 deploySlots=0 不应被拦
+	specS1.Spawns = []SpawnSpec{
+		{
+			EnemyID: "wang_s1_blocker", Name: "S1拒收靶", Time: 0.0, HP: 1e6, RES: 50, MoveSpeed: 0,
+			Legs:            []LegSpec{{Kind: "static", Points: [][2]float64{{2, 2}}}},
+			CountVisibility: &CountVisibility{Hidden: false, Camouflage: false},
+		},
+		{
+			EnemyID: "wang_s1_kill", Name: "S1踩子靶", Time: 1.0, HP: 500, RES: 50, MoveSpeed: 0,
+			Legs:            []LegSpec{{Kind: "static", Points: [][2]float64{{4, 2}}}},
+			CountVisibility: &CountVisibility{Hidden: false, Camouflage: false},
+		},
+	}
+	vS1, err := runSim(&specS1)
+	if err != nil {
+		t.Fatalf("runSim Wang S1 EntityDeploys failed: %v", err)
+	}
+	if len(eventsOf(vS1, "entity_deploy", "棋子")) != 1 || len(vS1.DeployRejected) != 1 {
+		t.Fatalf("expected 1 棋子 deployed (deploySlots=0 under DeployLimit=1) and 1 enemy-tile rejection, events=%+v rejected=%+v",
+			vS1.Events, vS1.DeployRejected)
+	}
+	if vS1.Kills != 1 || vS1.DamageDealt <= 0 {
+		t.Fatalf("expected S1 stone DoT kill, got kills=%d dealt=%.1f", vS1.Kills, vS1.DamageDealt)
+	}
+
+	// 2. S2 连星：通过 EntityDeploys 落子触发 AOE + 减速，撤退后清理
+	s2Entities := []map[string]any{
+		{"owner": "望", "position": []int{4, 2}, "time": 0.5},
+	}
+	s2Retreats := []map[string]any{
+		{"operator": "望", "time": 3.0},
+	}
+	specS2 := wangBuildPlanSpecForTest(t, 2, 90, 5, 2, 7, map[string]int{"skchr_wang_2": 3}, wangModuleID, 3, 5.0, [2]int{3, 5}, "Right", true, nil, s2Retreats, s2Entities, nil)
+	specS2.Spawns = []SpawnSpec{
+		{
+			EnemyID: "wang_s2_target", Name: "S2踩子靶", Time: 1.0, HP: 1200, RES: 50, MoveSpeed: 0,
+			Legs:            []LegSpec{{Kind: "static", Points: [][2]float64{{4, 2}}}},
+			CountVisibility: &CountVisibility{Hidden: false, Camouflage: false},
+		},
+		{
+			EnemyID: "wang_s2_keeper", Name: "S2留场靶", Time: 0.0, HP: 1e6, RES: 50, MoveSpeed: 0,
+			Legs:            []LegSpec{{Kind: "static", Points: [][2]float64{{0, 0}}}},
+			CountVisibility: &CountVisibility{Hidden: false, Camouflage: false},
+		},
+	}
+	vS2, err := runSim(&specS2)
+	if err != nil {
+		t.Fatalf("runSim Wang S2 EntityDeploys failed: %v", err)
+	}
+	if len(eventsOf(vS2, "entity_deploy", "棋子")) != 1 || vS2.Kills != 1 || len(eventsOf(vS2, "retreat", "望")) != 1 {
+		t.Fatalf("expected S2 stone kill and owner retreat, kills=%d events=%+v", vS2.Kills, vS2.Events)
+	}
+
+	// 3. S3 天下劫：
+	// 3a) 开技溢出自动部署（Count=6 + Replenish=8 - Max=8 => 溢出 6 枚）
+	s3OverflowEntities := []map[string]any{
+		{"owner": "望", "position": []int{4, 3}, "time": 1.0}, // 库存 7->6
+	}
+	specS3Overflow := wangBuildPlanSpecForTest(t, 2, 90, 5, 3, 7, map[string]int{"skchr_wang_3": 3}, wangModuleID, 3, 13.0, [2]int{3, 5}, "Up", true, nil, nil, s3OverflowEntities, nil)
+	specS3Overflow.Spawns = []SpawnSpec{
+		{
+			EnemyID: "wang_s3_ov_target", Name: "溢出靶", Time: 0.0, HP: 1e6, RES: 50, MoveSpeed: 0,
+			Legs:            []LegSpec{{Kind: "static", Points: [][2]float64{{2, 2}}}},
+			CountVisibility: &CountVisibility{Hidden: false, Camouflage: false},
+		},
+	}
+	vS3Ov, err := runSim(&specS3Overflow)
+	if err != nil {
+		t.Fatalf("runSim Wang S3 overflow failed: %v", err)
+	}
+	if len(eventsOf(vS3Ov, "wang_s3_overflow", "望")) != 6 {
+		t.Fatalf("expected 6 S3 opening overflow placements (6+8-8=6), got events=%+v", vS3Ov.Events)
+	}
+
+	// 3b) S3 1+4 与实际落位跟子等量消耗 20 发弹药，耗尽自动停技（停技后敌格落子恢复拒收）
+	s3FullEntities := []map[string]any{
+		{"owner": "望", "position": []int{4, 2}, "time": 0.5},
+		{"owner": "望", "position": []int{4, 3}, "time": 2.6},
+		{"owner": "望", "position": []int{4, 2}, "time": 4.7},
+		{"owner": "望", "position": []int{4, 3}, "time": 6.8},
+		{"owner": "望", "position": []int{4, 2}, "time": 8.9},
+		{"owner": "望", "position": []int{4, 3}, "time": 11.0}, // 开技前消耗 6 枚库存（余 1 枚，不占满跟子上限）
+		{"owner": "望", "position": []int{2, 2}, "time": 13.0}, // S3 第 1 子（敌格 (2,2) 在 4-12 范围内，1+4 => Ammo 20->16）
+		{"owner": "望", "position": []int{2, 3}, "time": 15.5}, // S3 第 2 子（Ammo 16->13）
+		{"owner": "望", "position": []int{1, 3}, "time": 18.0}, // S3 第 3 子（Ammo 13->9）
+		{"owner": "望", "position": []int{4, 2}, "time": 20.5}, // S3 第 4 子（Ammo 9->6）
+		{"owner": "望", "position": []int{4, 3}, "time": 23.0}, // S3 第 5 子（Ammo 6->3）
+		{"owner": "望", "position": []int{2, 2}, "time": 25.5}, // S3 第 6 子（Ammo 3->1）
+		{"owner": "望", "position": []int{4, 2}, "time": 28.0}, // S3 第 7 子（Ammo 1->0，技3自动结束）
+		{"owner": "望", "position": []int{2, 2}, "time": 30.5}, // 技3已结束，再尝试在敌格 (2,2) 落子必拒收！
+	}
+	specS3Full := wangBuildPlanSpecForTest(t, 2, 90, 5, 3, 7, map[string]int{"skchr_wang_3": 3}, wangModuleID, 3, 32.0, [2]int{3, 5}, "Up", true, nil, nil, s3FullEntities, nil)
+	specS3Full.Spawns = []SpawnSpec{
+		{
+			EnemyID: "wang_s3_enemy_tile", Name: "敌格靶", Time: 0.0, HP: 1e6, RES: 50, MoveSpeed: 0,
+			Legs:            []LegSpec{{Kind: "static", Points: [][2]float64{{2, 2}}}},
+			CountVisibility: &CountVisibility{Hidden: false, Camouflage: false},
+		},
+		{
+			EnemyID: "wang_s3_enemy_clear", Name: "清格靶", Time: 0.0, HP: 1e6, RES: 50, MoveSpeed: 0,
+			Legs:            []LegSpec{{Kind: "static", Points: [][2]float64{{5, 3}}}},
+			CountVisibility: &CountVisibility{Hidden: false, Camouflage: false},
+		},
+	}
+	vS3Full, err := runSim(&specS3Full)
+	if err != nil {
+		t.Fatalf("runSim Wang S3 full ammo lifecycle failed: %v", err)
+	}
+	if len(eventsOf(vS3Full, "entity_deploy", "棋子")) != 13 {
+		t.Fatalf("expected 13 successful manual stone deploys (6 pre-S3 + 7 in-S3 consuming 20 ammo), got %d events=%+v rejected=%+v costDenied=%+v",
+			len(eventsOf(vS3Full, "entity_deploy", "棋子")), vS3Full.Events, vS3Full.DeployRejected, vS3Full.CostDenied)
+	}
+	if len(vS3Full.DeployRejected) != 1 {
+		t.Fatalf("expected post-S3 enemy-tile deploy at t=30.5 to be rejected after 20 ammo exhausted, got %+v", vS3Full.DeployRejected)
+	}
+	if vS3Full.DamageDealt <= 0 {
+		t.Fatalf("expected S3 diamond AOE damage against 敌格靶, got %.1f", vS3Full.DamageDealt)
+	}
+
+	// 4. S3 提前手动停技（SkillStops）+ 费用不足记账（CostDenied）
+	s3StopEntities := []map[string]any{
+		{"owner": "望", "position": []int{4, 2}, "time": 13.0}, // Ammo 20->16
+		{"owner": "望", "position": []int{2, 3}, "time": 15.5}, // Ammo 16->12
+		{"owner": "望", "position": []int{2, 2}, "time": 18.0}, // SkillStops 已于 t=17.0 关闭 S3 -> 敌格拒收！
+	}
+	s3Stops := []map[string]any{
+		{"operator": "望", "time": 17.0},
+	}
+	specS3Stop := wangBuildPlanSpecForTest(t, 2, 90, 5, 3, 7, map[string]int{"skchr_wang_3": 3}, wangModuleID, 3, 20.0, [2]int{3, 5}, "Up", true, nil, nil, s3StopEntities, s3Stops)
+	specS3Stop.Spawns = specS3Full.Spawns[:1]
+	vS3Stop, err := runSim(&specS3Stop)
+	if err != nil {
+		t.Fatalf("runSim Wang S3 SkillStops failed: %v", err)
+	}
+	if len(eventsOf(vS3Stop, "skill_stop", "望")) != 1 {
+		t.Fatalf("expected 1 skill_stop event for 望, got %+v", vS3Stop.Events)
+	}
+	if len(vS3Stop.DeployRejected) != 1 {
+		t.Fatalf("expected post-SkillStop enemy-tile deploy at t=18.0 rejected, got %+v", vS3Stop.DeployRejected)
+	}
+
+	// 费用不足记账（Mod3 棋子 2 费，给 1 费余量）
+	specCost := wangBuildPlanSpecForTest(t, 2, 90, 5, 1, 7, map[string]int{"skchr_wang_1": 3}, wangModuleID, 3, 2.0, [2]int{3, 5}, "Right", false, nil, nil, s1Entities[1:], nil)
+	specCost.CostInit = float64(specCost.Deploys[0].Cost + 1)
+	specCost.CostTime = 0
+	vCost, err := runSim(&specCost)
+	if err != nil {
+		t.Fatalf("runSim Wang CostDenied failed: %v", err)
+	}
+	if len(vCost.CostDenied) != 1 || len(eventsOf(vCost, "entity_deploy", "棋子")) != 0 {
+		t.Fatalf("expected 1 CostDenied and 0 棋子 deploys, got costDenied=%+v events=%+v", vCost.CostDenied, vCost.Events)
 	}
 }

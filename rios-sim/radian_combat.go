@@ -83,10 +83,22 @@ func (c *RadianCombatState) EffectiveTokenStats(t *RadianTokenEntity) (atk, def,
 
 // NotifyTokenRemoval 处理召唤物离场（被击倒/撤退）
 func (c *RadianCombatState) NotifyTokenRemoval(t *RadianTokenEntity, availableSquadDeploySlots *int) {
-	if !t.Alive {
+	if t == nil || !t.Alive {
 		return
 	}
 	t.Alive = false
+	t.BarrierHp = 0
+	if t.Unit != nil && t.Unit.alive() {
+		var tm float64
+		var v *Verdict
+		if t.Unit.sim != nil {
+			if t.Unit.sim.time != nil {
+				tm = *t.Unit.sim.time
+			}
+			v = t.Unit.sim.verdict
+		}
+		t.Unit.dismissSummonOnOwnerExit(tm, v)
+	}
 
 	// 返还团队部署位
 	if availableSquadDeploySlots != nil {
@@ -157,6 +169,20 @@ func (c *RadianCombatState) AbsorbOwnerDamage(dmg float64) float64 {
 	}
 	rem := dmg - c.BarrierHp
 	c.BarrierHp = 0
+	return rem
+}
+
+// absorbRadianTokenDamage 尝试用 S1 屏障吸收电弧召唤塔受到的伤害，返回扣除屏障后剩余伤害。
+func absorbRadianTokenDamage(t *RadianTokenEntity, dmg float64) float64 {
+	if t == nil || t.BarrierHp <= 0 || dmg <= 0 {
+		return dmg
+	}
+	if t.BarrierHp >= dmg {
+		t.BarrierHp -= dmg
+		return 0
+	}
+	rem := dmg - t.BarrierHp
+	t.BarrierHp = 0
 	return rem
 }
 

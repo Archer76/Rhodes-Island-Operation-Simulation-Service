@@ -449,6 +449,12 @@ func (o *operator) defense() float64 {
 	if dm, ok := operatorHandlerFor(o.spec.CharID).(DEFModifier); ok {
 		res = dm.ModifyDEF(o, res)
 	}
+	if o.isSummon && o.radianToken != nil && o.owner != nil && o.owner.radianState != nil {
+		st := o.owner.radianState
+		if (o.owner.skillActive || st.SkillActive) && st.Deployment.Config.Slot == 1 {
+			res += base * st.Deployment.Config.S1DefBuff
+		}
+	}
 	return res
 }
 

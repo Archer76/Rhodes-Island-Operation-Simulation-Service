@@ -47,6 +47,7 @@ type RadianTokenEntity struct {
 	DeploySlots int     // 占据部署位数（1）
 	DeployTime  float64 // 部署时刻
 	Alive       bool
+	Unit        *operator
 }
 
 // RadianDeploymentCell 描述部署格子的环境信息
