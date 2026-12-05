@@ -254,6 +254,8 @@ type enemy struct {
 	//: 而忘记的症状是"这一族效果静默不生效"。指针在 `newEnemy` 里一次设好。
 	sim *simCtx
 
+	disp *displacementState //: 通用位移状态（推拉失衡 / 诱导牵引 / 重接平滑目标）
+
 	index int //: 出生顺序（同分排序用，等价于原版敌人列表的顺序）
 }
 
@@ -388,6 +390,7 @@ func (c *simCtx) Summon(template json.RawMessage, cell [2]float64) int {
 // 这一类缺口不会自己报错，只会偶尔改一个判决——所以把口子合成一个。
 func newEnemy(spec SpawnSpec, index int, position [2]float64, c *simCtx) *enemy {
 	spec.RawSources = cloneEnemySources(spec.RawSources)
+	hydrateEnemyWeightAndImmunities(&spec)
 	spec.IntrinsicCountVisibility = cloneIntrinsic(spec.IntrinsicCountVisibility)
 	if spec.CountVisibility != nil {
 		v := *spec.CountVisibility
@@ -458,9 +461,13 @@ type operator struct {
 	spClock     timing.Accumulator
 	freezeClock timing.Accumulator
 
-	hp          float64
-	cell        [2]float64
-	blocking    []*enemy
+	hp                float64
+	cell              [2]float64
+	pos               [2]float64
+	relocateOrigin    [2]int
+	hasRelocateOrigin bool
+	rangeOffset       [2]int
+	blocking          []*enemy
 	attackTimer float64
 	//: 【冻结】剩余秒数（原版 `OperatorUnit.freeze_timer`，`unit.py` 的
 	//: `Combatant` 字段）。干员侧的冻结 = **缴械**：`_operators_attack` 开头
@@ -1178,8 +1185,8 @@ func runSimContext(cancelCtx context.Context, spec *Spec) (*Verdict, error) {
 	objs := make([]*operator, len(spec.Operators))
 	for i := range spec.Operators {
 		os := spec.Operators[i]
-		objs[i] = &operator{spec: os, leftAt: -1,
-			cell: [2]float64{float64(os.Cell[0]), float64(os.Cell[1])}}
+		c := [2]float64{float64(os.Cell[0]), float64(os.Cell[1])}
+		objs[i] = &operator{spec: os, leftAt: -1, cell: c, pos: c}
 	}
 
 	t := 0.0
@@ -1298,6 +1305,11 @@ func runSimContext(cancelCtx context.Context, spec *Spec) (*Verdict, error) {
 			op.skillClock.Reset()
 			op.spClock.Reset()
 			op.hp = op.spec.MaxHP
+			op.cell = [2]float64{float64(op.spec.Cell[0]), float64(op.spec.Cell[1])}
+			op.pos = op.cell
+			op.relocateOrigin = op.spec.Cell
+			op.hasRelocateOrigin = false
+			op.rangeOffset = [2]int{}
 			op.blocking = nil
 			op.attackTimer = 0
 			op.damageTaken = 0
@@ -1684,10 +1696,10 @@ func runSimContext(cancelCtx context.Context, spec *Spec) (*Verdict, error) {
 			// 关卡上"上一帧留下的 true"就永远没人清，而它会同时挡住推进与出手
 			// ——症状是"敌人莫名停住"，且只在挂过雪的那一局里出现。
 			e.frozenSnow = false
-			//: ⚠ `e.sluggishTimer <= 0` **曾经在这里**（照抄 `unit.py:1533`，等于 −100%）。
-			//: 博士 2026-09-25 裁定停顿＝减速 80% ⇒ 它不再拦推进，改成在
-			//: `advance` 的速度式上乘一个 0.2（`sluggishFactor`）。
-			if e.alive() && !e.leaked && !e.offMap && e.blockedBy == nil &&
+			// 通用位移引擎（帧序 3 分支）：失衡推拉、持续诱导与横向位移后重接优先级高于常规推进。
+			if stepEnemyDisplacement(e, dt, t, ctx, verdict) {
+				// 位移已在本帧执行（含失衡、诱导、坑洞即死与重接平滑移动），跳过常规 advance()
+			} else if e.alive() && !e.leaked && !e.offMap && e.blockedBy == nil &&
 				e.attackPause <= 0 && !e.frozenLatched && e.stunTimer <= 0 &&
 				!blocksMove(e.abnormalFlags()) {
 				// 关卡特有机制可以改这一只的推进速度乘区（如田地/阻流阀）；
@@ -2068,6 +2080,7 @@ type simCtx struct {
 	//: 机制视图切片复用缓冲：避免机制包每帧多次调用产生大量短命堆切片
 	opViewBuf    []mech.OpView
 	enemyViewBuf []mech.EnemyView
+	dispGrid     *dispEnv
 }
 
 func (c *simCtx) Time() float64 { return *c.time }
@@ -2924,7 +2937,7 @@ func updateBlocking(ops []*operator, enemies []*enemy) {
 	}
 	for _, e := range enemies {
 		if e.hp <= 0 || e.leaked || e.offMap || e.blockedBy != nil || e.spec.IsFlying ||
-			e.spec.Unblockable {
+			e.spec.Unblockable || e.isUnbalanced() {
 			continue
 		}
 		for _, op := range ops {
@@ -4537,7 +4550,6 @@ func resolve(enemies []*enemy, cost *float64, life *int, t float64,
 				bonus = e.lastHitBy.spec.KillCostOnKill
 			}
 			if e.spec.KillCost != 0 || bonus != 0 {
-				e.costAwarded = true
 				*cost += float64(e.spec.KillCost + bonus)
 				if traceOn && bonus != 0 {
 					//: ★ 行使指纹：**击杀者是这一名干员**才打。
@@ -4545,6 +4557,7 @@ func resolve(enemies []*enemy, cost *float64, life *int, t float64,
 						t, e.lastHitBy.spec.Name, e.spec.Name, bonus, *cost)
 				}
 			}
+			e.costAwarded = true
 		}
 		if e.hp > 0 && !e.leaked && !e.offMap && e.reachedEnd() {
 			e.leaked = true
@@ -4751,6 +4764,10 @@ func (o *operator) retreat() {
 		o.blocking = nil
 	}
 	o.hp = 0
+	o.hasRelocateOrigin = false
+	if o.sim != nil && o.sim.enemies != nil {
+		cancelAttractFrom(o, *o.sim.enemies)
+	}
 	if o.spec.CharID == chen3CharID && o.chen3State != nil {
 		o.chen3State.CleanupOnExit()
 	}
@@ -5139,6 +5156,9 @@ func (o *operator) hurt(dealt float64) {
 	}
 	o.hp = math.Max(0, o.hp-dealt)
 	o.damageTaken += dealt
+	if !o.alive() && o.sim != nil && o.sim.enemies != nil {
+		cancelAttractFrom(o, *o.sim.enemies)
+	}
 	// 乌尔比安第一天赋「本性的坚守」：每次受到伤害时治疗自身
 	if o.spec.CharID == ulpiaCharID && o.ulpiaState != nil && o.alive() {
 		var tm float64

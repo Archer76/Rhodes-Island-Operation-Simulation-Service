@@ -227,6 +227,8 @@ type FullSpec struct {
 	//: 可播种格（Go 单方面扩协议，见 `specgo.go::specKeysGoOnly`）：
 	//: 可部署我方单位（`buildable != NONE`）或可通行地块（`passable == ALL`）。
 	SowableCells [][2]int `json:"sowable_cells,omitempty"`
+	//: 坑洞格（`tile_hole`，Go 单方面扩协议，见 `specgo.go::specKeysGoOnly`）。
+	HoleCells [][2]int `json:"hole_cells,omitempty"`
 
 	Operators []OperatorOut `json:"operators"`
 	Deploys   []SpecDeploy  `json:"deploys"`
@@ -447,6 +449,7 @@ func BuildSpecFull(level, path string, q BuildSpecQuery) (BuildSpecOut, error) {
 	env := StageEnv(st.Options, st.Runes, difficulty)
 	out.Spec.Stage = st.Code
 	out.Spec.SowableCells = sowableCellsOf(st.Map)
+	out.Spec.HoleCells = st.Map.HoleCells()
 	out.Spec.FPS = env.FPS
 	out.Spec.MaxTime = maxTime
 	out.Spec.Life = env.Life

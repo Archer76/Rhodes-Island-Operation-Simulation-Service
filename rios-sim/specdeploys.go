@@ -125,9 +125,10 @@ type DeployRow struct {
 	Skill              int
 	Mastery            int
 	SkillLevel         int
-	WaitForCost        bool
-	AdjacentHighground bool
-	WalkableCells      [][2]int
+	WaitForCost          bool
+	AdjacentHighground   bool
+	WalkableCells        [][2]int
+	DeployableMeleeCells [][2]int
 }
 
 func stageWalkableCells(stage *Stage) [][2]int {
@@ -211,15 +212,20 @@ func buildDeployRowsWithInputs(plan PlayPlan, roster RosterRead, stage *Stage, i
 			return nil, fmt.Errorf("%s 的技能练度：%w", d.Operator, err)
 		}
 		var walkable [][2]int
-		if e.CharID == sbell2CharID || e.CharID == chen3CharID {
+		var deployableMelee [][2]int
+		if e.CharID == sbell2CharID || e.CharID == chen3CharID || e.CharID == ulpiaCharID {
 			walkable = stageWalkableCells(stage)
+		}
+		if (e.CharID == chen3CharID || e.CharID == ulpiaCharID) && stage != nil && stage.Map.Tiles != nil {
+			deployableMelee = stage.Map.MeleeSpots()
 		}
 		rows = append(rows, DeployRow{
 			PlanIdx: i, Operator: d.Operator, Position: d.Position,
 			Direction: d.Direction, Entry: e, Cost: cost, At: at,
 			AutoSkill: d.AutoSkill, Skill: slot, Mastery: mastery, SkillLevel: skillLevel, WaitForCost: d.Time == nil,
-			AdjacentHighground: stageHasAdjacentHighground(stage, d.Position[0], d.Position[1]),
-			WalkableCells:      walkable,
+			AdjacentHighground:   stageHasAdjacentHighground(stage, d.Position[0], d.Position[1]),
+			WalkableCells:        walkable,
+			DeployableMeleeCells: deployableMelee,
 		})
 	}
 	// Preserve plan identity/order. Explicit deadlines are independent at runtime.

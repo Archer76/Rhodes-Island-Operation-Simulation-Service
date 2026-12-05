@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"rios-sim/mechanisms"
+	"sort"
 )
 
 const (
@@ -43,7 +44,10 @@ type UlpiaSourceSpec struct {
 	Module              *UlpiaSourceLevel    `json:"module,omitempty"`
 	ModuleCandidates    []json.RawMessage    `json:"module_candidates,omitempty"`
 	TraitOverride       json.RawMessage      `json:"trait_override,omitempty"`
+	Direction           string               `json:"direction,omitempty"`
 	SkillRangeAbsCells  [][2]int             `json:"skill_range_abs_cells,omitempty"`
+	WalkableCells       [][2]int             `json:"walkable_cells,omitempty"`
+	DeployableCells     [][2]int             `json:"deployable_cells,omitempty"`
 	Evidence            map[string]json.RawMessage `json:"evidence"`
 	Unresolved          []string             `json:"unresolved"`
 }
@@ -295,12 +299,34 @@ func attachUlpiaSkillRange(spec *UlpiaSourceSpec, direction string, pos [2]int) 
 	return nil
 }
 
+// attachUlpiaStageCells 缓存关卡可行走格与近战可部署格，供 S3 抛锚落点可部署校验零读盘使用。
+func attachUlpiaStageCells(spec *UlpiaSourceSpec, walkable, deployable [][2]int) {
+	if spec == nil {
+		return
+	}
+	sortCopy := func(src [][2]int) [][2]int {
+		if len(src) == 0 {
+			return nil
+		}
+		out := make([][2]int, len(src))
+		copy(out, src)
+		sort.Slice(out, func(i, j int) bool {
+			if out[i][0] != out[j][0] {
+				return out[i][0] < out[j][0]
+			}
+			return out[i][1] < out[j][1]
+		})
+		return out
+	}
+	spec.WalkableCells = sortCopy(walkable)
+	spec.DeployableCells = sortCopy(deployable)
+}
+
 // ulpiaRemainingGapsFromSpec 收集并上报乌尔比安没有运行期消费者的机制。
 //
 // 零近似原则：
-// 1. 技能一的 force 属于位移机制（roadmap M-X2），本仓无位移实体系统，必须具名 Gap 拒判。
-// 2. 技能三的船锚投掷、落点部署检测与干员位移/返回属于位移与复杂实体机制（roadmap M-X2），具名 Gap 拒判。
-// 3. 第二天赋中对其他【深海猎人】干员的增益（ulpia_t_1[abyssal].*），因目前无跨干员深海猎人阵营全局广播，未消费具名上报。
+//   - 技能一 force 拖拽与技能三船锚位移/返航已接入通用位移框架 M-X2，不再上报位移缺口；
+//   - 第二天赋中对其他【深海猎人】干员的增益（ulpia_t_1[abyssal].*），因目前无跨干员深海猎人阵营全局广播，仍具名上报。
 func ulpiaRemainingGapsFromSpec(source *UlpiaSourceSpec, opName string, instance int) []mechanisms.Gap {
 	if source == nil {
 		return nil
@@ -326,20 +352,6 @@ func ulpiaRemainingGapsFromSpec(source *UlpiaSourceSpec, opName string, instance
 	for _, key := range cfg.UnusedKeys {
 		add("ulpia.unknown_key."+key, "skill", key,
 			"乌尔比安的该黑板键没有运行期消费者；未消费即具名登记，不作静默忽略")
-	}
-
-	// 技能一：force 位移拖拽
-	if cfg.Slot == 1 && cfg.S1Force > 0 {
-		add("ulpia.skill1.displacement_force", "skill", "force",
-			"技能一「必须促成的接触」的「船锚拖拽敌人至面前」包含位移力度（force），属 roadmap M-X2 位移实体缺口；"+
-				"按零近似原则严禁以原地攻击假装实现，必须具名拒判")
-	}
-
-	// 技能三：船锚位移与落点转移
-	if cfg.Slot == 3 {
-		add("ulpia.skill3.projectile_displacement", "skill", "projectile_range",
-			"技能三「必须开辟的通路」的「投出船锚、若停留位置可部署则位移到该位置、技能结束返回原位」包含复杂位移与外部实体，"+
-				"属 roadmap M-X2 位移机制；按零近似原则具名拒判")
 	}
 
 	// 第二天赋：深海猎人全队光环增益

@@ -68,6 +68,14 @@ type Spec struct {
 	//: 冻"，那会让漏怪数变少——方向明确、但仍是判决级偏差。
 	GoalCells [][2]int `json:"goal_cells,omitempty"`
 
+	//: 坑洞格（`tile_hole`），Go 单方面扩协议（`specKeysGoOnly`）。
+	//: 非飞行敌人位移落入坑洞格时立即判死。
+	HoleCells [][2]int `json:"hole_cells,omitempty"`
+
+	//: 可行走地面格（可选，用于通用位移的墙壁/高台碰撞校验）。
+	//: 空 = 不限制；非空 = 仅列表内格（及 HoleCells）可供地面敌人位移通行。
+	WalkableCells [][2]int `json:"walkable_cells,omitempty"`
+
 	Operators []OperatorSpec `json:"operators"`
 	Deploys   []DeploySpec   `json:"deploys"`
 	Spawns    []SpawnSpec    `json:"spawns"`

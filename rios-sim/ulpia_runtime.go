@@ -2,6 +2,10 @@ package main
 
 import (
 	"fmt"
+	"math"
+	"sort"
+
+	"rios-sim/num"
 )
 
 // ulpia_runtime.go：乌尔比安（char_4145_ulpia）在主战斗循环里的状态与机制内核。
@@ -164,4 +168,234 @@ func (o *operator) ulpiaDamageScale(target *enemy) float64 {
 		}
 	}
 	return 1.0
+}
+
+func ulpiaCanDeployAt(op *operator, cell [2]int) bool {
+	if op == nil || !op.alive() {
+		return false
+	}
+	if isCellOccupiedByOtherOp(op, cell) {
+		return false
+	}
+	if src := op.spec.UlpiaSource; src != nil {
+		if len(src.DeployableCells) > 0 {
+			return inCells(src.DeployableCells, cell)
+		}
+		if len(src.WalkableCells) > 0 {
+			return inCells(src.WalkableCells, cell)
+		}
+	}
+	return true
+}
+
+func ulpiaActivateS1(op *operator, enemies []*enemy, t float64, verdict *Verdict) {
+	if op == nil || op.ulpiaState == nil || op.ulpiaState.Config == nil {
+		return
+	}
+	cfg := op.ulpiaState.Config
+	if cfg.Slot != 1 {
+		return
+	}
+	var rangeCells [][2]int
+	if op.spec.UlpiaSource != nil && len(op.spec.UlpiaSource.SkillRangeAbsCells) > 0 {
+		rangeCells = make([][2]int, len(op.spec.UlpiaSource.SkillRangeAbsCells))
+		for i, c := range op.spec.UlpiaSource.SkillRangeAbsCells {
+			rangeCells[i] = [2]int{c[0] + op.rangeOffset[0], c[1] + op.rangeOffset[1]}
+		}
+	} else {
+		rangeCells = op.targetRange()
+	}
+	rangeSet := make(map[[2]int]bool, len(rangeCells))
+	for _, c := range rangeCells {
+		rangeSet[c] = true
+	}
+
+	var candidates []*enemy
+	for _, e := range enemies {
+		if e == nil || !e.alive() || e.leaked || e.offMap {
+			continue
+		}
+		cx, cy := e.cell()
+		if rangeSet[[2]int{cx, cy}] {
+			candidates = append(candidates, e)
+		}
+	}
+	sort.Slice(candidates, func(i, j int) bool {
+		a, b := candidates[i], candidates[j]
+		if a.spec.TauntLevel != b.spec.TauntLevel {
+			return a.spec.TauntLevel > b.spec.TauntLevel
+		}
+		if a.progress != b.progress {
+			return a.progress > b.progress
+		}
+		return a.index < b.index
+	})
+	maxT := cfg.S1MaxTarget
+	if maxT <= 0 {
+		maxT = 2
+	}
+	if len(candidates) > maxT {
+		candidates = candidates[:maxT]
+	}
+
+	atkNow := op.atk()
+	for _, target := range candidates {
+		if cfg.S1AtkScale > 0 {
+			dmg := resolveDamage(atkNow, "PHYSICAL", cfg.S1AtkScale, target.spec.DEF, target.res(), target.dodgeVs("PHYSICAL"))
+			dealt := target.take(dmg, op)
+			if dealt > 0 && verdict != nil {
+				verdict.DamageDealt += dealt
+				if !target.alive() && !target.pendingReborn() {
+					target.deathTime = t
+					verdict.Events = append(verdict.Events, Event{T: t, Kind: "kill", Who: target.spec.Name})
+				}
+			}
+		}
+		if target.alive() && cfg.S1Force != 0 {
+			applyPull(target, op.cell, cfg.S1Force, op)
+		}
+	}
+	if verdict != nil {
+		verdict.Events = append(verdict.Events, Event{
+			T:    t,
+			Kind: "ulpia_s1_cast",
+			Who:  op.spec.Name,
+		})
+	}
+}
+
+func ulpiaActivateS3(op *operator, enemies []*enemy, t float64, verdict *Verdict) {
+	if op == nil || op.ulpiaState == nil || op.ulpiaState.Config == nil {
+		return
+	}
+	cfg := op.ulpiaState.Config
+	if cfg.Slot != 3 {
+		return
+	}
+	dir := ""
+	if op.spec.UlpiaSource != nil {
+		dir = op.spec.UlpiaSource.Direction
+	}
+	if dir == "" {
+		dir = deriveDirectionFromRange(op.spec.Cell, op.spec.Range)
+	}
+	fv := facingVector(dir)
+	curX := int(math.RoundToEven(op.cell[0]))
+	curY := int(math.RoundToEven(op.cell[1]))
+
+	maxSteps := 6
+	if op.spec.UlpiaSource != nil && len(op.spec.UlpiaSource.SkillRangeAbsCells) > 0 {
+		maxProj := 0
+		for _, c := range op.spec.UlpiaSource.SkillRangeAbsCells {
+			proj := (c[0]-op.spec.Cell[0])*fv[0] + (c[1]-op.spec.Cell[1])*fv[1]
+			if proj > maxProj {
+				maxProj = proj
+			}
+		}
+		if maxProj > 0 {
+			maxSteps = maxProj
+		}
+	}
+
+	hasBounds := false
+	minX, maxX, minY, maxY := 0, 0, 0, 0
+	if op.spec.UlpiaSource != nil {
+		var boundCells [][2]int
+		if len(op.spec.UlpiaSource.WalkableCells) > 0 {
+			boundCells = op.spec.UlpiaSource.WalkableCells
+		} else if len(op.spec.UlpiaSource.DeployableCells) > 0 {
+			boundCells = op.spec.UlpiaSource.DeployableCells
+		}
+		if len(boundCells) > 0 {
+			hasBounds = true
+			minX, maxX = boundCells[0][0], boundCells[0][0]
+			minY, maxY = boundCells[0][1], boundCells[0][1]
+			for _, c := range boundCells {
+				if c[0] < minX {
+					minX = c[0]
+				}
+				if c[0] > maxX {
+					maxX = c[0]
+				}
+				if c[1] < minY {
+					minY = c[1]
+				}
+				if c[1] > maxY {
+					maxY = c[1]
+				}
+			}
+		}
+	}
+
+	anchorCell := [2]int{curX, curY}
+	for step := 1; step <= maxSteps; step++ {
+		cand := [2]int{curX + fv[0]*step, curY + fv[1]*step}
+		if hasBounds && (cand[0] < minX || cand[0] > maxX || cand[1] < minY || cand[1] > maxY) {
+			break
+		}
+		anchorCell = cand
+		hitEnemy := false
+		for _, e := range enemies {
+			if e == nil || !e.alive() || e.leaked || e.offMap {
+				continue
+			}
+			ex, ey := e.cell()
+			if ex == cand[0] && ey == cand[1] {
+				hitEnemy = true
+				break
+			}
+		}
+		if hitEnemy {
+			break
+		}
+	}
+
+	anchorPos := [2]float64{float64(anchorCell[0]), float64(anchorCell[1])}
+	radius := cfg.S3ProjectileRange
+	if radius <= 0 {
+		radius = 1.8
+	}
+	atkNow := op.atk()
+	for _, e := range enemies {
+		if e == nil || !e.alive() || e.leaked || e.offMap {
+			continue
+		}
+		if num.Hypot(e.position[0]-anchorPos[0], e.position[1]-anchorPos[1]) <= radius+1e-9 {
+			if cfg.S3AtkScale > 0 {
+				dmg := resolveDamage(atkNow, "PHYSICAL", cfg.S3AtkScale, e.spec.DEF, e.res(), e.dodgeVs("PHYSICAL"))
+				dealt := e.take(dmg, op)
+				if dealt > 0 && verdict != nil {
+					verdict.DamageDealt += dealt
+					if !e.alive() && !e.pendingReborn() {
+						e.deathTime = t
+						verdict.Events = append(verdict.Events, Event{T: t, Kind: "kill", Who: e.spec.Name})
+					}
+				}
+			}
+			if e.alive() && cfg.S3StunDuration > 0 {
+				e.applyStun(cfg.S3StunDuration)
+			}
+		}
+	}
+
+	if anchorCell != [2]int{curX, curY} && ulpiaCanDeployAt(op, anchorCell) {
+		saveRelocateOrigin(op)
+		relocateOperator(op, anchorCell, t, verdict)
+	}
+	if verdict != nil {
+		verdict.Events = append(verdict.Events, Event{
+			T:    t,
+			Kind: "ulpia_s3_cast",
+			Who:  op.spec.Name,
+		})
+	}
+}
+
+func ulpiaDeactivate(op *operator, t float64, verdict *Verdict) {
+	if op == nil || op.ulpiaState == nil || op.ulpiaState.Config == nil {
+		return
+	}
+	if op.ulpiaState.Config.Slot == 3 {
+		returnOperatorToOrigin(op, t, verdict)
+	}
 }

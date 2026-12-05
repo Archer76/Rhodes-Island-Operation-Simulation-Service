@@ -68,6 +68,7 @@ var specKeysGoOnly = []string{
 	"sowable_cells",
 	"entity_deploys",
 	"skill_stops",
+	"hole_cells",
 }
 
 // gatedKeys 是**已经产出、但原版那道门还没接**的键。

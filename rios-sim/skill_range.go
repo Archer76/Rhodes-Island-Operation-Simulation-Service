@@ -170,13 +170,23 @@ func bindSkillTargetRange(r DeployRow, inputs *buildInputs) (*TargetRangeSpec, e
 // targetRange only changes normal attack/heal geometry. A skill's field,
 // aura, one-shot area or token range is not implied by its targeting range.
 func (o *operator) targetRange() [][2]int {
+	var base [][2]int
 	if p := o.profile(); p != nil && p.TargetRange != nil {
-		return p.TargetRange.Cells
-	}
-	if sr, ok := operatorHandlerFor(o.spec.CharID).(SkillRanger); ok {
+		base = p.TargetRange.Cells
+	} else if sr, ok := operatorHandlerFor(o.spec.CharID).(SkillRanger); ok {
 		if cells, hit := sr.TargetRange(o); hit {
-			return cells
+			base = cells
 		}
 	}
-	return o.spec.Range
+	if base == nil {
+		base = o.spec.Range
+	}
+	if o.rangeOffset[0] == 0 && o.rangeOffset[1] == 0 {
+		return base
+	}
+	shifted := make([][2]int, len(base))
+	for i, c := range base {
+		shifted[i] = [2]int{c[0] + o.rangeOffset[0], c[1] + o.rangeOffset[1]}
+	}
+	return shifted
 }

@@ -164,15 +164,28 @@ func TestChen3GapGateAudit(t *testing.T) {
 		}
 	}
 
-	// 3. E2 + S2：必须具名上报 chen3.skill2.displacement
+	// 3. E2 + S2：displacement 已闭环，仅精准保留 damage.weakness；剥除弱点伤害后零缺口通过
 	_, specS2 := chen3BuildSpecForTest(t, [2]int{2, 2}, "Right", 2, 90, 5, 2, 10, 3, 5.0)
+	gapsS2Raw := specMechanismGaps(&specS2)
+	if hasGapID(gapsS2Raw, "chen3.skill2.displacement") {
+		t.Fatalf("E2+S2 displacement should be closed by M-X2, got %+v", gapsS2Raw)
+	}
+	if !hasGapID(gapsS2Raw, "damage.weakness") {
+		t.Fatalf("E2+S2 expected damage.weakness gap intact, got %+v", gapsS2Raw)
+	}
+	for _, g := range gapsS2Raw {
+		if g.ID != "damage.weakness" {
+			t.Fatalf("E2+S2 unexpected extra gap: %+v", g)
+		}
+	}
 	chen3StripWeaknessForIsolatedSim(t, &specS2)
 	specS2.Operators[0].Placeholders = nil
 	specS2.Placeholders = nil
-	_, err := runSimContext(context.Background(), &specS2)
-	var incS2 *mechanisms.IncompleteError
-	if !errors.As(err, &incS2) || !hasGapID(incS2.Placeholders, "chen3.skill2.displacement") {
-		t.Fatalf("E2+S2 expected IncompleteError(chen3.skill2.displacement), got err=%v", err)
+	if gaps := specMechanismGaps(&specS2); len(gaps) != 0 {
+		t.Fatalf("E2+S2 expected 0 gaps after stripping weakness, got %+v", gaps)
+	}
+	if _, err := runSimContext(context.Background(), &specS2); err != nil {
+		t.Fatalf("E2+S2 runSimContext expected pass after M-X2 displacement closure, got err=%v", err)
 	}
 
 	// 4. 配置解码错误与未知黑板键具名登记
@@ -557,4 +570,79 @@ func TestChen3S2TickKillTransferAndRespawnBuff(t *testing.T) {
 		t.Fatalf("S2 respawn buff op.atk() expected %v, got %v", wantRespawnATK, got)
 	}
 	_ = strconv.Itoa(0)
+}
+
+// TestChen3ProductionE2S2RelocateAndReturnEndToEnd 验证 E2 + S2 全链路位移闭环：
+// 1. 斩击结束时目标存活且所在格可部署 -> 陈移位至目标格（触发 operator_relocate 事件，更新 cell 与射程）并获得斩后增益；
+// 2. 目标已死亡或目标所在格不可部署 -> 返航/保持原位 OriginalPos，且同样触发斩后增益。
+func TestChen3ProductionE2S2RelocateAndReturnEndToEnd(t *testing.T) {
+	_, spec := chen3BuildSpecForTest(t, [2]int{2, 2}, "Right", 2, 90, 5, 2, 10, 3, 12.0)
+	chen3StripWeaknessForIsolatedSim(t, &spec)
+
+	// 挑选 (2,2) 邻接的可部署近战格作为斩击目标位置（main_01-07 中优先取 (3,2)）
+	targetCell := [2]int{3, 2}
+	if len(spec.Operators[0].Chen3Source.DeployableCells) > 0 && !inCells(spec.Operators[0].Chen3Source.DeployableCells, targetCell) {
+		for _, c := range spec.Operators[0].Chen3Source.DeployableCells {
+			if c != [2]int{2, 2} && inCells(spec.Operators[0].Range, c) {
+				targetCell = c
+				break
+			}
+		}
+	}
+
+	spec.CostInit = 99
+	spec.Operators[0].Skill.AutoTrigger = false
+	spec.Operators[0].Skill.InitSP = spec.Operators[0].Skill.SPCost
+	spec.Operators[0].Skill.Duration = 2.0 // 缩短技2时长以在测试中观测完整开技->斩击->移位收尾
+	spec.Deploys[0].AutoSkill = false
+	spec.SkillUses = []SkillUseSpec{{Time: 0.2, Cell: [2]int{2, 2}}}
+	spec.MaxTime = 4.0
+	spec.Spawns = []SpawnSpec{
+		{
+			EnemyID: "s2_tank", Name: "斩击木桩", Time: 0.0, HP: 1e7, ATK: 0, DEF: 0, RES: 0, Weight: 1, MoveSpeed: 0,
+			Legs:            []LegSpec{{Kind: "static", Points: [][2]float64{{float64(targetCell[0]), float64(targetCell[1])}}}},
+			CountVisibility: &CountVisibility{Hidden: false, Camouflage: false},
+		},
+	}
+
+	v, err := runSimContext(context.Background(), &spec)
+	if err != nil {
+		t.Fatalf("E2+S2 runSimContext failed: %v", err)
+	}
+	wantReloc := "赤刃明霄陈 -> (" + strconv.Itoa(targetCell[0]) + "," + strconv.Itoa(targetCell[1]) + ")"
+	gotReloc := false
+	for _, ev := range v.Events {
+		if ev.Kind == "operator_relocate" && ev.Who == wantReloc {
+			gotReloc = true
+		}
+	}
+	if !gotReloc {
+		t.Fatalf("expected operator_relocate %q after S2 slash on live deployable target, got events=%+v", wantReloc, v.Events)
+	}
+	if v.DamageDealt <= 0 {
+		t.Fatalf("expected positive S2 damage dealt, got %v", v.DamageDealt)
+	}
+
+	// 负对照：目标已死亡时收技返航回 OriginalPos=(2,2)
+	opDeadTarget := &operator{
+		spec: spec.Operators[0],
+		hp:   spec.Operators[0].MaxHP,
+		cell: [2]float64{2, 2},
+		pos:  [2]float64{2, 2},
+	}
+	if err := (chen3Handler{}).OnDeploy(opDeadTarget, &spec, 0, &Verdict{}); err != nil {
+		t.Fatalf("chen3 OnDeploy failed: %v", err)
+	}
+	_, v2 := makeDispTestCtx(&spec, []*operator{opDeadTarget}, nil)
+	opDeadTarget.skillActive = true
+	(chen3Handler{}).OnSkillActivate(opDeadTarget, 0.5, false, v2)
+	deadEnemy := &enemy{index: 1, hp: 0, position: [2]float64{float64(targetCell[0]), float64(targetCell[1])}}
+	opDeadTarget.chen3State.S2Target = deadEnemy
+	deactivate(opDeadTarget)
+	if opDeadTarget.cell != [2]float64{2, 2} {
+		t.Fatalf("expected Chen3 to stay/return to OriginalPos (2,2) when S2Target is dead, got %v", opDeadTarget.cell)
+	}
+	if !opDeadTarget.chen3State.S2RespawnBuff {
+		t.Fatalf("expected S2RespawnBuff active even when returning to origin")
+	}
 }

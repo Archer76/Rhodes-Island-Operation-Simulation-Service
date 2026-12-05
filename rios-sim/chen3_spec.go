@@ -37,6 +37,7 @@ type Chen3SourceSpec struct {
 	Direction           string                     `json:"direction,omitempty"`
 	SkillRangeAbsCells  [][2]int                   `json:"skill_range_abs_cells,omitempty"`
 	WalkableCells       [][2]int                   `json:"walkable_cells,omitempty"`
+	DeployableCells     [][2]int                   `json:"deployable_cells,omitempty"`
 	Evidence            map[string]json.RawMessage `json:"evidence"`
 	UserRulings         map[string]string          `json:"user_rulings"`
 	Unresolved          []string                   `json:"unresolved"`
@@ -240,6 +241,22 @@ func attachChen3StageWalkable(spec *Chen3SourceSpec, walkable [][2]int) {
 	spec.WalkableCells = out
 }
 
+// attachChen3StageDeployable 缓存关卡近战可部署格，供 S2 斩击结束落点位移判定零读盘使用。
+func attachChen3StageDeployable(spec *Chen3SourceSpec, deployable [][2]int) {
+	if spec == nil || len(deployable) == 0 {
+		return
+	}
+	out := make([][2]int, len(deployable))
+	copy(out, deployable)
+	sort.Slice(out, func(i, j int) bool {
+		if out[i][0] != out[j][0] {
+			return out[i][0] < out[j][0]
+		}
+		return out[i][1] < out[j][1]
+	})
+	spec.DeployableCells = out
+}
+
 func chen3RemainingGapsFromSpec(source *Chen3SourceSpec, opName string, instance int) []mechanisms.Gap {
 	if source == nil {
 		return nil
@@ -292,22 +309,6 @@ func chen3RemainingGapsFromSpec(source *Chen3SourceSpec, opName string, instance
 			SourceName: "形意洞照",
 			Key:        "description",
 			Reason:     "弱点伤害尚未完整建模",
-			Instance:   instance,
-		})
-	}
-	if cfg.Slot == 2 {
-		gaps = append(gaps, mechanisms.Gap{
-			ID:         "chen3.skill2.displacement",
-			Status:     "unimplemented",
-			Source:     "skill",
-			Operator:   opName,
-			CharID:     chen3CharID,
-			SourceID:   source.OperatorSkill.ID,
-			SourceName: "赤霄·绝影-驰",
-			Key:        "displacement",
-			Reason:     "技能二「赤霄·绝影-驰」包含目标格可部署判定与自身位移/返回原位，属通用位移框架 M-X2 缺口，且斩后增益持续时间未在黑板提供；按零近似原则具名上报",
-			Slot:       2,
-			Level:      cfg.SkillLevel,
 			Instance:   instance,
 		})
 	}
