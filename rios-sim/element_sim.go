@@ -86,6 +86,14 @@ func (e *enemy) triggerElementBurst(kind elementKind, burst elementBurst, attack
 		dmg := e.resolveBurstDamage(burst.Direct, burst.DirectType)
 		e.applyElementBurstHP(dmg, attacker, now)
 	}
+	// 塔露拉第二天赋「我即火焰」：在场时，全场任意敌人发生灼燃损伤爆发均开启 5s 足迹窗口
+	if kind == elemFire && e.sim != nil && e.sim.ops != nil {
+		for _, op := range *e.sim.ops {
+			if op != nil && op.alive() && op.spec.CharID == oxiCharID && op.oxiRuntime != nil {
+				op.oxiRuntime.RecordEnemyBurningBurst(e.index, now)
+			}
+		}
+	}
 	if traceOn {
 		trace("ELEMBURST t=%.4f enemy=%s idx=%d kind=%s dur=%.2f direct=%.1f",
 			now, e.spec.Name, e.index, elementName(kind), burst.Duration, burst.Direct)

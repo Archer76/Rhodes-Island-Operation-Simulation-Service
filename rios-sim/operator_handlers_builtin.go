@@ -1172,8 +1172,19 @@ func (typhonHandler) OnSkillActivate(op *operator, t float64, passive bool, verd
 	}
 }
 func (typhonHandler) ModifyInterval(o *operator, cur float64) float64 {
+	// 提丰 S3「永恒狩猎」的 base_attack_time (3.1) 是加算增量（2.4 + 3.1 = 5.5s），
+	// 而通用 skilleffects.applyMods 将正值 base_attack_time 视为覆写（算出 3.1s）。
+	// 此处按原攻速倍率比例还原为 (baseInterval + S3BaseAttackTime) / aspdScale。
 	if o.typhonRuntime != nil && o.skillActive && o.typhonRuntime.Config.Slot == 3 && o.typhonRuntime.Config.S3BaseAttackTime > 0 {
-		return o.typhonRuntime.Config.S3BaseAttackTime
+		delta := o.typhonRuntime.Config.S3BaseAttackTime
+		baseIv := o.spec.AttackInterval
+		if baseIv <= 0 {
+			return cur + delta
+		}
+		if o.spec.Active != nil {
+			return cur * (baseIv + delta) / delta
+		}
+		return cur * (baseIv + delta) / baseIv
 	}
 	return cur
 }
@@ -1202,6 +1213,17 @@ func (oxiHandler) MaxTarget(o *operator) (int, bool) {
 	if o.oxiRuntime != nil && o.oxiRuntime.BuffStacks > 0 {
 		if n := len(o.blocking); n > 1 {
 			return n, true
+		}
+	}
+	return 0, false
+}
+func (oxiHandler) AtkScale(o *operator) (float64, bool) {
+	if o.oxiRuntime != nil && o.oxiRuntime.Config != nil {
+		if o.oxiRuntime.Config.Slot == 1 && (o.oxiRuntime.S1EmpoweredSwing || o.skillActive) && o.oxiRuntime.Config.S1AtkScale > 0 {
+			return o.oxiRuntime.Config.S1AtkScale, true
+		}
+		if o.oxiRuntime.Config.Slot == 2 && o.oxiRuntime.BuffStacks > 0 && o.oxiRuntime.Config.S2BuffedAtkScale > 0 && o.oxiRuntime.Config.S2BuffedAtkScale != 1.0 {
+			return o.oxiRuntime.Config.S2BuffedAtkScale, true
 		}
 	}
 	return 0, false
@@ -2239,15 +2261,8 @@ func (oxiHandler) OnHitEnemy(op *operator, target *enemy, dealt, t float64, enem
 	if op.oxiRuntime == nil {
 		return
 	}
-	op.oxiRuntime.OnAttack(target, t)
-	if op.oxiRuntime.Config != nil && op.oxiRuntime.Config.T1EpDamageRatio > 0 {
-		epAmount := dealt * op.oxiRuntime.Config.T1EpDamageRatio
-		op.oxiRuntime.TotalEpDamageDealt += epAmount
-		if target.applyElementDamage(elemFire, epAmount, op, t) {
-			op.oxiRuntime.RecordEnemyBurningBurst(target.index, t)
-		}
-	}
-	if op.skillActive && op.oxiRuntime.Config != nil && op.oxiRuntime.Config.Slot == 1 && op.oxiRuntime.Config.S1Fear > 0 {
+	op.oxiRuntime.applyT1BurnEP(op, target, dealt, t)
+	if (op.oxiRuntime.S1EmpoweredSwing || op.skillActive) && op.oxiRuntime.Config != nil && op.oxiRuntime.Config.Slot == 1 && op.oxiRuntime.Config.S1Fear > 0 && !target.spec.IsFlying {
 		target.applyFear(op.oxiRuntime.Config.S1Fear, [2]int{int(op.cell[0]), int(op.cell[1])})
 		op.oxiRuntime.TotalFearsApplied++
 		if verdict != nil {

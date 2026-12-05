@@ -3284,6 +3284,28 @@ func operatorsAttackMode(ops []*operator, enemies []*enemy, dt, t float64, spec 
 			op.entelechiaRuntime.TryConsumeS1Attack(op, t, verdict)
 			scaleNow = op.atkScale()
 		}
+		// 塔露拉技能一「照霎白夜」：技力满时消费技力，对主目标所在地块上的所有地面敌人造成 atk_scale 法伤并施加恐惧。
+		if op.spec.CharID == oxiCharID && op.oxiRuntime != nil && op.oxiRuntime.Config != nil && op.oxiRuntime.Config.Slot == 1 {
+			op.oxiRuntime.TryConsumeS1Attack(op, t, verdict)
+			if (op.oxiRuntime.S1EmpoweredSwing || op.skillActive) && len(targets) > 0 {
+				scaleNow = op.atkScale()
+				tx, ty := targets[0].cell()
+				tCell := [2]int{tx, ty}
+				tileTargets := make([]*enemy, 0, len(targets))
+				for _, e := range enemies {
+					if e == nil || !e.alive() || e.leaked || e.offMap || e.spec.IsFlying {
+						continue
+					}
+					ex, ey := e.cell()
+					if ex == tCell[0] && ey == tCell[1] {
+						tileTargets = append(tileTargets, e)
+					}
+				}
+				if len(tileTargets) > 0 {
+					targets = tileTargets
+				}
+			}
+		}
 		// 黍技能一「化被草木」：下一次攻击为周围血量不足一半的一名友方
 		// 恢复攻击力 × heal_scale 的生命，消耗一层充能。
 		if op.spec.CharID == shuCharID && op.shuState != nil {
@@ -3472,21 +3494,23 @@ func operatorsAttackMode(ops []*operator, enemies []*enemy, dt, t float64, spec 
 						power, atkBase)
 				}
 			}
-			// 提丰（char_2012_typhon）特性与天赋加成
+			// 提丰（char_2012_typhon）特性追加：模组 X 对重量 >= min_weight 敌人攻击力提升
 			if op.spec.CharID == typhonCharID && op.typhonRuntime != nil {
-				// 模组 X 特性追加：重量 >= 3 敌人攻击力提升
 				atkBase *= op.typhonRuntime.CheckModX(target)
-				// 第二天赋「重如沼泥」：攻击未阻挡敌人提升攻击力，并停顿 3.0s
-				t2Scale, applySluggish := op.typhonRuntime.CheckT2(target)
-				atkBase *= t2Scale
-				if applySluggish {
-					target.sluggishTimer = math.Max(target.sluggishTimer, op.typhonRuntime.Config.T2Sluggish)
-					op.typhonRuntime.TotalT2SluggishApplied++
-				}
 			}
 			for i := 0; i < hits; i++ {
 				if !target.alive() {
 					break
+				}
+				hitAtkBase := atkBase
+				// 提丰第二天赋「重如沼泥」：技能期间对每个敌人首次（模组 Y2/3 为前两次）造成伤害时增伤并停顿
+				if op.spec.CharID == typhonCharID && op.typhonRuntime != nil {
+					t2Scale, applySluggish := op.typhonRuntime.CheckT2(target, op.skillActive)
+					hitAtkBase *= t2Scale
+					if applySluggish {
+						target.sluggishTimer = math.Max(target.sluggishTimer, op.typhonRuntime.Config.T2Sluggish)
+						op.typhonRuntime.TotalT2SluggishApplied++
+					}
 				}
 				hitScale := scale
 				if hasFinal && i == hits-1 {
@@ -3497,7 +3521,7 @@ func operatorsAttackMode(ops []*operator, enemies []*enemy, dt, t float64, spec 
 				// （原因写在 `enemy.dodgeVs` 上），所以这里不是"先不管"，
 				// 而是"与原版同值、并且有名字"。
 				if op.spec.CharID == "char_4182_oblvns" && op.sakikoStore != nil {
-					if id, err := op.sakikoStore.launch(t, target.index, atkBase, hitScale); err == nil {
+					if id, err := op.sakikoStore.launch(t, target.index, hitAtkBase, hitScale); err == nil {
 						op.setSakikoSineBinding(id, nil)
 						op.initSakikoNoteMotion(id, true, [2]float64{float64(op.cell[0]), float64(op.cell[1])}, target.position, false)
 						verdict.Events = append(verdict.Events, Event{
@@ -3527,9 +3551,9 @@ func operatorsAttackMode(ops []*operator, enemies []*enemy, dt, t float64, spec 
 				var dmg float64
 				usedType := dmgType
 				if op.spec.CharID == chen3CharID && op.chen3State != nil && op.chen3State.Config.Talent1Weak {
-					dmg, usedType = chen3ResolveWeaknessDamage(atkBase, hitScale, comboDmgScale, target, targetDEF, targetRES, target.dodgeVs("PHYSICAL"), target.dodgeVs("MAGIC"))
+					dmg, usedType = chen3ResolveWeaknessDamage(hitAtkBase, hitScale, comboDmgScale, target, targetDEF, targetRES, target.dodgeVs("PHYSICAL"), target.dodgeVs("MAGIC"))
 				} else {
-					dmg = resolveDamage(atkBase, dmgType, hitScale,
+					dmg = resolveDamage(hitAtkBase, dmgType, hitScale,
 						targetDEF, targetRES, effectiveDodge)
 					// 连击的 `ComboDamageScale` **乘在这里**：原版是
 					// `self._damage_enemy(target, dmg.final * combo_dmg_scale, ...)`
@@ -3632,6 +3656,12 @@ func operatorsAttackMode(ops []*operator, enemies []*enemy, dt, t float64, spec 
 		}
 		if op.spec.CharID == asclnCharID && op.asclnRuntime != nil {
 			op.asclnRuntime.S1EmpoweredSwing = false
+		}
+		if op.spec.CharID == oxiCharID && op.oxiRuntime != nil {
+			if len(targets) > 0 {
+				op.oxiRuntime.OnAttack(targets[0], t)
+			}
+			op.oxiRuntime.S1EmpoweredSwing = false
 		}
 		// 隐德来希技能三「灵与欲的惜别」：挥镰同步攻击所有存活心烛
 		if op.spec.CharID == entelechiaCharID && op.skillActive && op.entelechiaRuntime != nil && op.entelechiaRuntime.Slot == 3 {

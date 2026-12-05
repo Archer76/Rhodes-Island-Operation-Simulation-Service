@@ -26,10 +26,10 @@ func oxiSimTick(ops []*operator, enemies []*enemy, dt, t float64, spec *Spec, ve
 		// 1. 推进第一天赋未攻击计时与增伤层数积蓄
 		rt.TickT1(dt)
 
-		// 2. 检查第二天赋爆发窗口中的敌人足迹生成
+		// 2. 检查第二天赋爆发窗口中的地面敌人足迹生成
 		if rt.Config != nil && rt.Config.T2Unlocked {
 			for _, e := range enemies {
-				if e == nil || !e.alive() || e.offMap || e.leaked {
+				if e == nil || !e.alive() || e.offMap || e.leaked || e.spec.IsFlying {
 					continue
 				}
 				if until, ok := rt.BurstEnemyWindow[e.index]; ok && t <= until {

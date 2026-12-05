@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"sort"
 )
 
 // TyphonRuntimeConfig 将提丰的所有机制黑板键映射为强类型配置。
@@ -85,48 +86,59 @@ func decodeTyphonRuntimeConfig(s *TyphonSourceSpec) (*TyphonRuntimeConfig, error
 
 	// 1. 解析天赋
 	for _, t := range s.Talents {
+		var cand struct {
+			Blackboard json.RawMessage `json:"blackboard"`
+		}
+		if err := json.Unmarshal(t.Raw, &cand); err != nil {
+			return nil, fmt.Errorf("typhon config: failed to unmarshal talent group %d: %w", t.Group, err)
+		}
+		nums, strs, err := parseRawBlackboard(cand.Blackboard)
+		if err != nil {
+			return nil, fmt.Errorf("typhon config: failed to parse talent group %d blackboard: %w", t.Group, err)
+		}
 		if t.Group == 0 {
 			cfg.T1Unlocked = true
-			var cand struct {
-				Blackboard json.RawMessage `json:"blackboard"`
-			}
-			if err := json.Unmarshal(t.Raw, &cand); err == nil {
-				nums, _, _ := parseRawBlackboard(cand.Blackboard)
-				for k, v := range nums {
-					switch k {
-					case "def_penetrate":
-						cfg.T1DefPenetrate = v
-						consumed["talent.0.def_penetrate"] = true
-					case "duration":
-						cfg.T1Duration = v
-						consumed["talent.0.duration"] = true
-					case "max_stack_cnt":
-						cfg.T1MaxStackCnt = int(v)
-						consumed["talent.0.max_stack_cnt"] = true
-					default:
-						cfg.UnusedKeys = append(cfg.UnusedKeys, "talent.0."+k)
-					}
+			for k, v := range nums {
+				switch k {
+				case "def_penetrate":
+					cfg.T1DefPenetrate = v
+					consumed["talent.0.def_penetrate"] = true
+				case "duration":
+					cfg.T1Duration = v
+					consumed["talent.0.duration"] = true
+				case "max_stack_cnt":
+					cfg.T1MaxStackCnt = int(v)
+					consumed["talent.0.max_stack_cnt"] = true
+				default:
+					cfg.UnusedKeys = append(cfg.UnusedKeys, "talent.0."+k)
 				}
+			}
+			for k := range strs {
+				cfg.UnusedKeys = append(cfg.UnusedKeys, "talent.0."+k)
 			}
 		} else if t.Group == 1 {
 			cfg.T2Unlocked = true
-			var cand struct {
-				Blackboard json.RawMessage `json:"blackboard"`
-			}
-			if err := json.Unmarshal(t.Raw, &cand); err == nil {
-				nums, _, _ := parseRawBlackboard(cand.Blackboard)
-				for k, v := range nums {
-					switch k {
-					case "atk_scale":
-						cfg.T2AtkScale = v
-						consumed["talent.1.atk_scale"] = true
-					case "sluggish":
-						cfg.T2Sluggish = v
-						consumed["talent.1.sluggish"] = true
-					default:
-						cfg.UnusedKeys = append(cfg.UnusedKeys, "talent.1."+k)
-					}
+			for k, v := range nums {
+				switch k {
+				case "atk_scale":
+					cfg.T2AtkScale = v
+					consumed["talent.1.atk_scale"] = true
+				case "sluggish":
+					cfg.T2Sluggish = v
+					consumed["talent.1.sluggish"] = true
+				default:
+					cfg.UnusedKeys = append(cfg.UnusedKeys, "talent.1."+k)
 				}
+			}
+			for k := range strs {
+				cfg.UnusedKeys = append(cfg.UnusedKeys, "talent.1."+k)
+			}
+		} else {
+			for k := range nums {
+				cfg.UnusedKeys = append(cfg.UnusedKeys, fmt.Sprintf("talent.%d.%s", t.Group, k))
+			}
+			for k := range strs {
+				cfg.UnusedKeys = append(cfg.UnusedKeys, fmt.Sprintf("talent.%d.%s", t.Group, k))
 			}
 		}
 	}
@@ -136,8 +148,51 @@ func decodeTyphonRuntimeConfig(s *TyphonSourceSpec) (*TyphonRuntimeConfig, error
 		var tr struct {
 			Blackboard json.RawMessage `json:"blackboard"`
 		}
-		if err := json.Unmarshal(s.TraitOverride, &tr); err == nil {
-			nums, _, _ := parseRawBlackboard(tr.Blackboard)
+		if err := json.Unmarshal(s.TraitOverride, &tr); err != nil {
+			return nil, fmt.Errorf("typhon config: failed to unmarshal trait override: %w", err)
+		}
+		nums, strs, err := parseRawBlackboard(tr.Blackboard)
+		if err != nil {
+			return nil, fmt.Errorf("typhon config: failed to parse trait override blackboard: %w", err)
+		}
+		for k, v := range nums {
+			switch k {
+			case "atk_scale":
+				cfg.ModXAtkScale = v
+				consumed["module.trait.atk_scale"] = true
+			case "value":
+				cfg.ModXMinWeight = v
+				consumed["module.trait.value"] = true
+			case "damage_scale":
+				cfg.ModYDamageScale = v
+				consumed["module.trait.damage_scale"] = true
+			case "min_dist":
+				cfg.ModYMinDist = v
+				consumed["module.trait.min_dist"] = true
+			case "max_dist":
+				cfg.ModYMaxDist = v
+				consumed["module.trait.max_dist"] = true
+			default:
+				cfg.UnusedKeys = append(cfg.UnusedKeys, "module.trait."+k)
+			}
+		}
+		for k := range strs {
+			cfg.UnusedKeys = append(cfg.UnusedKeys, "module.trait."+k)
+		}
+	}
+	for i, mCandRaw := range s.ModuleCandidates {
+		var mc struct {
+			TalentIndex int             `json:"talentIndex"`
+			Blackboard  json.RawMessage `json:"blackboard"`
+		}
+		if err := json.Unmarshal(mCandRaw, &mc); err != nil {
+			return nil, fmt.Errorf("typhon config: failed to unmarshal module candidate %d: %w", i, err)
+		}
+		nums, strs, err := parseRawBlackboard(mc.Blackboard)
+		if err != nil {
+			return nil, fmt.Errorf("typhon config: failed to parse module candidate %d blackboard: %w", i, err)
+		}
+		if mc.TalentIndex == -1 {
 			for k, v := range nums {
 				switch k {
 				case "atk_scale":
@@ -159,75 +214,59 @@ func decodeTyphonRuntimeConfig(s *TyphonSourceSpec) (*TyphonRuntimeConfig, error
 					cfg.UnusedKeys = append(cfg.UnusedKeys, "module.trait."+k)
 				}
 			}
-		}
-	}
-	for _, mCandRaw := range s.ModuleCandidates {
-		var mc struct {
-			TalentIndex int             `json:"talentIndex"`
-			Blackboard  json.RawMessage `json:"blackboard"`
-		}
-		if err := json.Unmarshal(mCandRaw, &mc); err == nil {
-			nums, _, _ := parseRawBlackboard(mc.Blackboard)
-			if mc.TalentIndex == -1 {
-				for k, v := range nums {
-					switch k {
-					case "atk_scale":
-						cfg.ModXAtkScale = v
-						consumed["module.trait.atk_scale"] = true
-					case "value":
-						cfg.ModXMinWeight = v
-						consumed["module.trait.value"] = true
-					case "damage_scale":
-						cfg.ModYDamageScale = v
-						consumed["module.trait.damage_scale"] = true
-					case "min_dist":
-						cfg.ModYMinDist = v
-						consumed["module.trait.min_dist"] = true
-					case "max_dist":
-						cfg.ModYMaxDist = v
-						consumed["module.trait.max_dist"] = true
-					default:
-						cfg.UnusedKeys = append(cfg.UnusedKeys, "module.trait."+k)
-					}
+			for k := range strs {
+				cfg.UnusedKeys = append(cfg.UnusedKeys, "module.trait."+k)
+			}
+		} else if mc.TalentIndex == 0 {
+			for k, v := range nums {
+				switch k {
+				case "def_penetrate":
+					cfg.T1DefPenetrate = v
+					consumed["module.t1.def_penetrate"] = true
+				case "duration":
+					cfg.T1Duration = v
+					consumed["module.t1.duration"] = true
+				case "max_stack_cnt":
+					cfg.T1MaxStackCnt = int(v)
+					consumed["module.t1.max_stack_cnt"] = true
+				case "atk_scale":
+					cfg.ModXAtkScale = v
+					consumed["module.trait.atk_scale"] = true
+				case "value":
+					cfg.ModXMinWeight = v
+					consumed["module.trait.value"] = true
+				default:
+					cfg.UnusedKeys = append(cfg.UnusedKeys, "module.t1."+k)
 				}
-			} else if mc.TalentIndex == 0 {
-				for k, v := range nums {
-					switch k {
-					case "def_penetrate":
-						cfg.T1DefPenetrate = v
-						consumed["module.t1.def_penetrate"] = true
-					case "duration":
-						cfg.T1Duration = v
-						consumed["module.t1.duration"] = true
-					case "max_stack_cnt":
-						cfg.T1MaxStackCnt = int(v)
-						consumed["module.t1.max_stack_cnt"] = true
-					case "atk_scale":
-						cfg.ModXAtkScale = v
-						consumed["module.trait.atk_scale"] = true
-					case "value":
-						cfg.ModXMinWeight = v
-						consumed["module.trait.value"] = true
-					default:
-						cfg.UnusedKeys = append(cfg.UnusedKeys, "module.t1."+k)
-					}
+			}
+			for k := range strs {
+				cfg.UnusedKeys = append(cfg.UnusedKeys, "module.t1."+k)
+			}
+		} else if mc.TalentIndex == 1 {
+			for k, v := range nums {
+				switch k {
+				case "atk_scale":
+					cfg.T2AtkScale = v
+					consumed["module.t2.atk_scale"] = true
+				case "sluggish":
+					cfg.T2Sluggish = v
+					consumed["module.t2.sluggish"] = true
+				case "max_stack_cnt":
+					cfg.T2MaxStacks = int(v)
+					consumed["module.t2.max_stack_cnt"] = true
+				default:
+					cfg.UnusedKeys = append(cfg.UnusedKeys, "module.t2."+k)
 				}
-			} else if mc.TalentIndex == 1 {
-				for k, v := range nums {
-					switch k {
-					case "atk_scale":
-						cfg.T2AtkScale = v
-						consumed["module.t2.atk_scale"] = true
-					case "sluggish":
-						cfg.T2Sluggish = v
-						consumed["module.t2.sluggish"] = true
-					case "max_stack_cnt":
-						cfg.T2MaxStacks = int(v)
-						consumed["module.t2.max_stack_cnt"] = true
-					default:
-						cfg.UnusedKeys = append(cfg.UnusedKeys, "module.t2."+k)
-					}
-				}
+			}
+			for k := range strs {
+				cfg.UnusedKeys = append(cfg.UnusedKeys, "module.t2."+k)
+			}
+		} else {
+			for k := range nums {
+				cfg.UnusedKeys = append(cfg.UnusedKeys, fmt.Sprintf("module.t%d.%s", mc.TalentIndex, k))
+			}
+			for k := range strs {
+				cfg.UnusedKeys = append(cfg.UnusedKeys, fmt.Sprintf("module.t%d.%s", mc.TalentIndex, k))
 			}
 		}
 	}
@@ -257,51 +296,80 @@ func decodeTyphonRuntimeConfig(s *TyphonSourceSpec) (*TyphonRuntimeConfig, error
 		cfg.SkillRangeID = *skFields.RangeID
 	}
 
-	nums, _, _ := parseRawBlackboard(skFields.Blackboard)
+	nums, strs, err := parseRawBlackboard(skFields.Blackboard)
+	if err != nil {
+		return nil, fmt.Errorf("typhon config: failed to parse skill blackboard: %w", err)
+	}
 	for k, v := range nums {
-		switch k {
-		case "atk":
-			if s.Slot == 1 {
+		matched := false
+		switch s.Slot {
+		case 1:
+			switch k {
+			case "atk":
 				cfg.S1Atk = v
-			} else if s.Slot == 2 {
-				cfg.S2Atk = v
+				consumed["skill.1.atk"] = true
+				matched = true
+			case "attack_speed":
+				cfg.S1AttackSpeed = v
+				consumed["skill.1.attack_speed"] = true
+				matched = true
 			}
-			consumed["skill.atk"] = true
-		case "attack_speed":
-			cfg.S1AttackSpeed = v
-			consumed["skill.attack_speed"] = true
-		case "attack@prob":
-			cfg.S2AttackProb = v
-			consumed["skill.attack@prob"] = true
-		case "attack@stun":
-			cfg.S2AttackStun = v
-			consumed["skill.attack@stun"] = true
-		case "first_duration":
-			cfg.S2FirstDuration = v
-			consumed["skill.first_duration"] = true
-		case "base_attack_time":
-			cfg.S3BaseAttackTime = v
-			consumed["skill.base_attack_time"] = true
-		case "attack@s3_stun":
-			cfg.S3Stun = v
-			consumed["skill.attack@s3_stun"] = true
-		case "attack@s3_atk_scale":
-			cfg.S3AtkScale = v
-			consumed["skill.attack@s3_atk_scale"] = true
-		case "attack@s3_trigger_time":
-			cfg.S3TriggerTime = int(v)
-			consumed["skill.attack@s3_trigger_time"] = true
-		case "attack@s3_max_hit_num":
-			cfg.S3MaxHitNum = int(v)
-			consumed["skill.attack@s3_max_hit_num"] = true
-		default:
-			cfg.UnusedKeys = append(cfg.UnusedKeys, k)
+		case 2:
+			switch k {
+			case "atk":
+				cfg.S2Atk = v
+				consumed["skill.2.atk"] = true
+				matched = true
+			case "attack@prob":
+				cfg.S2AttackProb = v
+				consumed["skill.2.attack@prob"] = true
+				matched = true
+			case "attack@stun":
+				cfg.S2AttackStun = v
+				consumed["skill.2.attack@stun"] = true
+				matched = true
+			case "first_duration":
+				cfg.S2FirstDuration = v
+				consumed["skill.2.first_duration"] = true
+				matched = true
+			}
+		case 3:
+			switch k {
+			case "base_attack_time":
+				cfg.S3BaseAttackTime = v
+				consumed["skill.3.base_attack_time"] = true
+				matched = true
+			case "attack@s3_stun":
+				cfg.S3Stun = v
+				consumed["skill.3.attack@s3_stun"] = true
+				matched = true
+			case "attack@s3_atk_scale":
+				cfg.S3AtkScale = v
+				consumed["skill.3.attack@s3_atk_scale"] = true
+				matched = true
+			case "attack@s3_trigger_time":
+				cfg.S3TriggerTime = int(v)
+				consumed["skill.3.attack@s3_trigger_time"] = true
+				matched = true
+			case "attack@s3_max_hit_num":
+				cfg.S3MaxHitNum = int(v)
+				consumed["skill.3.attack@s3_max_hit_num"] = true
+				matched = true
+			}
 		}
+		if !matched {
+			cfg.UnusedKeys = append(cfg.UnusedKeys, fmt.Sprintf("skill.%d.%s", s.Slot, k))
+		}
+	}
+	for k := range strs {
+		cfg.UnusedKeys = append(cfg.UnusedKeys, fmt.Sprintf("skill.%d.%s", s.Slot, k))
 	}
 
 	for k := range consumed {
 		cfg.ConsumedKeys = append(cfg.ConsumedKeys, k)
 	}
+	sort.Strings(cfg.ConsumedKeys)
+	sort.Strings(cfg.UnusedKeys)
 
 	return cfg, nil
 }

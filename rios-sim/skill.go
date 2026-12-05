@@ -179,8 +179,10 @@ func skillTickMode(ops []*operator, dt, t float64, spec *Spec, cost *float64, ve
 		if sk.OncePerBattle && op.spCharges >= 1 {
 			want = false
 		}
-		// 塔露拉 S2「阂断骤雪」为受击触发多充能技能，不可因 SP 满而自动开技清零技力
-		if op.spec.CharID == oxiCharID && op.oxiRuntime != nil && op.oxiRuntime.Config != nil && op.oxiRuntime.Config.Slot == 2 {
+		// 塔露拉 S1「照霎白夜」为自动触发强击技能（duration=-1），仅在出手时消费技力并对目标格所有地面敌人触发；
+		// 塔露拉 S2「阂断骤雪」为受击触发多充能技能，不可因 SP 满而自动开技清零技力。
+		if op.spec.CharID == oxiCharID && op.oxiRuntime != nil && op.oxiRuntime.Config != nil &&
+			(op.oxiRuntime.Config.Slot == 1 || op.oxiRuntime.Config.Slot == 2) {
 			want = false
 		}
 		// 阿斯卡纶 S1「追袭」为强击类多充能技能，技力攒至 SPCost×MaxCharge，
@@ -295,6 +297,7 @@ func deactivate(op *operator) {
 	op.ammoLeft = 0
 	if op.typhonRuntime != nil {
 		op.typhonRuntime.LastSkillActive = false
+		op.typhonRuntime.ResetT2PerSkill()
 		if op.typhonRuntime.Config.Slot == 3 {
 			op.typhonRuntime.S3RemainingAmmo = 0
 		}
