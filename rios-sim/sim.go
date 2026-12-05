@@ -240,13 +240,26 @@ type enemy struct {
 	element   *elementState
 
 	//: ---- 状态效果与控制内核（fragile / palsy / refraction / resist / stealth / control）----
-	fragile      fragileState
-	magicFragile fragileState
-	palsy      palsyState
-	refraction refractionState
-	resist     float64
-	targetFree targetFree
-	camouflage bool
+	fragile            fragileState
+	magicFragile       fragileState
+	palsy              palsyState
+	refraction         refractionState
+	refractionResDelta float64
+	silenceTimer       float64
+	resist             float64
+	targetFree         targetFree
+	camouflage         bool
+	antiStealth        bool
+	antiStealthTimer   float64
+	trembling          bool
+	extraAbnormalFlags abnormalFlag
+	fearSourceCell     [2]int
+	hasFearSource      bool
+	fearTargets        *fearTargets
+	fearCheckpoint     [2]float64
+	hasFearCheckpoint  bool
+	fearMoved          bool
+	fearRNGState       uint64
 
 	//: 造它的那个模拟器——挨打效果（蜕皮加病害）要问机制层，机制层挂在
 	//: 模拟器上。之所以用反向指针而不是给 `take()` 加参数：`take()` 有多个
@@ -262,7 +275,7 @@ type enemy struct {
 func (e *enemy) alive() bool { return e.hp > 0 }
 
 func (e *enemy) abnormalFlags() abnormalFlag {
-	var flags abnormalFlag
+	flags := e.extraAbnormalFlags
 	if e.stunTimer > 0 {
 		flags |= flagStun
 	}
@@ -320,9 +333,11 @@ func (e *enemy) applyFear(duration float64, sourceCell [2]int) {
 		return
 	}
 	e.fearTimer = math.Max(e.fearTimer, duration)
-	if e.blockedBy != nil {
-		e.blockedBy = nil
-	}
+	releaseEnemyBlock(e)
+	e.fearSourceCell = sourceCell
+	e.hasFearSource = true
+	e.fearTargets = nil
+	e.hasFearCheckpoint = false
 }
 
 // cell 是原版 `EnemyUnit.cell()`：**四舍五入**到整数格（不是截断）。
@@ -425,6 +440,9 @@ func newEnemy(spec SpawnSpec, index int, position [2]float64, c *simCtx) *enemy 
 		//: 天桩-乙的自毁时刻从 -1 起步（0 会被读成"开局就该自毁"）。
 		diverBoomAt: -1.0,
 		element:     newElementState(defaultMaxEP),
+	}
+	if spec.Immunities != nil {
+		e.palsy.immune = spec.Immunities["palsyImmune"]
 	}
 	if n := len(spec.RebornSummons); n > 0 {
 		// 原版 `_build_enemy` 就给每只排好这一列（-1 = 不在窗口里，不排拍）
@@ -1640,45 +1658,7 @@ func runSimContext(cancelCtx context.Context, spec *Spec) (*Verdict, error) {
 			//
 			// 注意 `attackPause` / `sluggishTimer` **不是**这样：那两个是 `advance()`
 			// 现读的，所以它们"先减再判"才是对的（见下面那段注释）。别把三者一起改。
-			e.frozenLatched = e.freezeTimer > 0 || e.frozenSnow
-			if e.attackPause > 0 {
-				e.attackPause = math.Max(0.0, e.attackPause-dt)
-			}
-			if e.sluggishTimer > 0 {
-				e.sluggishTimer = math.Max(0.0, e.sluggishTimer-dt)
-			}
-			if e.stunTimer > 0 {
-				e.stunTimer = math.Max(0.0, e.stunTimer-dt)
-			}
-			if e.bindTimer > 0 {
-				e.bindTimer = math.Max(0.0, e.bindTimer-dt)
-			}
-			e.fragile.Tick(dt)
-			e.magicFragile.Tick(dt)
-			e.palsy.tick(dt, e.resist)
-			if e.element != nil {
-				e.element.tick(dt)
-			}
-			if e.fearTimer > 0 {
-				e.fearTimer = math.Max(0.0, e.fearTimer-dt)
-			}
-			if e.freezeTimer > 0 {
-				e.freezeTimer = e.freezeClock.StepTime(e.freezeTimer, -1)
-				if e.freezeClock.TimeAtMost(0) {
-					e.freezeTimer = 0
-					e.freezeClock.Reset()
-				}
-				// 冻完了就把来源形别一起清掉：留着它，下一段"敌方冻结"会继承上一段的
-				// 友方形别，凭空多出 −15（这正是"改写类机制要单一入口"的那类坑）。
-				if e.freezeTimer == 0 {
-					e.freezeFriendly = false
-				}
-			}
-			// 【寒冷】与它们同一类：`interval()` 是**现读** coldTimer 的，
-			// 所以"先减再判"才是对的（别和 `frozenLatched` 那个锁存值混）。
-			if e.coldTimer > 0 {
-				e.coldTimer = math.Max(0.0, e.coldTimer-dt)
-			}
+			tickEnemyStatusTimers(e, dt)
 			// 积雪写的那一半冻结**每帧在这里重置**（原版 `sim.py:1139`
 			// `e.frozen = e.freeze_timer > 0`，写在推进那一段里）。本帧稍后的
 			// 帧序 3.5 由积雪重新置位。
@@ -1687,8 +1667,8 @@ func runSimContext(cancelCtx context.Context, spec *Spec) (*Verdict, error) {
 			// 关卡上"上一帧留下的 true"就永远没人清，而它会同时挡住推进与出手
 			// ——症状是"敌人莫名停住"，且只在挂过雪的那一局里出现。
 			e.frozenSnow = false
-			// 通用位移引擎（帧序 3 分支）：失衡推拉、持续诱导与横向位移后重接优先级高于常规推进。
-			if stepEnemyDisplacement(e, dt, t, ctx, verdict) {
+			// 通用位移引擎（帧序 3 分支）：失衡推拉、持续诱导/恐惧与横向位移后重接优先级高于常规推进。
+			if stepEnemyMotion(e, dt, t, spec, ctx, verdict) {
 				// 位移已在本帧执行（含失衡、诱导、坑洞即死与重接平滑移动），跳过常规 advance()
 			} else if e.alive() && !e.leaked && !e.offMap && e.blockedBy == nil &&
 				e.attackPause <= 0 && !e.frozenLatched && e.stunTimer <= 0 &&
@@ -2168,6 +2148,7 @@ func (c *simCtx) Enemies() []mech.EnemyView {
 			SkillAtkCross:      e.spec.SkillAtkCross,
 			SkillAtkPollut:     e.spec.SkillAtkPollut,
 			SkillAtkGroundOnly: e.spec.SkillAtkGroundOnly,
+			AbilityBlocked:     blocksAbility(e.abnormalFlags()),
 		}
 		// 原版 `_pollute_around` 读的是 `e.blocked_by is not None and
 		// e.blocked_by.alive`——**活着**的阻挡者才算数（挡它的那位这一帧刚倒，
@@ -2271,8 +2252,12 @@ func (c *simCtx) HitEnemy(index int, raw float64, damageType string, src int) fl
 			source = objs[src]
 		}
 	}
-	dealt := e.take(resolveDamage(raw, damageType, 1.0,
-		e.spec.DEF, e.res(), e.dodgeVs(damageType)), source)
+	hitDmg := resolveDamage(raw, damageType, 1.0,
+		e.spec.DEF, e.res(), e.dodgeVs(damageType))
+	if source != nil {
+		hitDmg = applyEnemyMagicFragile(e, damageType, hitDmg)
+	}
+	dealt := e.take(hitDmg, source)
 	if dealt > 0 {
 		// 打向敌人的伤害在这里累计（原版 `_damage_enemy` 里的
 		// `result.damage_dealt += dealt`）。与 `splashHit` 同一口径。
@@ -2526,7 +2511,7 @@ func pileDiverTick(enemies []*enemy, ops []*operator, t float64, c *simCtx) {
 		}
 		dx := target.cell[0] - e.position[0]
 		dy := target.cell[1] - e.position[1]
-		if num.Hypot(dx, dy) <= 0.5 {
+		if num.Hypot(dx, dy) <= 0.5 && e.canUseAbility() {
 			// 已经贴到目标格：钉住——换成单点路线，免得"走到路线终点"被判成漏怪
 			setRoute(e, [][2]float64{target.cell})
 			dmg := resolveDamage(e.spec.ATK, e.spec.DamageType, 1.0,
@@ -3530,9 +3515,7 @@ func operatorsAttackMode(ops []*operator, enemies []*enemy, dt, t float64, spec 
 				//: 症状是"对高法抗目标这条天赋几乎不生效"。
 				if dmgType == "MAGIC" {
 					dmg += target.logosMagicFlat()
-					if target.magicFragile.Active() {
-						dmg = target.magicFragile.Apply(dmg)
-					}
+					dmg = applyEnemyMagicFragile(target, dmgType, dmg)
 				}
 				targetInvincible := target.invincible || (target.sim != nil && target.sim.time != nil && *target.sim.time < target.invincibleUntil)
 				if op.spec.CharID == "char_4010_etlchi" && op.entelechiaSteal != nil && !targetInvincible && dmg > 0 {
@@ -3906,6 +3889,9 @@ func pickTargets(op *operator, enemies []*enemy, n int, t float64) []*enemy {
 			continue
 		}
 		if op.spec.CharID == wisdelCharID && e.spec.IsFlying {
+			continue
+		}
+		if !enemySelectableByOperator(e, selAbility) {
 			continue
 		}
 		cell := [2]int{int(math.RoundToEven(e.position[0])), int(math.RoundToEven(e.position[1]))}
@@ -4291,19 +4277,7 @@ func enemiesAttackMode(ops []*operator, enemies []*enemy, dt, t float64, spec *S
 			continue
 		}
 		// 战栗 (Tremble)：阻挡该敌人的干员使其无法攻击
-		tremblingBlocked := false
-		for _, other := range ops {
-			if other != nil && other.spec.CharID == mcnistCharID && other.mcnistRuntime != nil {
-				if other.mcnistRuntime.EnemyIsTrembling(e.index) {
-					// 检查敌人是否被干员阻挡
-					if e.blockedBy != nil && e.blockedBy.alive() {
-						tremblingBlocked = true
-					}
-				}
-				break
-			}
-		}
-		if tremblingBlocked {
+		if isEnemyTrembleBlocked(e, ops) {
 			continue
 		}
 		op := enemyTarget(e, ops, spec.RangedEnemies)
@@ -4318,6 +4292,9 @@ func enemiesAttackMode(ops []*operator, enemies []*enemy, dt, t float64, spec *S
 			e.attackClock.Reset()
 			e.attackTimer += dt
 			due = e.attackTimer >= e.interval()
+		}
+		if checkEnemyPalsyInterrupt(e, due) {
+			continue
 		}
 		if !due {
 			continue
@@ -4512,7 +4489,7 @@ func enemyTarget(e *enemy, ops []*operator, ranged bool) *operator {
 	}
 	var picked *operator
 	for _, op := range ops { // 列表顺序 = 部署顺序，越靠后越晚
-		if !op.alive() || op.hasCamouflage() {
+		if !op.alive() || (op.hasCamouflage() && camouflageBlocks(selProjectile, false)) {
 			continue
 		}
 		if num.Hypot(e.position[0]-op.cell[0], e.position[1]-op.cell[1]) <=
@@ -4627,7 +4604,7 @@ func (e *enemy) interval() float64 {
 // `spec.RES` 是整局的静态规格（改写它会让同一只敌人"冻过一次就永久变脆"）。
 // 所有"敌人作为受击方"的结算都要走这里读，直接读 `spec.RES` 就是漏这条。
 func (e *enemy) res() float64 {
-	base := e.spec.RES
+	base := e.effectiveRes(e.refractionResDelta)
 	if e.friendlyFrozen() {
 		base -= frozenResDown
 	}
@@ -4697,9 +4674,7 @@ func (e *enemy) take(amount float64, src *operator) float64 {
 	if e.sim != nil && *e.sim.time < e.invincibleUntil {
 		return 0
 	}
-	if src != nil && e.fragile.Active() {
-		amount = e.fragile.Apply(amount)
-	}
+	amount = applyEnemyFragile(e, amount, src)
 	dealt := math.Min(e.hp, math.Max(0, amount))
 	e.hp -= dealt
 	//: 记「最后打中它的是谁」——只给「击杀得费」那一族用（见 `enemy.lastHitBy`）。

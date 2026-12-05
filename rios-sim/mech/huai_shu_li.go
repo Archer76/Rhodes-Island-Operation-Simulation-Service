@@ -1453,7 +1453,7 @@ func (m *farmlandMech) attackTickMode(ctx Ctx, dt float64, frameMode bool) {
 		// 少了这道闸门的症状：被冻住的敌人照样按自己的计时器放技能出手。
 		// HS-EX-8 上就是「勿玷」在 63.3–71.3 的冻结窗口里多打了一次
 		// （原版 70.30 只有一笔 335，Go 有两笔）。
-		if e.Frozen {
+		if e.Frozen || e.AbilityBlocked {
 			continue
 		}
 		st := m.skillTimers[e.Index]

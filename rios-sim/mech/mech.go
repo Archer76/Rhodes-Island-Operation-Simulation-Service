@@ -442,6 +442,7 @@ type EnemyView struct {
 	SkillAtkCross      int
 	SkillAtkPollut     float64
 	SkillAtkGroundOnly bool
+	AbilityBlocked     bool
 }
 
 // ---- 注册表 ----
