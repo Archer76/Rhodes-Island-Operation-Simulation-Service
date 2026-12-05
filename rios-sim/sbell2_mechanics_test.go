@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"math"
 	"rios-sim/mech"
 	"rios-sim/mechanisms"
@@ -343,10 +342,11 @@ func TestSbell2Potential1ModuleLv3NoPotential5Leak(t *testing.T) {
 	}
 }
 
-// TestSbell2ProductionS1GapsAndNonDisplacement 验证 S1 生产规格：
+// TestSbell2ProductionS1GapsAndNonDisplacement 验证 S1 生产规格全链路：
 // 1. SkillSpec 为瞬发可充能（Infinite=false, Duration=0, MaxCharge=2）；
-// 2. sbell2RemainingGapsFromSpec 具名上报 sbell2.skill1.displacement，runSimContext 拒判；
-// 3. 剥离未建模推力后，S1 瞬发 AoE 法伤、3.5s 寒冷、向前扩散积雪（trig_cnt=5）及 2 层充能保留在主循环真实生效。
+// 2. sbell2RemainingGapsFromSpec 与 specMechanismGaps 零缺口放行（S1 推力已接入 M-X2 位移框架）；
+// 3. runSimContext 主循环中真实生效：2 次充能、AoE 法伤、致死记账、3.5s 寒冷、向前扩散积雪（trig_cnt=5），
+//    并按力度-重量差阶梯推开轻敌（Weight=1）而不推动重敌（Weight=3）。
 func TestSbell2ProductionS1GapsAndNonDisplacement(t *testing.T) {
 	_, spec := sbell2BuildSpecForTest(t, [2]int{5, 2}, "Right", 1, 1, 10.0)
 	opSpec := spec.Operators[0]
@@ -358,44 +358,30 @@ func TestSbell2ProductionS1GapsAndNonDisplacement(t *testing.T) {
 			opSpec.Skill.Infinite, opSpec.Skill.Duration, opSpec.Skill.MaxCharge)
 	}
 
-	// 1. 清空通用 Placeholders，验证 sbell2RemainingGapsFromSpec 仍具名上报 sbell2.skill1.displacement
+	// 1. 清空通用 Placeholders，验证 S1 推力闭环后不再产生机制缺口
 	spec.Operators[0].Placeholders = nil
 	spec.Placeholders = nil
 	gaps := specMechanismGaps(&spec)
-	if !hasMechGapID(gaps, "sbell2.skill1.displacement") {
-		t.Fatalf("expected sbell2.skill1.displacement in gaps, got %+v", gaps)
-	}
-	if _, err := runSimContext(context.Background(), &spec); err == nil {
-		t.Fatalf("expected runSimContext to reject S1 displacement gap")
-	} else {
-		var inc *mechanisms.IncompleteError
-		if !errors.As(err, &inc) || !hasMechGapID(inc.Placeholders, "sbell2.skill1.displacement") {
-			t.Fatalf("expected IncompleteError with sbell2.skill1.displacement, got %v", err)
-		}
+	if hasMechGapID(gaps, "sbell2.skill1.displacement") || len(gaps) != 0 {
+		t.Fatalf("expected 0 gaps for S1 after M-X2 displacement wiring, got %+v", gaps)
 	}
 
-	// 2. 剥离测试副本中的 force 键以隔离验证 S1 非位移战斗结算（2 次充能、AoE 法伤、致死记账、3.5s 寒冷、积雪前扩）
-	rawSkill := string(spec.Operators[0].Sbell2Source.OperatorSkill.Raw)
-	rawSkillZeroForce := strings.ReplaceAll(rawSkill, `"key":"force","value":1.0`, `"key":"force","value":0.0`)
-	rawSkillZeroForce = strings.ReplaceAll(rawSkillZeroForce, `"key":"force","value":1`, `"key":"force","value":0`)
-	specNoForce := spec
-	srcCopy := *spec.Operators[0].Sbell2Source
-	srcCopy.OperatorSkill.Raw = json.RawMessage(rawSkillZeroForce)
+	// 2. 生产规格全链路运行（含真实 force 推力、2 次充能、AoE 法伤、致死记账、3.5s 寒冷、积雪前扩）
 	opCopy := spec.Operators[0]
-	opCopy.Sbell2Source = &srcCopy
 	opCopy.Skill.AutoTrigger = false
 	opCopy.Skill.InitSP = 24 // 满 2 层充能（spCost=12）
-	specNoForce.Operators = []OperatorSpec{opCopy}
-	specNoForce.Deploys[0].AutoSkill = false
-	specNoForce.CostInit = 99
-	specNoForce.MaxTime = 2.0
-	specNoForce.SkillUses = []SkillUseSpec{
+	specRun := spec
+	specRun.Operators = []OperatorSpec{opCopy}
+	specRun.Deploys[0].AutoSkill = false
+	specRun.CostInit = 99
+	specRun.MaxTime = 2.0
+	specRun.SkillUses = []SkillUseSpec{
 		{Time: 0.5, Cell: [2]int{5, 2}},
 		{Time: 1.0, Cell: [2]int{5, 2}},
 	}
-	specNoForce.Spawns = []SpawnSpec{
+	specRun.Spawns = []SpawnSpec{
 		{
-			EnemyID: "s1_tank", Name: "高血木桩", Time: 0.1, HP: 50000, ATK: 0, DEF: 0, RES: 0, Weight: 1, MoveSpeed: 0,
+			EnemyID: "s1_heavy", Name: "重甲木桩", Time: 0.1, HP: 50000, ATK: 0, DEF: 0, RES: 0, Weight: 3, MoveSpeed: 0,
 			Legs:            []LegSpec{{Kind: "static", Points: [][2]float64{{6, 1}}}},
 			CountVisibility: &CountVisibility{Hidden: false, Camouflage: false},
 		},
@@ -406,9 +392,9 @@ func TestSbell2ProductionS1GapsAndNonDisplacement(t *testing.T) {
 		},
 	}
 
-	v, err := runSimContext(context.Background(), &specNoForce)
+	v, err := runSimContext(context.Background(), &specRun)
 	if err != nil {
-		t.Fatalf("runSimContext S1 non-displacement failed: %v", err)
+		t.Fatalf("runSimContext S1 failed: %v", err)
 	}
 	s1Casts := 0
 	s1Kills := 0
@@ -426,7 +412,7 @@ func TestSbell2ProductionS1GapsAndNonDisplacement(t *testing.T) {
 	if s1Kills != 1 {
 		t.Fatalf("expected S1 to kill 残血杂兵 with death/kill event, got %d (events=%+v)", s1Kills, v.Events)
 	}
-	// 期望伤害包含首雪踏入 2×(1.0*ATK) + 2 次 S1 5.2×ATK*Y增伤
+	// 期望伤害包含首雪踏入 2×(1.0*ATK) + 2 次 S1 对重甲木桩 5.2×ATK*Y增伤
 	if v.DamageDealt < 10.0*opCopy.ATK {
 		t.Fatalf("expected S1 AoE damage + snow enter damage >= %.1f, got %.1f", 10.0*opCopy.ATK, v.DamageDealt)
 	}
@@ -437,6 +423,33 @@ func TestSbell2ProductionS1GapsAndNonDisplacement(t *testing.T) {
 	}
 	if cells["8,1"] == 0 || cells["8,3"] == 0 {
 		t.Fatalf("expected 2nd S1 cast to continue forward snow spread to (8,1) and (8,3), got cells=%v", cells)
+	}
+
+	// 3. 验证 S1 真实推力落点：轻敌 (Weight=0, eff=+1) 被沿 Right (+x) 推开 ~1.51 格，重敌 (Weight=3, eff=-2) 原地不动
+	op := &operator{
+		spec:          opSpec,
+		hp:            opSpec.MaxHP,
+		cell:          [2]float64{5, 2},
+		pos:           [2]float64{5, 2},
+		sbell2Runtime: newSbell2Runtime(mustDecodeSbell2Cfg(t, opSpec.Sbell2Source)),
+	}
+	eLight := &enemy{
+		index: 1, hp: 50000, position: [2]float64{6, 1},
+		spec: SpawnSpec{Name: "轻雪靶", HP: 50000, Weight: 0, MoveSpeed: 0, Legs: []LegSpec{{Kind: "static", Points: [][2]float64{{6, 1}}}}},
+	}
+	eHeavy := &enemy{
+		index: 2, hp: 50000, position: [2]float64{6, 3},
+		spec: SpawnSpec{Name: "重雪靶", HP: 50000, Weight: 3, MoveSpeed: 0, Legs: []LegSpec{{Kind: "static", Points: [][2]float64{{6, 3}}}}},
+	}
+	ctx, _ := makeDispTestCtx(&spec, []*operator{op}, []*enemy{eLight, eHeavy})
+	op.skillActive = true
+	(sbell2Handler{}).OnSkillActivate(op, 0.1, false, ctx.verdict)
+	runFramesForDispTest(t, ctx, 0.8)
+	if eLight.position[0] <= 7.2 {
+		t.Fatalf("expected S1 push to move Weight=0 enemy right (>7.2), got %v", eLight.position)
+	}
+	if math.Abs(eHeavy.position[0]-6.0) > 1e-6 {
+		t.Fatalf("expected Weight=3 enemy unmoved by S1 force=1, got %v", eHeavy.position)
 	}
 }
 
@@ -669,16 +682,17 @@ func mustDecodeSbell2Cfg(t *testing.T, src *Sbell2SourceSpec) *Sbell2RuntimeConf
 }
 
 // TestSbell2ProductionS3RangeAccelSnowAndNoDoubleBuff 验证 S3 生产规格：
-// 1. 具名上报 sbell2.skill3.displacement；
+// 1. S3 诱导位移已接入 M-X2，specMechanismGaps 零缺口放行；
 // 2. Active 与 Sbell2Handler 不重复叠加 atk / attack_speed；
-// 3. 开启 S3 后射程扩展至 x-2、攻击倍率切换为 S3AtkScaleS3、落雪间隔加速至 1.5s 且覆盖 x-2 扩展格。
+// 3. 开启 S3 后射程扩展至 x-2、攻击倍率切换为 S3AtkScaleS3、落雪间隔加速至 1.5s 且覆盖 x-2 扩展格；
+// 4. 开启 S3 后持续诱导 x-2 范围内敌人向可达最近地面格聚拢，且免疫诱导敌人不受牵引。
 func TestSbell2ProductionS3RangeAccelSnowAndNoDoubleBuff(t *testing.T) {
 	_, spec := sbell2BuildSpecForTest(t, [2]int{5, 2}, "Right", 3, 6, 20.0)
 	spec.Operators[0].Placeholders = nil
 	spec.Placeholders = nil
 	gaps := specMechanismGaps(&spec)
-	if !hasMechGapID(gaps, "sbell2.skill3.displacement") {
-		t.Fatalf("expected sbell2.skill3.displacement in gaps, got %+v", gaps)
+	if hasMechGapID(gaps, "sbell2.skill3.displacement") || len(gaps) != 0 {
+		t.Fatalf("expected 0 gaps for S3 after M-X2 attract wiring, got %+v", gaps)
 	}
 
 	opSpec := spec.Operators[0]
@@ -738,5 +752,60 @@ func TestSbell2ProductionS3RangeAccelSnowAndNoDoubleBuff(t *testing.T) {
 	cells := snowFieldCellsMap(t, verdict)
 	if cells["7,1"] != 3 || cells["7,3"] != 3 {
 		t.Fatalf("expected S3 accelerated snowfall (1.5s interval) on expanded x-2 cells (7,1)/(7,3) to reach 3 layers in 3.2s, got %v", cells)
+	}
+
+	// 4. 验证 S3 诱导牵引与 runSimContext 全链路运行（将 x-2 边界敌人向自身可达地面格牵引，并放行免疫诱导敌人）
+	specRun := spec
+	opRun := specRun.Operators[0]
+	opRun.Skill.AutoTrigger = false
+	opRun.Skill.InitSP = opRun.Skill.SPCost
+	specRun.Operators = []OperatorSpec{opRun}
+	specRun.Deploys[0].AutoSkill = false
+	specRun.CostInit = 99
+	specRun.MaxTime = 2.0
+	specRun.SkillUses = []SkillUseSpec{{Time: 0.1, Cell: [2]int{5, 2}}}
+	specRun.Spawns = []SpawnSpec{
+		{
+			EnemyID: "s3_attract", Name: "被诱导靶", Time: 0.0, HP: 1e6, ATK: 0, DEF: 0, RES: 0, Weight: 1, MoveSpeed: 0,
+			Legs:            []LegSpec{{Kind: "static", Points: [][2]float64{{7, 1}}}},
+			CountVisibility: &CountVisibility{Hidden: false, Camouflage: false},
+		},
+	}
+	vRun, err := runSimContext(context.Background(), &specRun)
+	if err != nil {
+		t.Fatalf("runSimContext S3 end-to-end failed: %v", err)
+	}
+	if vRun.DamageDealt <= 0 {
+		t.Fatalf("expected positive S3 damage in runSimContext, got %v", vRun.DamageDealt)
+	}
+
+	opAttract := &operator{
+		spec:          opSpec,
+		hp:            opSpec.MaxHP,
+		cell:          [2]float64{5, 2},
+		pos:           [2]float64{5, 2},
+		sbell2Runtime: newSbell2Runtime(cfg),
+	}
+	eAttract := &enemy{
+		index: 1, hp: 1e6, position: [2]float64{7, 1},
+		spec: SpawnSpec{Name: "被诱导敌", HP: 1e6, Weight: 1, MoveSpeed: 0, Legs: []LegSpec{{Kind: "static", Points: [][2]float64{{7, 1}}}}},
+	}
+	eImm := &enemy{
+		index: 2, hp: 1e6, position: [2]float64{7, 3},
+		spec: SpawnSpec{Name: "免疫诱导敌", HP: 1e6, Weight: 1, MoveSpeed: 0, Immunities: map[string]bool{"attractImmune": true}, Legs: []LegSpec{{Kind: "static", Points: [][2]float64{{7, 3}}}}},
+	}
+	ctxAttract, _ := makeDispTestCtx(&spec, []*operator{opAttract}, []*enemy{eAttract, eImm})
+	opAttract.skillActive = true
+	(sbell2Handler{}).OnSkillActivate(opAttract, 0.1, false, ctxAttract.verdict)
+	targetPos := sbell2AttractTargetPos(opAttract, eAttract)
+	startDist := math.Hypot(7.0-targetPos[0], 1.0-targetPos[1])
+	runFramesForDispTest(t, ctxAttract, 0.6)
+	endDist := math.Hypot(eAttract.position[0]-targetPos[0], eAttract.position[1]-targetPos[1])
+	if endDist >= startDist-0.3 {
+		t.Fatalf("expected S3 attract to pull enemy closer to target %v (startDist=%.3f endDist=%.3f pos=%v)",
+			targetPos, startDist, endDist, eAttract.position)
+	}
+	if eImm.position != [2]float64{7, 3} {
+		t.Fatalf("expected attractImmune enemy unmoved at (7,3), got %v", eImm.position)
 	}
 }

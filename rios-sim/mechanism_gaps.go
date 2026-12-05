@@ -38,6 +38,33 @@ func skillMechanismGaps(meta SkillMeta, charID, name string, slot int, baseRange
 		consumed["attack@atk_scale"] = true
 		consumed["attack@max_target"] = true
 	}
+	if charID == chen3CharID && meta.SkillID == "skchr_chen3_2" {
+		consumed["chen3_s2[respawn_buff].atk"] = true
+		consumed["chen3_s2[respawn_buff].prob"] = true
+	}
+	if charID == sbell2CharID {
+		switch meta.SkillID {
+		case "skchr_sbell2_1":
+			consumed["force"] = true
+			consumed["cold"] = true
+			consumed["trig_cnt"] = true
+		case "skchr_sbell2_3":
+			consumed["magic_resist_penetrate_fixed"] = true
+			consumed["attract_time"] = true
+			consumed["interval"] = true
+			consumed["attack@atk_scale_s3"] = true
+		}
+	}
+	if charID == ulpiaCharID {
+		switch meta.SkillID {
+		case "skchr_ulpia_1":
+			consumed["max_target"] = true
+			consumed["force"] = true
+		case "skchr_ulpia_3":
+			consumed["stun"] = true
+			consumed["projectile_range"] = true
+		}
+	}
 	if charID == radianCharID {
 		switch meta.SkillID {
 		case "skchr_radian_1":
@@ -73,6 +100,18 @@ func skillMechanismGaps(meta SkillMeta, charID, name string, slot int, baseRange
 	if charID == chen3CharID && meta.SkillID == "skchr_chen3_3" && meta.RangeID != nil && *meta.RangeID == "3-12" {
 		exactRange = true
 	}
+	if charID == chen3CharID && meta.SkillID == "skchr_chen3_2" && meta.RangeID != nil && *meta.RangeID == "x-1" {
+		exactRange = true
+	}
+	if charID == sbell2CharID && meta.SkillID == "skchr_sbell2_3" && meta.RangeID != nil && *meta.RangeID == "x-2" {
+		exactRange = true
+	}
+	if charID == ulpiaCharID && meta.SkillID == "skchr_ulpia_1" && meta.RangeID != nil && *meta.RangeID == "3-2" {
+		exactRange = true
+	}
+	if charID == ulpiaCharID && meta.SkillID == "skchr_ulpia_3" && meta.RangeID != nil && *meta.RangeID == "6-1" {
+		exactRange = true
+	}
 	if meta.RangeID != nil && *meta.RangeID != "" && *meta.RangeID != baseRange && !exactRange {
 		add("skill.range_override", "unimplemented", "range_id", "技能期间范围改写尚未接入战斗")
 		gaps[len(gaps)-1].RawValue = *meta.RangeID
@@ -85,6 +124,36 @@ func skillMechanismGaps(meta SkillMeta, charID, name string, slot int, baseRange
 		filtered := semantic[:0]
 		for _, g := range semantic {
 			if g.ID == "skill.hit_count_override" {
+				continue
+			}
+			filtered = append(filtered, g)
+		}
+		semantic = filtered
+	}
+	if charID == chen3CharID && meta.SkillID == "skchr_chen3_2" {
+		filtered := semantic[:0]
+		for _, g := range semantic {
+			if g.ID == "skill.displacement" || g.ID == "skill.variant" {
+				continue
+			}
+			filtered = append(filtered, g)
+		}
+		semantic = filtered
+	}
+	if charID == sbell2CharID && (meta.SkillID == "skchr_sbell2_1" || meta.SkillID == "skchr_sbell2_3") {
+		filtered := semantic[:0]
+		for _, g := range semantic {
+			if g.ID == "skill.displacement" {
+				continue
+			}
+			filtered = append(filtered, g)
+		}
+		semantic = filtered
+	}
+	if charID == ulpiaCharID && (meta.SkillID == "skchr_ulpia_1" || meta.SkillID == "skchr_ulpia_3") {
+		filtered := semantic[:0]
+		for _, g := range semantic {
+			if g.ID == "skill.displacement" {
 				continue
 			}
 			filtered = append(filtered, g)

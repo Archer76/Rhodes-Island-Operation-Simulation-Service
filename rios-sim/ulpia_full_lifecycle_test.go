@@ -51,7 +51,7 @@ func ulpiaLifecycleOp(t *testing.T, slot int, cell [2]int, dir string, modID str
 	}
 }
 
-// 判据一：乌尔比安规格闸门拒判验证（只要有未实现 Gap 如 force/位移/深海猎人光环，整场必定具名拒判）
+// 判据一：乌尔比安规格闸门拒判验证（位移 Gap 已由 M-X2 闭环释放，仍具名保留第二天赋深海猎人跨干员光环缺口）
 func TestUlpiaRefusedByMechanismGaps(t *testing.T) {
 	op := ulpiaLifecycleOp(t, 1, [2]int{0, 2}, "Right", "", 0)
 	spec := &Spec{
@@ -68,7 +68,7 @@ func TestUlpiaRefusedByMechanismGaps(t *testing.T) {
 
 	_, err := runSimContext(context.Background(), spec)
 	if err == nil {
-		t.Fatal("乌尔比安因存在未闭环位移等Gap，未发生拒判，违反零近似纪律")
+		t.Fatal("乌尔比安仍存在未闭环深海猎人光环 Gap，未发生拒判，违反零近似纪律")
 	}
 	var inc *mechanisms.IncompleteError
 	if !errors.As(err, &inc) {
@@ -78,17 +78,20 @@ func TestUlpiaRefusedByMechanismGaps(t *testing.T) {
 	hasForceGap := false
 	hasAuraGap := false
 	for _, g := range inc.Placeholders {
-		if g.CharID == ulpiaCharID && g.Key == "force" {
+		if g.CharID == ulpiaCharID && (g.Key == "force" || g.ID == "ulpia.skill1.displacement_force") {
 			hasForceGap = true
 		}
 		if g.CharID == ulpiaCharID && g.Key == "ulpia_t_1[abyssal].max_hp" {
 			hasAuraGap = true
 		}
 	}
-	if !hasForceGap || !hasAuraGap {
-		t.Fatalf("拒判理由中缺少 force 或 abyssal 占位项: %v", inc.Placeholders)
+	if hasForceGap {
+		t.Fatalf("S1 位移应已通过 M-X2 闭环释放，不应再上报 force 占位项: %v", inc.Placeholders)
 	}
-	t.Logf("成功按规范具名拒判: %v", err)
+	if !hasAuraGap {
+		t.Fatalf("拒判理由中缺少 abyssal 光环占位项: %v", inc.Placeholders)
+	}
+	t.Logf("成功按规范具名保留光环拒判并释放位移缺口: %v", err)
 }
 
 // 判据二：帧序内行使乌尔比安受击自愈（天赋一）与击倒敌人叠加属性（天赋二）

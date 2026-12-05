@@ -252,8 +252,11 @@ func (c *chen3CombatState) TickS2(dt float64, op *operator, enemies []*enemy, ra
 	}
 	cadence := dur / float64(strikes)
 	c.S2SlashTimer += dt
-	for c.S2SlashTimer >= cadence && c.S2StrikesLeft > 0 {
+	for c.S2SlashTimer+1e-9 >= cadence && c.S2StrikesLeft > 0 {
 		c.S2SlashTimer -= cadence
+		if c.S2SlashTimer < 0 {
+			c.S2SlashTimer = 0
+		}
 		if c.S2Target == nil || !c.S2Target.alive() || c.S2Target.leaked || c.S2Target.offMap {
 			c.S2Target = chen3NearestEnemyInRange([2]float64{float64(c.Position[0]), float64(c.Position[1])}, enemies, rangeCells, nil)
 		}

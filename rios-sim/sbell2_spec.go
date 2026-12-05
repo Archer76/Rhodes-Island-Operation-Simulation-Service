@@ -348,14 +348,6 @@ func sbell2RemainingGapsFromSpec(source *Sbell2SourceSpec, opName string, instan
 		add("sbell2.unknown_key."+key, "skill", key,
 			"圣聆初雪的该黑板键没有运行期消费者；未消费即具名登记，不作静默忽略")
 	}
-	if cfg.Slot == 1 && cfg.S1Force != 0 {
-		add("sbell2.skill1.displacement", "skill", "force",
-			"技能一「铃音吹雪」的「朝部署方向推动」（force）属通用位移框架 M-X2 缺口；按零近似原则具名上报，不作静默近似")
-	}
-	if cfg.Slot == 3 && cfg.S3AttractTime != 0 {
-		add("sbell2.skill3.displacement", "skill", "attract_time",
-			"技能三「群山俯首」的「诱导吸引敌人」（attract_time）属通用位移框架 M-X2 缺口；按零近似原则具名上报，不作静默近似")
-	}
 
 	return gaps
 }

@@ -1088,6 +1088,11 @@ func buildOperatorOutWithInputs(r DeployRow, covered map[string]int, healMode st
 			sk.Infinite = false
 			sk.Duration = 0
 		}
+		// 乌尔比安 S1「必须促成的接触」官方 duration=-1.0 是瞬发技能，不是无限持续技能。
+		if out.UlpiaSource != nil && out.UlpiaSource.Slot == 1 {
+			sk.Infinite = false
+			sk.Duration = 0
+		}
 		// 令 S2「笑鸣瑟」官方 duration=-1.0 是瞬发可充能技能，不是无限持续技能。
 		if out.LingSource != nil && out.LingSource.Slot == 2 {
 			sk.Infinite = false

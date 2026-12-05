@@ -61,6 +61,20 @@ func (m StageMap) HighlandCells() [][2]int {
 	return out
 }
 
+// HoleCells 提取地图上所有坑洞格（tile_hole），按 (x, y) 字典序排列。
+func (m StageMap) HoleCells() [][2]int {
+	out := [][2]int{}
+	for y, row := range m.Tiles {
+		for x, t := range row {
+			if t.Key == "tile_hole" {
+				out = append(out, [2]int{x, y})
+			}
+		}
+	}
+	sortIntPairs(out)
+	return out
+}
+
 // sortIntPairs 按 (x, y) 字典序排——对齐 Python 对 `(x, y)` 元组的 `sorted`。
 func sortIntPairs(v [][2]int) {
 	for i := 1; i < len(v); i++ {

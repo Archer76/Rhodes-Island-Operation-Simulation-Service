@@ -188,6 +188,7 @@ func (chen3Handler) BuildSource(out *OperatorOut, st *OperatorStats, row DeployR
 	if src != nil {
 		src.Direction = row.Direction
 		attachChen3StageWalkable(src, row.WalkableCells)
+		attachChen3StageDeployable(src, row.DeployableMeleeCells)
 		if err := attachChen3SkillRange(src, row.Direction, row.Position); err != nil {
 			return fmt.Errorf("%s（%s）的技能范围：%v", row.Operator, row.Entry.CharID, err)
 		}
@@ -291,6 +292,9 @@ func (chen3Handler) OnSkillActivate(op *operator, t float64, passive bool, verdi
 		return
 	}
 	op.chen3State.Position = Cell{int(math.RoundToEven(op.cell[0])), int(math.RoundToEven(op.cell[1]))}
+	if op.chen3State.Config.Slot == 2 {
+		saveRelocateOrigin(op)
+	}
 	_ = op.chen3State.ActivateSkill(op.atk())
 	if op.chen3State.Config.Slot == 3 && op.chen3State.Qi != nil && verdict != nil {
 		verdict.Events = append(verdict.Events, Event{
@@ -298,11 +302,57 @@ func (chen3Handler) OnSkillActivate(op *operator, t float64, passive bool, verdi
 		})
 	}
 }
+func chen3CanDeployAt(op *operator, cell [2]int) bool {
+	if op == nil || !op.alive() {
+		return false
+	}
+	if isCellOccupiedByOtherOp(op, cell) {
+		return false
+	}
+	if src := op.spec.Chen3Source; src != nil {
+		if len(src.DeployableCells) > 0 {
+			return inCells(src.DeployableCells, cell)
+		}
+		if len(src.WalkableCells) > 0 {
+			return inCells(src.WalkableCells, cell)
+		}
+	}
+	if op.chen3State != nil && op.chen3State.Walkable != nil {
+		return op.chen3State.Walkable(cell[0], cell[1])
+	}
+	return true
+}
 func (chen3Handler) OnSkillDeactivate(op *operator) {
 	if op.chen3State == nil {
 		return
 	}
-	op.chen3State.EndSkill(false)
+	st := op.chen3State
+	var t float64
+	var verdict *Verdict
+	if op.sim != nil {
+		if op.sim.time != nil {
+			t = *op.sim.time
+		}
+		verdict = op.sim.verdict
+	}
+	if st.Config.Slot == 2 {
+		targetDeployable := false
+		var targetCell [2]int
+		if st.S2Target != nil && st.S2Target.alive() && !st.S2Target.leaked && !st.S2Target.offMap {
+			tx, ty := st.S2Target.cell()
+			targetCell = [2]int{tx, ty}
+			targetDeployable = chen3CanDeployAt(op, targetCell)
+		}
+		st.EndSkill(targetDeployable)
+		if targetDeployable && relocateOperator(op, targetCell, t, verdict) {
+			op.hasRelocateOrigin = false
+		} else {
+			returnOperatorToOrigin(op, t, verdict)
+		}
+		st.Position = Cell{int(math.RoundToEven(op.cell[0])), int(math.RoundToEven(op.cell[1]))}
+		return
+	}
+	st.EndSkill(false)
 }
 func (chen3Handler) OnHitEnemy(op *operator, target *enemy, dealt, t float64, enemies []*enemy, verdict *Verdict) {
 	if op.chen3State == nil || !op.skillActive || op.chen3State.Config.Slot != 1 {
@@ -1042,8 +1092,12 @@ func (ulpiaHandler) BuildSource(out *OperatorOut, st *OperatorStats, row DeployR
 	if err != nil {
 		return err
 	}
-	if err := attachUlpiaSkillRange(src, row.Direction, row.Position); err != nil {
-		return fmt.Errorf("%s（%s）的技能范围：%v", row.Operator, row.Entry.CharID, err)
+	if src != nil {
+		src.Direction = row.Direction
+		attachUlpiaStageCells(src, row.WalkableCells, row.DeployableMeleeCells)
+		if err := attachUlpiaSkillRange(src, row.Direction, row.Position); err != nil {
+			return fmt.Errorf("%s（%s）的技能范围：%v", row.Operator, row.Entry.CharID, err)
+		}
 	}
 	out.UlpiaSource = src
 	return nil
@@ -1055,10 +1109,36 @@ func (ulpiaHandler) RemainingGaps(op OperatorSpec, instance int) []mechanisms.Ga
 	return nil
 }
 func (ulpiaHandler) TargetRange(o *operator) ([][2]int, bool) {
-	if o.skillActive && o.spec.UlpiaSource != nil && len(o.spec.UlpiaSource.SkillRangeAbsCells) > 0 {
+	if o.skillActive && o.spec.UlpiaSource != nil && o.spec.UlpiaSource.Slot == 1 && len(o.spec.UlpiaSource.SkillRangeAbsCells) > 0 {
 		return o.spec.UlpiaSource.SkillRangeAbsCells, true
 	}
 	return nil, false
+}
+func (ulpiaHandler) OnSkillActivate(op *operator, t float64, passive bool, verdict *Verdict) {
+	if op.ulpiaState == nil || op.ulpiaState.Config == nil {
+		return
+	}
+	var enemies []*enemy
+	if op.sim != nil && op.sim.enemies != nil {
+		enemies = *op.sim.enemies
+	}
+	switch op.ulpiaState.Config.Slot {
+	case 1:
+		ulpiaActivateS1(op, enemies, t, verdict)
+	case 3:
+		ulpiaActivateS3(op, enemies, t, verdict)
+	}
+}
+func (ulpiaHandler) OnSkillDeactivate(op *operator) {
+	var t float64
+	var verdict *Verdict
+	if op.sim != nil {
+		if op.sim.time != nil {
+			t = *op.sim.time
+		}
+		verdict = op.sim.verdict
+	}
+	ulpiaDeactivate(op, t, verdict)
 }
 func (ulpiaHandler) Tick(ops []*operator, enemies []*enemy, dt, t float64, spec *Spec, verdict *Verdict) {
 	ulpiaTick(ops, enemies, dt, t, verdict)
@@ -1372,6 +1452,16 @@ func (sbell2Handler) OnSkillActivate(op *operator, t float64, passive bool, verd
 				target.applyCold(cfg.S1Cold, true)
 				rt.ColdApplications++
 			}
+			if target.alive() && cfg.S1Force != 0 {
+				dirStr := "Right"
+				if op.spec.Sbell2Source != nil && op.spec.Sbell2Source.Direction != "" {
+					dirStr = op.spec.Sbell2Source.Direction
+				} else if len(op.spec.Range) > 0 {
+					dirStr = deriveDirectionFromRange(op.spec.Cell, op.spec.Range)
+				}
+				fv := facingVector(dirStr)
+				applyPush(target, op.cell, [2]float64{float64(fv[0]), float64(fv[1])}, cfg.S1Force, op)
+			}
 		}
 		if cfg.S1TrigCnt > 0 && op.sim != nil && op.sim.mechanisms != nil {
 			opIndex := -1
@@ -1404,6 +1494,76 @@ func (sbell2Handler) OnSkillActivate(op *operator, t float64, passive bool, verd
 		}
 	case 3:
 		rt.S3AttractRemaining = cfg.S3AttractTime
+		if cfg.S3AttractTime > 0 && op.sim != nil && op.sim.enemies != nil {
+			sbell2ApplyS3Attract(op, *op.sim.enemies, cfg.S3AttractTime)
+		}
+	}
+}
+func (sbell2Handler) OnSkillDeactivate(op *operator) {
+	if op != nil && op.sim != nil && op.sim.enemies != nil {
+		cancelAttractFrom(op, *op.sim.enemies)
+	}
+}
+func sbell2AttractTargetPos(op *operator, e *enemy) [2]float64 {
+	if op == nil {
+		return [2]float64{}
+	}
+	var walkable [][2]int
+	if op.spec.Sbell2Source != nil && len(op.spec.Sbell2Source.WalkableCells) > 0 {
+		walkable = op.spec.Sbell2Source.WalkableCells
+	} else if op.sim != nil && op.sim.spec != nil && len(op.sim.spec.WalkableCells) > 0 {
+		walkable = op.sim.spec.WalkableCells
+	}
+	if len(walkable) == 0 {
+		return op.cell
+	}
+	ox := int(math.RoundToEven(op.cell[0]))
+	oy := int(math.RoundToEven(op.cell[1]))
+	if inCells(walkable, [2]int{ox, oy}) {
+		return op.cell
+	}
+	// 高台部署时：取攻击范围/自身周围最近的可达地面格作为诱导聚怪落点
+	bestCell := [2]int{}
+	bestOpDist2 := math.Inf(1)
+	bestEnemyDist2 := math.Inf(1)
+	found := false
+	for _, wc := range walkable {
+		od2 := float64((wc[0]-ox)*(wc[0]-ox) + (wc[1]-oy)*(wc[1]-oy))
+		ed2 := 0.0
+		if e != nil {
+			dx := float64(wc[0]) - e.position[0]
+			dy := float64(wc[1]) - e.position[1]
+			ed2 = dx*dx + dy*dy
+		}
+		if !found || od2 < bestOpDist2-1e-9 || (math.Abs(od2-bestOpDist2) <= 1e-9 && ed2 < bestEnemyDist2) {
+			found = true
+			bestCell = wc
+			bestOpDist2 = od2
+			bestEnemyDist2 = ed2
+		}
+	}
+	if !found {
+		return op.cell
+	}
+	return [2]float64{float64(bestCell[0]), float64(bestCell[1])}
+}
+func sbell2ApplyS3Attract(op *operator, enemies []*enemy, duration float64) {
+	if op == nil || duration <= 0 {
+		return
+	}
+	rangeSet := make(map[[2]int]bool, len(op.targetRange()))
+	for _, c := range op.targetRange() {
+		rangeSet[c] = true
+	}
+	for _, e := range enemies {
+		if e == nil || !e.alive() || e.leaked || e.offMap {
+			continue
+		}
+		cx, cy := e.cell()
+		if rangeSet[[2]int{cx, cy}] {
+			spd := math.Max(dispMinAttractSpeed, e.spec.MoveSpeed)
+			applyAttract(e, sbell2AttractTargetPos(op, e), spd, duration, op)
+		}
 	}
 }
 
