@@ -172,7 +172,7 @@ func buildDeployRowsWithInputs(plan PlayPlan, roster RosterRead, stage *Stage, i
 			return nil, fmt.Errorf("%s 的技能练度：%w", d.Operator, err)
 		}
 		var walkable [][2]int
-		if e.CharID == sbell2CharID {
+		if e.CharID == sbell2CharID || e.CharID == chen3CharID {
 			walkable = stageWalkableCells(stage)
 		}
 		rows = append(rows, DeployRow{
