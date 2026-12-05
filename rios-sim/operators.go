@@ -1088,6 +1088,11 @@ func buildOperatorOutWithInputs(r DeployRow, covered map[string]int, healMode st
 			sk.Infinite = false
 			sk.Duration = 0
 		}
+		// 令 S2「笑鸣瑟」官方 duration=-1.0 是瞬发可充能技能，不是无限持续技能。
+		if out.LingSource != nil && out.LingSource.Slot == 2 {
+			sk.Infinite = false
+			sk.Duration = 0
+		}
 		if out.McnistSource != nil && out.McnistSource.Slot == 1 {
 			if cfg, err := decodeMcnistRuntimeConfig(out.McnistSource); err == nil && cfg.S1TriggerTime > 0 {
 				sk.Ammo = cfg.S1TriggerTime
@@ -1214,6 +1219,8 @@ func buildOperatorOutWithInputs(r DeployRow, covered map[string]int, healMode st
 		gaps = sakikoRemainingGapsFromSpec(out.SakikoSource, out.Name, r.PlanIdx, skillActivates)
 	} else if out.EntelechiaSource != nil && out.EntelechiaSource.ConsumerImplemented {
 		gaps = entelechiaRemainingGapsFromSpec(out.EntelechiaSource, out.Name, r.PlanIdx, skillActivates)
+	} else if out.LingSource != nil && out.LingSource.ConsumerImplemented {
+		gaps = lingRemainingGapsFromSpec(out.LingSource, out.Name, r.PlanIdx)
 	} else {
 		gaps, err = operatorMechanismGapsWithInputs(r, st, talents, inputs)
 		if err != nil {

@@ -281,7 +281,8 @@ func activate(op *operator, t float64, spec *Spec, cost *float64,
 // 写了反而是给"以后接了它们"埋一个假的已完成状态。
 func deactivate(op *operator) {
 	op.skillClock.Reset()
-	if op.spec.Skill == nil || op.spec.Skill.MaxCharge <= 1 {
+	isLingS2 := op.spec.CharID == lingCharID && op.lingState != nil && op.lingState.Deployment.Config.Slot == 2
+	if (op.spec.Skill == nil || op.spec.Skill.MaxCharge <= 1) && !isLingS2 {
 		op.spClock.Reset()
 		op.sp = 0
 	}

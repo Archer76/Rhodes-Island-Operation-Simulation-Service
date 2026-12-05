@@ -3,12 +3,16 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"sort"
 )
 
 type lingRuntimeConfig struct {
 	Slot       int
 	SkillLevel int
 	TokenKey   string
+	HasTalent1 bool
+	HasTalent2 bool
+	UnusedKeys []string
 
 	// 基础召唤物属性与限制
 	TokenMaxHp        float64
@@ -94,6 +98,19 @@ func decodeLingRuntimeConfig(s *LingSourceSpec) (lingRuntimeConfig, error) {
 		TokenKey:          s.TokenKey,
 		FusionDeploySlots: 2,
 	}
+	unusedSeen := make(map[string]bool)
+	auditBB := func(bb map[string]float64, known ...string) {
+		used := make(map[string]bool, len(known))
+		for _, k := range known {
+			used[k] = true
+		}
+		for k := range bb {
+			if !used[k] && !unusedSeen[k] {
+				unusedSeen[k] = true
+				cfg.UnusedKeys = append(cfg.UnusedKeys, k)
+			}
+		}
+	}
 
 	// 1. 读取召唤物基础属性 (来自 Evidence 中对应 token 的 Phase 数据)
 	tokenRaw, ok := s.Evidence[s.TokenKey]
@@ -157,12 +174,14 @@ func decodeLingRuntimeConfig(s *LingSourceSpec) (lingRuntimeConfig, error) {
 		cfg.S1ASPD = bb["attack_speed"]
 		cfg.S1Duration = operSkillMeta.Duration
 		cfg.S1SupplyCnt = int(bb["cnt"])
+		auditBB(bb, "atk", "attack_speed", "cnt")
 	case 2:
 		cfg.S2AtkScale = bb["atk_scale"]
 		cfg.S2Duration = bb["ling_s2_unmovable.duration"]
 		cfg.S2MaxCharges = int(bb["value"])
 		cfg.S2RecycleHPRatio = bb["hp_ratio"]
 		cfg.S2SupplyCnt = int(bb["cnt"])
+		auditBB(bb, "atk_scale", "cnt", "ling_s2_unmovable.duration", "value", "hp_ratio")
 	case 3:
 		cfg.S3AtkBuff = bb["atk"]
 		cfg.S3DefBuff = bb["def"]
@@ -170,6 +189,7 @@ func decodeLingRuntimeConfig(s *LingSourceSpec) (lingRuntimeConfig, error) {
 		cfg.S3PulseInterval = bb["interval"]
 		cfg.S3Duration = operSkillMeta.Duration
 		cfg.S3SupplyCnt = int(bb["cnt"])
+		auditBB(bb, "atk", "def", "atk_scale", "interval", "cnt")
 
 		// 解析召唤物技能合体黑板 (sktok_ling_soul3)
 		tokBB, err := lingStrictBB(s.TokenSkill.Raw)
@@ -182,6 +202,18 @@ func decodeLingRuntimeConfig(s *LingSourceSpec) (lingRuntimeConfig, error) {
 		cfg.FusionMagicResMult = 1.0 + tokBB["2.magic_resistance"]
 		cfg.FusionAtkTimeMult = 1.0 + tokBB["2.base_attack_time"]
 		cfg.FusionBlockBonus = int(tokBB["2.block_cnt"])
+		auditBB(tokBB, "2.max_hp", "2.atk", "2.def", "2.magic_resistance", "2.base_attack_time", "2.block_cnt")
+	}
+	if s.Slot != 3 && len(s.TokenSkill.Raw) > 0 {
+		tokBB, err := lingStrictBB(s.TokenSkill.Raw)
+		if err != nil {
+			return cfg, err
+		}
+		if s.Slot == 2 {
+			auditBB(tokBB, "2.atk_scale", "2.duration")
+		} else {
+			auditBB(tokBB)
+		}
 	}
 
 	// 3. 解析第一天赋与第二天赋
@@ -193,25 +225,32 @@ func decodeLingRuntimeConfig(s *LingSourceSpec) (lingRuntimeConfig, error) {
 		}
 		if t.Group == 0 {
 			// 第一天赋「挑灯问梦」
+			cfg.HasTalent1 = true
 			cfg.InventoryMax = int(tbb["cnt"])
+			auditBB(tbb, "cnt")
 		} else if t.Group == 1 {
 			// 第二天赋「随付笺咏醉屠苏」
+			cfg.HasTalent2 = true
 			cfg.Talent2SP = tbb["sp"]
 			cfg.Talent2AtkRatio = tbb["atk"]
 			cfg.Talent2MaxStack = int(tbb["max_stack_cnt"])
+			auditBB(tbb, "sp", "atk", "max_stack_cnt")
+		} else {
+			auditBB(tbb)
 		}
 	}
 
 	// 4. 解析模组加成（持有上限+3、部署上限+1、费用减免、属性加成）
 	if s.Module != nil {
 		var modPhase struct {
-			EquipLevel              int `json:"equipLevel"`
+			EquipLevel               int `json:"equipLevel"`
 			TokenAttributeBlackboard map[string][]struct {
 				Key   string  `json:"key"`
 				Value float64 `json:"value"`
 			} `json:"tokenAttributeBlackboard"`
 			Parts []struct {
-				Target string `json:"target"`
+				Target                        string `json:"target"`
+				IsToken                       bool   `json:"isToken"`
 				AddOrOverrideTalentDataBundle struct {
 					Candidates []struct {
 						Blackboard []struct {
@@ -230,41 +269,62 @@ func decodeLingRuntimeConfig(s *LingSourceSpec) (lingRuntimeConfig, error) {
 				} `json:"overrideTraitDataBundle"`
 			} `json:"parts"`
 		}
-		if err := json.Unmarshal(s.Module.Raw, &modPhase); err == nil {
-			// 特性加成 (TRAIT): 持有上限 +cnt
-			for _, part := range modPhase.Parts {
-				if part.Target == "TRAIT" {
-					for _, cand := range part.OverrideTraitDataBundle.Candidates {
-						for _, r := range cand.Blackboard {
-							if r.Key == "cnt" {
-								cfg.InventoryMax += int(r.Value)
-							}
+		if err := json.Unmarshal(s.Module.Raw, &modPhase); err != nil {
+			return cfg, err
+		}
+		// 特性加成 (TRAIT): 持有上限 +cnt
+		for _, part := range modPhase.Parts {
+			if part.Target == "TRAIT" {
+				for _, cand := range part.OverrideTraitDataBundle.Candidates {
+					for _, r := range cand.Blackboard {
+						if r.Key == "cnt" {
+							cfg.InventoryMax += int(r.Value)
+						} else if r.Key != "" && !unusedSeen[r.Key] {
+							unusedSeen[r.Key] = true
+							cfg.UnusedKeys = append(cfg.UnusedKeys, r.Key)
 						}
 					}
 				}
-				// 模组对天赋的提升：Lv2/Lv3 时最多同时部署 4 个
-				if part.Target == "TALENT_DATA_ONLY" {
-					if modPhase.EquipLevel >= 2 {
-						cfg.FieldMax = 4
+			}
+			// 模组对天赋的提升：Lv2/Lv3 时最多同时部署 4 个
+			if part.Target == "TALENT_DATA_ONLY" {
+				if !part.IsToken && modPhase.EquipLevel >= 2 {
+					cfg.FieldMax = 4
+				}
+				for _, cand := range part.AddOrOverrideTalentDataBundle.Candidates {
+					for _, r := range cand.Blackboard {
+						known := (!part.IsToken && r.Key == "cnt") || (part.IsToken && (r.Key == "max_deck_stack_cnt" || r.Key == "max_deploy_count"))
+						if !known && r.Key != "" && !unusedSeen[r.Key] {
+							unusedSeen[r.Key] = true
+							cfg.UnusedKeys = append(cfg.UnusedKeys, r.Key)
+						}
 					}
 				}
 			}
+		}
 
-			// tokenAttributeBlackboard (费用减少与生命攻击白值)
-			if tokenMods, ok := modPhase.TokenAttributeBlackboard[s.TokenKey]; ok {
-				for _, r := range tokenMods {
-					switch r.Key {
-					case "cost":
-						cfg.TokenCost += r.Value // e.g. -3 or -5
-					case "max_hp":
-						cfg.TokenMaxHp += r.Value
-					case "atk":
-						cfg.TokenAtk += r.Value
+		// tokenAttributeBlackboard (费用减少与生命攻击白值)
+		if tokenMods, ok := modPhase.TokenAttributeBlackboard[s.TokenKey]; ok {
+			for _, r := range tokenMods {
+				switch r.Key {
+				case "cost":
+					cfg.TokenCost += r.Value // e.g. -3 or -5
+				case "max_hp":
+					cfg.TokenMaxHp += r.Value
+				case "atk":
+					cfg.TokenAtk += r.Value
+				case "max_deck_stack_cnt":
+					// 召唤物部署堆叠上限，同 InventoryMax 语义
+				default:
+					if r.Key != "" && !unusedSeen[r.Key] {
+						unusedSeen[r.Key] = true
+						cfg.UnusedKeys = append(cfg.UnusedKeys, r.Key)
 					}
 				}
 			}
 		}
 	}
 
+	sort.Strings(cfg.UnusedKeys)
 	return cfg, nil
 }

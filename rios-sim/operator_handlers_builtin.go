@@ -334,11 +334,147 @@ func (chen3Handler) Tick(ops []*operator, enemies []*enemy, dt, t float64, spec 
 
 type lingHandler struct{}
 
-func (lingHandler) CharID() string { return "char_2023_ling" }
+func (lingHandler) CharID() string { return lingCharID }
 func (lingHandler) BuildSource(out *OperatorOut, st *OperatorStats, row DeployRow, skillLevel int) error {
 	src, err := buildLingSourceSpec(st, row.Skill, skillLevel)
 	out.LingSource = src
 	return err
+}
+func (lingHandler) RemainingGaps(op OperatorSpec, instance int) []mechanisms.Gap {
+	if op.LingSource != nil && op.LingSource.ConsumerImplemented {
+		return lingRemainingGapsFromSpec(op.LingSource, op.Name, instance)
+	}
+	return nil
+}
+func (lingHandler) OnDeploy(op *operator, spec *Spec, t float64, verdict *Verdict) error {
+	if op.spec.LingSource == nil {
+		return fmt.Errorf("ling deploy: LingSource is nil")
+	}
+	cfg, err := decodeLingRuntimeConfig(op.spec.LingSource)
+	if err != nil {
+		return fmt.Errorf("ling deploy decode config: %w", err)
+	}
+	var spCost float64
+	if op.spec.Skill != nil {
+		spCost = op.spec.Skill.SPCost
+	}
+	st := newLingCombatState(op.spec.Name, cfg, op.spec.ATK, spCost, op.sp)
+	op.lingState = &st
+	syncLingSPToOperator(op)
+	return nil
+}
+func (lingHandler) Tick(ops []*operator, enemies []*enemy, dt, t float64, spec *Spec, verdict *Verdict) {
+	lingSimTick(ops, enemies, dt, t, spec, verdict)
+}
+func (lingHandler) OnSkillActivate(op *operator, t float64, passive bool, verdict *Verdict) {
+	if op.lingState == nil {
+		return
+	}
+	st := op.lingState
+	cfg := st.Deployment.Config
+	switch cfg.Slot {
+	case 1:
+		st.SkillActive = true
+		st.SkillTimer = cfg.S1Duration
+		st.Deployment.AddInventory(cfg.S1SupplyCnt)
+		if verdict != nil {
+			verdict.Events = append(verdict.Events, Event{
+				T: t, Kind: "ling_s1_activate", Who: op.spec.Name,
+			})
+		}
+	case 2:
+		var enemies []*enemy
+		if op.sim != nil && op.sim.enemies != nil {
+			enemies = *op.sim.enemies
+		}
+		st.ExecuteSkill2WithOwner(op, t, enemies, verdict)
+		syncLingSPToOperator(op)
+		if verdict != nil {
+			verdict.Events = append(verdict.Events, Event{
+				T: t, Kind: "ling_s2_cast", Who: op.spec.Name,
+			})
+		}
+	case 3:
+		st.SkillActive = true
+		st.SkillTimer = cfg.S3Duration
+		for _, tok := range st.Deployment.ActiveTokens() {
+			tok.PulseTimer = 0
+		}
+		if verdict != nil {
+			verdict.Events = append(verdict.Events, Event{
+				T: t, Kind: "ling_s3_activate", Who: op.spec.Name,
+			})
+		}
+	}
+}
+func (lingHandler) OnSkillDeactivate(op *operator) {
+	if op.lingState == nil {
+		return
+	}
+	st := op.lingState
+	if st.Deployment.Config.Slot == 3 && st.SkillActive {
+		st.Deployment.AddInventory(st.Deployment.Config.S3SupplyCnt)
+	}
+	st.SkillActive = false
+	st.SkillTimer = 0
+}
+func (lingHandler) ModifyATK(o *operator, cur float64) float64 {
+	if o.lingState == nil {
+		return cur
+	}
+	st := o.lingState
+	cfg := st.Deployment.Config
+	// 第二天赋「随付笺咏醉屠苏」：召唤物离场叠层攻击力（最多5层），通用层未折入。
+	if st.Talent2Stacks > 0 && cfg.Talent2AtkRatio != 0 {
+		cur += o.spec.ATK * float64(st.Talent2Stacks) * cfg.Talent2AtkRatio
+	}
+	// 生产 BuildSpecFull 路径已通过通用键表 atk 在 spec.Active.ATK 中计入 S1/S3 加攻；
+	// 仅在未装配 Active 的手工测试夹具下兜底补偿，严禁与 Active 重复叠加。
+	if o.spec.Active == nil && o.skillActive {
+		switch cfg.Slot {
+		case 1:
+			cur += o.spec.ATK * cfg.S1AtkBuff
+		case 3:
+			cur += o.spec.ATK * cfg.S3AtkBuff
+		}
+	}
+	return cur
+}
+func (lingHandler) ModifyDEF(o *operator, cur float64) float64 {
+	if o.lingState == nil {
+		return cur
+	}
+	// 生产 BuildSpecFull 路径已通过通用键表 def 在 spec.Active.DEF 中计入 S3 加防；
+	// 仅在未装配 Active 的手工测试夹具下兜底补偿，严禁与 Active 重复叠加。
+	if o.spec.Active == nil && o.skillActive && o.lingState.Deployment.Config.Slot == 3 {
+		cur += o.spec.DEF * o.lingState.Deployment.Config.S3DefBuff
+	}
+	return cur
+}
+func (lingHandler) ModifyInterval(o *operator, cur float64) float64 {
+	if o.lingState == nil {
+		return cur
+	}
+	// 生产 BuildSpecFull 路径已通过通用键表 attack_speed 在 spec.Active.Interval 中计入 S1 攻速；
+	// 仅在未装配 Active 的手工测试夹具下兜底补偿，严禁重复缩短。
+	if o.spec.Active == nil && o.skillActive && o.lingState.Deployment.Config.Slot == 1 && o.lingState.Deployment.Config.S1ASPD != 0 {
+		cur *= 100.0 / math.Max(aspdMin, 100.0+o.lingState.Deployment.Config.S1ASPD)
+	}
+	return cur
+}
+func (lingHandler) AtkScale(o *operator) (float64, bool) {
+	if o.lingState != nil && o.skillActive {
+		slot := o.lingState.Deployment.Config.Slot
+		if slot == 2 || slot == 3 {
+			// S2 黑板 atk_scale 为瞬发法伤倍率，S3 黑板 atk_scale 为召唤物四格脉冲倍率；
+			// 令本体常规普攻保持 1.0 倍率。
+			return 1.0, true
+		}
+	}
+	return 0, false
+}
+func (lingHandler) DamageType(o *operator) (string, bool) {
+	return "MAGIC", true
 }
 
 type wisdelHandler struct{}

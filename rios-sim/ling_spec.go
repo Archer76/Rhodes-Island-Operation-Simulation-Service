@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"rios-sim/mechanisms"
 )
 
 const lingCharID = "char_2023_ling"
@@ -187,14 +188,129 @@ func buildLingSourceSpec(st *OperatorStats, slot, skillLevel int) (*LingSourceSp
 	// 模组解析
 	if st.Module == lingModuleID && st.ModuleLevel > 0 {
 		battleEquip, err := lingRawRecords("battle_equip_table", lingModuleID)
-		if err == nil {
-			out.Evidence[lingModuleID] = battleEquip[lingModuleID]
-			modLvl, err := lingSourceLevel(lingModuleID, st.ModuleLevel, battleEquip[lingModuleID], "phases")
-			if err == nil {
-				out.Module = &modLvl
-			}
+		if err != nil {
+			return nil, err
 		}
+		out.Evidence[lingModuleID] = battleEquip[lingModuleID]
+		modLvl, err := lingSourceLevel(lingModuleID, st.ModuleLevel, battleEquip[lingModuleID], "phases")
+		if err != nil {
+			return nil, err
+		}
+		out.Module = &modLvl
 	}
 
 	return out, nil
+}
+
+// lingRemainingGapsFromSpec 核定令（char_2023_ling）的配置解码、未知黑板键与 M-X1 召唤物落位缺口。
+func lingRemainingGapsFromSpec(source *LingSourceSpec, opName string, instance int) []mechanisms.Gap {
+	if source == nil {
+		return nil
+	}
+	cfg, err := decodeLingRuntimeConfig(source)
+	if err != nil {
+		return []mechanisms.Gap{{
+			ID:       "ling.config.decode",
+			Status:   "incomplete",
+			Source:   "skill",
+			Operator: opName,
+			CharID:   lingCharID,
+			Key:      "error",
+			Slot:     source.Slot,
+			Level:    source.SkillLevel,
+			Instance: instance,
+			Reason:   fmt.Sprintf("令的配置解码失败：%v", err),
+		}}
+	}
+	var gaps []mechanisms.Gap
+	for _, key := range cfg.UnusedKeys {
+		gaps = append(gaps, mechanisms.Gap{
+			ID:       "ling.unknown_key." + key,
+			Status:   "unidentified",
+			Source:   "skill",
+			Operator: opName,
+			CharID:   lingCharID,
+			SourceID: source.OperatorSkill.ID,
+			Key:      key,
+			Slot:     cfg.Slot,
+			Level:    cfg.SkillLevel,
+			Instance: instance,
+			Reason:   "令的该黑板键没有运行期消费者；未消费即具名登记，不作静默忽略",
+		})
+	}
+
+	talentSourceID := "talent:0:0"
+	for _, t := range source.Talents {
+		if t.Group == 0 {
+			talentSourceID = fmt.Sprintf("talent:%d:%d", t.Group, t.Candidate)
+			break
+		}
+	}
+	gaps = append(gaps, mechanisms.Gap{
+		ID:         "ling.token.deploy",
+		Status:     "unimplemented",
+		Source:     "talent",
+		Operator:   opName,
+		CharID:     lingCharID,
+		SourceID:   talentSourceID,
+		SourceName: "挑灯问梦",
+		Key:        "tokenKey",
+		RawValue:   cfg.TokenKey,
+		Slot:       cfg.Slot,
+		Level:      cfg.SkillLevel,
+		Instance:   instance,
+		Reason:     fmt.Sprintf("第一天赋「挑灯问梦」与召唤师特性依赖通用召唤物框架（M-X1）在 PlayPlan 外执行召唤物（%s）独立选位部署、阻挡与承伤实体生命周期；当前生产路径尚无 M-X1 召唤物落位入口，按零近似原则具名拒判", cfg.TokenKey),
+	})
+
+	switch cfg.Slot {
+	case 1:
+		gaps = append(gaps, mechanisms.Gap{
+			ID:         "ling.skill1.token_deploy",
+			Status:     "unimplemented",
+			Source:     "skill",
+			Operator:   opName,
+			CharID:     lingCharID,
+			SourceID:   source.OperatorSkill.ID,
+			SourceName: "重进酒",
+			Key:        "overrideTokenKey",
+			RawValue:   cfg.TokenKey,
+			Slot:       1,
+			Level:      cfg.SkillLevel,
+			Instance:   instance,
+			Reason:     "技能一「重进酒」依赖通用召唤物框架（M-X1）部署近战召唤物清平（token_10020_ling_soul1）并应用场上召唤物攻速/法伤协同；当前生产路径尚无 M-X1 召唤物落位入口，按零近似原则具名拒判",
+		})
+	case 2:
+		gaps = append(gaps, mechanisms.Gap{
+			ID:         "ling.skill2.token_deploy",
+			Status:     "unimplemented",
+			Source:     "skill",
+			Operator:   opName,
+			CharID:     lingCharID,
+			SourceID:   source.OperatorSkill.ID,
+			SourceName: "笑鸣瑟",
+			Key:        "overrideTokenKey",
+			RawValue:   cfg.TokenKey,
+			Slot:       2,
+			Level:      cfg.SkillLevel,
+			Instance:   instance,
+			Reason:     "技能二「笑鸣瑟」依赖通用召唤物框架（M-X1）部署远程召唤物逍遥（token_10020_ling_soul2）参与协同打击及半血回收结算；当前生产路径尚无 M-X1 召唤物落位入口，按零近似原则具名拒判",
+		})
+	case 3:
+		gaps = append(gaps, mechanisms.Gap{
+			ID:         "ling.skill3.token_deploy",
+			Status:     "unimplemented",
+			Source:     "skill",
+			Operator:   opName,
+			CharID:     lingCharID,
+			SourceID:   source.OperatorSkill.ID,
+			SourceName: "宁作吾",
+			Key:        "overrideTokenKey",
+			RawValue:   cfg.TokenKey,
+			Slot:       3,
+			Level:      cfg.SkillLevel,
+			Instance:   instance,
+			Reason:     "技能三「宁作吾」依赖通用召唤物框架（M-X1）部署近战召唤物弦惊（token_10020_ling_soul3）、按攻击范围相交触发高级形态合体并执行周围四格脉冲；当前生产路径尚无 M-X1 召唤物落位入口，按零近似原则具名拒判",
+		})
+	}
+	return gaps
 }
