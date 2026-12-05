@@ -38,7 +38,7 @@ func (o *operator) consumeSakikoNoteDamage(t float64, target *enemy, raw float64
 	n := math.Min(float64(count), bbValue(p.Blackboard, "max_cnt", 0))
 	defPen := math.Min(1, otherDefPen+n*bbValue(p.Blackboard, "def_penetrate_ratio", 0))
 	resPen := math.Min(1, otherResPen+n*bbValue(p.Blackboard, "magic_resist_penetrate_ratio", 0))
-	dmg := resolveDamage(raw, kind, 1, target.spec.DEF*(1-defPen), target.res()*(1-resPen), 0)
+	dmg := resolveDamage(raw, kind, 1, target.def()*(1-defPen), target.res()*(1-resPen), 0)
 	got := target.take(dmg, o)
 	if got > 0 && !target.alive() && !target.pendingReborn() {
 		target.deathTime = t

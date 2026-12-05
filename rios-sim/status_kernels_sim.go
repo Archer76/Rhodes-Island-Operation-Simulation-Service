@@ -165,9 +165,6 @@ func tickEnemyStatusTimers(e *enemy, dt float64) {
 	e.fragile.Tick(dt)
 	e.magicFragile.Tick(dt)
 	e.palsy.tick(dt, factor)
-	if e.element != nil {
-		e.element.tick(dt)
-	}
 	wasFeared := e.fearTimer > 0
 	if e.fearTimer > 0 {
 		e.fearTimer = advanceStatus(e.fearTimer, dt, factor)

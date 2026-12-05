@@ -264,7 +264,7 @@ func (c *chen3CombatState) TickS2(dt float64, op *operator, enemies []*enemy, ra
 			continue
 		}
 		target := c.S2Target
-		dmg := resolveDamage(op.atk(), "MAGIC", c.Config.S2AtkScale, target.spec.DEF, target.res(), target.dodgeVs("MAGIC"))
+		dmg := resolveDamage(op.atk(), "MAGIC", c.Config.S2AtkScale, target.def(), target.res(), target.dodgeVs("MAGIC"))
 		dmg += target.logosMagicFlat()
 		dealt := target.take(dmg, op)
 		c.S2StrikesLeft--

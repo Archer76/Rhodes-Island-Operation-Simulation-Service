@@ -275,6 +275,17 @@ func LoadStageFromPack(packPath string, stageID string, difficulty string, enemy
 			Immunities:      immunities,
 			CountVisibility: &CountVisibility{Hidden: false, Camouflage: false},
 		}
+		if stats != nil {
+			if lt, ok := stats.LevelType.(string); ok {
+				sp.LevelType = lt
+			}
+			if stats.EpDamageResistance != nil {
+				sp.EpDamageResistance = *stats.EpDamageResistance
+			}
+			if stats.EpResistance != nil {
+				sp.EpResistance = *stats.EpResistance
+			}
+		}
 
 		spec.Spawns = append(spec.Spawns, sp)
 	}

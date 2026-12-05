@@ -129,7 +129,7 @@ func (r *TyphonRuntime) EffectiveDEF(target *enemy) float64 {
 	if target == nil {
 		return 0
 	}
-	baseDEF := target.spec.DEF
+	baseDEF := target.def()
 	if !r.Config.T1Unlocked || r.T1Stacks <= 0 || r.T1Timer <= 0 || target.index != r.T1TargetIndex {
 		return baseDEF
 	}

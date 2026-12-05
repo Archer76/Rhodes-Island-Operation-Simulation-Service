@@ -235,9 +235,11 @@ type enemy struct {
 	//: 「寒冷：**攻击速度下降 30**，如果在持续时间内**再次**受到寒冷效果则会变为冻结」。
 	//: 折减落在 `interval()`（与干员侧同一条攻速公式），"再次中招转冻结"落在
 	//: `applyCold()`。此前这条数两台引擎都拿不到——见 `docs/mechanics-dictionary.md`。
-	coldTimer float64
-	fearTimer float64
-	element   *elementState
+	coldTimer   float64
+	fearTimer   float64
+	element     *elementState
+	elemBursts  [numElements + 1]elemBurstRuntime
+	elemDefDown float64
 
 	//: ---- 状态效果与控制内核（fragile / palsy / refraction / resist / stealth / control）----
 	fragile            fragileState
@@ -358,7 +360,7 @@ func (e *enemy) rebornChargeBonus() float64 {
 	if e.rebornCharge == 0 || e.spec.RebornDamageMagic == 0 {
 		return 0.0
 	}
-	return e.spec.ATK * e.spec.RebornDamageMagic * float64(e.rebornCharge)
+	return e.atk() * e.spec.RebornDamageMagic * float64(e.rebornCharge)
 }
 
 // dodgeVs 是这只敌人针对某个伤害类型的闪避比例。
@@ -439,7 +441,8 @@ func newEnemy(spec SpawnSpec, index int, position [2]float64, c *simCtx) *enemy 
 		traceSpeed:      -1.0,
 		//: 天桩-乙的自毁时刻从 -1 起步（0 会被读成"开局就该自毁"）。
 		diverBoomAt: -1.0,
-		element:     newElementState(defaultMaxEP),
+		resist:      resistNone,
+		element:     initEnemyElement(spec),
 	}
 	if spec.Immunities != nil {
 		e.palsy.immune = spec.Immunities["palsyImmune"]
@@ -1659,6 +1662,7 @@ func runSimContext(cancelCtx context.Context, spec *Spec) (*Verdict, error) {
 			// 注意 `attackPause` / `sluggishTimer` **不是**这样：那两个是 `advance()`
 			// 现读的，所以它们"先减再判"才是对的（见下面那段注释）。别把三者一起改。
 			tickEnemyStatusTimers(e, dt)
+			e.tickElementBurst(dt, t)
 			// 积雪写的那一半冻结**每帧在这里重置**（原版 `sim.py:1139`
 			// `e.frozen = e.freeze_timer > 0`，写在推进那一段里）。本帧稍后的
 			// 帧序 3.5 由积雪重新置位。
@@ -2140,7 +2144,7 @@ func (c *simCtx) Enemies() []mech.EnemyView {
 			HP:   e.hp, Alive: e.alive(), Blocked: e.blockedBy != nil,
 			Leaked: e.leaked, OffMap: e.offMap, Frozen: e.frozen(),
 			PollutOnDeath: e.spec.PassivePollut, PollutRadius: e.spec.PassiveRadius,
-			ATK: e.spec.ATK, AttackInterval: e.spec.Interval,
+			ATK: e.atk(), AttackInterval: e.interval(),
 			SkillAtkScalePhys:  e.spec.SkillAtkScalePhys,
 			SkillAtkScaleMagic: e.spec.SkillAtkScaleMagic,
 			SkillAtkInit:       e.spec.SkillAtkInit,
@@ -2253,7 +2257,7 @@ func (c *simCtx) HitEnemy(index int, raw float64, damageType string, src int) fl
 		}
 	}
 	hitDmg := resolveDamage(raw, damageType, 1.0,
-		e.spec.DEF, e.res(), e.dodgeVs(damageType))
+		e.def(), e.res(), e.dodgeVs(damageType))
 	if source != nil {
 		hitDmg = applyEnemyMagicFragile(e, damageType, hitDmg)
 	}
@@ -2514,7 +2518,7 @@ func pileDiverTick(enemies []*enemy, ops []*operator, t float64, c *simCtx) {
 		if num.Hypot(dx, dy) <= 0.5 && e.canUseAbility() {
 			// 已经贴到目标格：钉住——换成单点路线，免得"走到路线终点"被判成漏怪
 			setRoute(e, [][2]float64{target.cell})
-			dmg := resolveDamage(e.spec.ATK, e.spec.DamageType, 1.0,
+			dmg := resolveDamage(e.atk(), e.spec.DamageType, 1.0,
 				target.defense(), target.res(), target.dodgeVs(e.spec.DamageType))
 			dealt := target.take(dmg)
 			spOnHit(target, dealt)
@@ -3466,7 +3470,7 @@ func operatorsAttackMode(ops []*operator, enemies []*enemy, dt, t float64, spec 
 						})
 					}
 				}
-				targetDEF := target.spec.DEF
+				targetDEF := target.def()
 				if op.spec.CharID == typhonCharID && op.typhonRuntime != nil {
 					targetDEF = op.typhonRuntime.EffectiveDEF(target)
 				}
@@ -3542,7 +3546,7 @@ func operatorsAttackMode(ops []*operator, enemies []*enemy, dt, t float64, spec 
 				}
 				if traceOn {
 					trace("        打 %s 攻=%.1f 类型=%s 倍率=%.3f 防=%.1f 抗=%.1f 伤害=%.3f 实扣=%.3f 剩=%.3f",
-						target.spec.Name, atkBase, dmgType, hitScale, target.spec.DEF,
+						target.spec.Name, atkBase, dmgType, hitScale, target.def(),
 						target.res(), dmg, dealt, target.hp)
 				}
 				if dealt <= 0 {
@@ -3780,7 +3784,7 @@ func traitSplash(op *operator, spec *Spec, enemies []*enemy, target *enemy,
 func splashHit(op *operator, e *enemy, power, scale, t float64, verdict *Verdict,
 	kind string, from *enemy) {
 	dmg := resolveDamage(power, "PHYSICAL", scale,
-		e.spec.DEF, e.res(), e.dodgeVs("PHYSICAL"))
+		e.def(), e.res(), e.dodgeVs("PHYSICAL"))
 	dealt := e.take(dmg, op)
 	if kind == "highland" && op.spec.HighlandSplashSluggish > 0 {
 		// 原版 `sim.py:3855-3857`：高台那一半溅到谁，就给谁挂【停顿】
@@ -3928,8 +3932,8 @@ func pickTargets(op *operator, enemies []*enemy, n int, t float64) []*enemy {
 		if op.spec.PreferHeaviest && a.weight() != b.weight() {
 			return a.weight() > b.weight()
 		}
-		if op.spec.PreferHighestDef && a.spec.DEF != b.spec.DEF {
-			return a.spec.DEF > b.spec.DEF
+		if op.spec.PreferHighestDef && a.def() != b.def() {
+			return a.def() > b.def()
 		}
 		if op.spec.PreferRanged {
 			//: 口径见 `isRangedWeaponTarget`：**有远程攻击范围的地面敌人**（博士裁定）。
@@ -3967,10 +3971,10 @@ func pickTargets(op *operator, enemies []*enemy, n int, t float64) []*enemy {
 			case op.spec.AirPriority && preferFlying(out[0], def):
 				trace("TRAITAIR t=%.4f op=%s pick=%s def=%s",
 					t, op.spec.Name, out[0].spec.Name, def.spec.Name)
-			case op.spec.PreferHighestDef && out[0].spec.DEF > def.spec.DEF:
+			case op.spec.PreferHighestDef && out[0].def() > def.def():
 				trace("TRAITDEF t=%.4f op=%s pick=%s(def=%.1f) def=%s(def=%.1f)",
-					t, op.spec.Name, out[0].spec.Name, out[0].spec.DEF,
-					def.spec.Name, def.spec.DEF)
+					t, op.spec.Name, out[0].spec.Name, out[0].def(),
+					def.spec.Name, def.def())
 			case op.spec.PreferHeaviest && out[0].weight() > def.weight():
 				trace("TRAITWEIGHT t=%.4f op=%s pick=%s(w=%.1f) def=%s(w=%.1f)",
 					t, op.spec.Name, out[0].spec.Name, out[0].weight(),
@@ -4302,6 +4306,7 @@ func enemiesAttackMode(ops []*operator, enemies []*enemy, dt, t float64, spec *S
 		e.attackTimer = 0
 		e.attackClock.Reset()
 		e.hits++
+		e.onEnemyElementAbility()
 		// 出手占用一段动作时间，这期间它不走路（但动作一结束就继续推进）
 		e.attackPause = math.Max(e.attackPause, spec.EnemyWindup)
 		if traceOn {
@@ -4357,7 +4362,7 @@ func enemiesAttackMode(ops []*operator, enemies []*enemy, dt, t float64, spec *S
 			}
 
 			// 冻河第二天赋虚弱攻击力降低
-			enemyATK := e.spec.ATK
+			enemyATK := e.atk()
 			for _, other := range ops {
 				if other != nil && other.spec.CharID == tockaCharID && other.tockaRuntime != nil {
 					if mod := other.tockaRuntime.EnemyAtkModifier(e.index); mod != 0 {
@@ -4394,7 +4399,7 @@ func enemiesAttackMode(ops []*operator, enemies []*enemy, dt, t float64, spec *S
 							ecell := [2]int{int(math.RoundToEven(e.position[0])), int(math.RoundToEven(e.position[1]))}
 							if _, ok := dminonRt.TryS3Counter(ecell); ok {
 								counterDmg := other.atk() * dminonRt.Config.S3AoeAtkScale
-								def := e.spec.DEF
+								def := e.def()
 								actualCounterDmg := math.Max(counterDmg*0.05, counterDmg-def)
 								dealtCounter := e.take(actualCounterDmg, other)
 								dminonRt.TotalCounterDamage += dealtCounter
@@ -4436,7 +4441,7 @@ func enemiesAttackMode(ops []*operator, enemies []*enemy, dt, t float64, spec *S
 				// 这里补齐。
 				cx, cy := e.cell()
 				trace("ENEMYATK t=%.4f enemy=%s ecell=%d,%d atk=%.1f target=%s seg=%d/%d dmg=%.3f",
-					t, e.spec.Name, cx, cy, e.spec.ATK, op.spec.Name, seg+1, times, dmg)
+					t, e.spec.Name, cx, cy, enemyATK, op.spec.Name, seg+1, times, dmg)
 			}
 			if !op.alive() {
 				op.deathTime = t
@@ -4595,6 +4600,7 @@ func (e *enemy) interval() float64 {
 	if e.dminonAspdDown > 0 {
 		aspd -= e.dminonAspdDown
 	}
+	aspd += e.elemAspdBonus()
 	return e.spec.Interval * 100.0 / math.Max(aspdMin, aspd)
 }
 
@@ -4612,6 +4618,9 @@ func (e *enemy) res() float64 {
 	// 挂在 `res()` 这个**唯一入口**上，所以任何来源的法术伤害都吃到它，
 	// 不会有"普攻吃到了、技能伤害没吃到"这种分裂。
 	if down := e.logosResDown(); down != 0 {
+		base -= down
+	}
+	if down := e.elemResDown(); down != 0 {
 		base -= down
 	}
 	return base
@@ -4671,7 +4680,7 @@ func (e *enemy) take(amount float64, src *operator) float64 {
 	}
 	// 明识形态的限时无敌窗口（原版 `_damage_enemy` 里那一支
 	// `now < target.invincible_until`）。`src` 只用于记名，与伤害无关。
-	if e.sim != nil && *e.sim.time < e.invincibleUntil {
+	if e.sim != nil && e.sim.time != nil && *e.sim.time < e.invincibleUntil {
 		return 0
 	}
 	amount = applyEnemyFragile(e, amount, src)
@@ -4690,7 +4699,7 @@ func (e *enemy) take(amount float64, src *operator) float64 {
 	//: 痕迹，**总伤害对不上时无从下手**——三路加起来差 1,392 点，是"某一路多打了"
 	//: 还是"同一个敌人被多打了一次"，只能靠一个**统一的**账本回答。
 	//: 原版侧用同样的钩子（钩 `Combatant.take`）就能逐笔对。
-	if traceOn && e.sim != nil && dealt > 0 {
+	if traceOn && e.sim != nil && e.sim.time != nil && dealt > 0 {
 		//: `src` 就是出手的干员（没有来源的机制伤害是 nil）。**必须带上**：
 		//: 只记"这只敌人挨了多少"能定位到"哪一只不对"，记不到"谁打的那一下"——
 		//: 而多出来的那一笔往往正是某一门干员**多出手了一次**。

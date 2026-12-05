@@ -119,7 +119,7 @@ func (p *palsyState) tick(dt, resistFactor float64) {
 	if p.shake > 0 {
 		p.shake = math.Max(0.0, p.shake-dt)
 	}
-	if resistFactor >= resistNone || p.stacks <= 0 {
+	if resistFactor <= 0 || resistFactor >= resistNone || p.stacks <= 0 {
 		p.decay = 0
 		return
 	}

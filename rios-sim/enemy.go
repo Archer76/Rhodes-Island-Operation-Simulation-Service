@@ -41,6 +41,7 @@ var attrFields = []string{
 	"moveSpeed", "attackSpeed", "baseAttackTime",
 	"massLevel", "hpRecoveryPerSec", "spRecoveryPerSec", "respawnTime",
 	"tauntLevel", "blockCnt", "maxDeployCount",
+	"epDamageResistance", "epResistance",
 }
 
 // topFields 挂在 `enemyData` 顶层（`enemy.py:33`）。
@@ -84,6 +85,8 @@ type EnemyStats struct {
 	LifePointReduce          *float64                  `json:"life_point_reduce"`
 	RangeRadius              *float64                  `json:"range_radius"`
 	HPRecovery               *float64                  `json:"hp_recovery_per_sec"`
+	EpDamageResistance       *float64                  `json:"ep_damage_resistance"`
+	EpResistance             *float64                  `json:"ep_resistance"`
 	//: 原样透传（可能是数字也可能是字符串代号），所以用 any。
 	LevelType  any             `json:"level_type"`
 	Immunities map[string]bool `json:"immunities"`
@@ -294,9 +297,11 @@ func LoadEnemyLibrary() (*EnemyLibrary, error) {
 				BaseAttackTime:   asFloat(merged["baseAttackTime"]),
 				Weight:           asFloat(merged["massLevel"]),
 				LifePointReduce:  asFloat(merged["lifePointReduce"]),
-				RangeRadius:      asFloat(merged["rangeRadius"]),
-				HPRecovery:       asFloat(merged["hpRecoveryPerSec"]),
-				LevelType:        asAny(merged["levelType"]),
+				RangeRadius:        asFloat(merged["rangeRadius"]),
+				HPRecovery:         asFloat(merged["hpRecoveryPerSec"]),
+				EpDamageResistance: asFloat(merged["epDamageResistance"]),
+				EpResistance:       asFloat(merged["epResistance"]),
+				LevelType:          asAny(merged["levelType"]),
 				Immunities:       map[string]bool{},
 				TalentBlackboard: map[string]any{},
 				Skills:           []any{},
@@ -547,6 +552,8 @@ func (l *EnemyLibrary) WithOverwrite(id string, level int,
 	out.LifePointReduce = pick("lifePointReduce", out.LifePointReduce)
 	out.RangeRadius = pick("rangeRadius", out.RangeRadius)
 	out.HPRecovery = pick("hpRecoveryPerSec", out.HPRecovery)
+	out.EpDamageResistance = pick("epDamageResistance", out.EpDamageResistance)
+	out.EpResistance = pick("epResistance", out.EpResistance)
 	if v, ok := unwrapCell(attrs["tauntLevel"]); ok {
 		if f := asFloat(v); f != nil {
 			out.TauntLevel = *f

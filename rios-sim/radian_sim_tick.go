@@ -232,7 +232,7 @@ func radianSimTick(ops []*operator, enemies []*enemy, dt, t float64, spec *Spec,
 			if isMagic {
 				dmgType = "MAGIC"
 			}
-			dmg := resolveDamage(atk, dmgType, 1.0, tgt.spec.DEF, tgt.res(), tgt.dodgeVs(dmgType))
+			dmg := resolveDamage(atk, dmgType, 1.0, tgt.def(), tgt.res(), tgt.dodgeVs(dmgType))
 			if dmgType == "MAGIC" {
 				dmg += tgt.logosMagicFlat()
 				if tgt.magicFragile.Active() {

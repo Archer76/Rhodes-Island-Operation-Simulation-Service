@@ -196,7 +196,7 @@ func logosTalent1OnAttack(op *operator, enemies []*enemy, atk, t float64, verdic
 		pool = append(pool[:idx], pool[idx+1:]...)
 
 		dmg := resolveDamage(atk, "MAGIC", cfg.Talent1AtkScale,
-			target.spec.DEF, target.res(), 0)
+			target.def(), target.res(), 0)
 		dmg += target.logosMagicFlat()
 		dealt := target.take(dmg, op)
 		if dealt > 0 {
@@ -389,7 +389,7 @@ func logosS2Tick(op *operator, st *LogosBattleState, enemies []*enemy, dt, t flo
 		}
 		// 倍率：`base + delta × 层数`（10 层 ⇒ 0.75 + 1.5 = 2.25 = 3 × base）。
 		scale := cfg.S2AtkScaleBase + cfg.S2AtkScaleDelta*float64(st.S2Stack)
-		dmg := resolveDamage(op.atk(), "MAGIC", scale, target.spec.DEF, target.res(), 0)
+		dmg := resolveDamage(op.atk(), "MAGIC", scale, target.def(), target.res(), 0)
 		dmg += target.logosMagicFlat()
 		got := target.take(dmg, op)
 		st.S2Ticks++

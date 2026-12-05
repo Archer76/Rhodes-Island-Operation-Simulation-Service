@@ -324,7 +324,7 @@ func performTokenDash(rt *McnistRuntime, ownerOp *operator, enemies []*enemy, sp
 		}
 		dist := math.Hypot(e.position[0]-float64(targetX), e.position[1]-float64(targetY))
 		if dist <= rt.Config.S3ProjectileRange {
-			dmg := resolveDamage(atk, "PHYSICAL", rt.Config.S3DashAtkScale, e.spec.DEF, e.res(), e.dodgeVs("PHYSICAL"))
+			dmg := resolveDamage(atk, "PHYSICAL", rt.Config.S3DashAtkScale, e.def(), e.res(), e.dodgeVs("PHYSICAL"))
 			dealt := e.take(dmg, ownerOp)
 			if dealt > 0 {
 				rt.TotalDashDamageHits++
@@ -378,7 +378,7 @@ func (r *McnistRuntime) CheckAndHandleS2BarrierBurst(isOwner bool, ownerOp *oper
 			}
 			dist := math.Hypot(e.position[0]-centerCell[0], e.position[1]-centerCell[1])
 			if dist <= r.Config.S2RangeRadius {
-				dmg := resolveDamage(atk, "MAGIC", r.Config.S2AtkScale, e.spec.DEF, e.res(), e.dodgeVs("MAGIC"))
+				dmg := resolveDamage(atk, "MAGIC", r.Config.S2AtkScale, e.def(), e.res(), e.dodgeVs("MAGIC"))
 				dmg += e.logosMagicFlat()
 				dealt := e.take(dmg, ownerOp)
 				if dealt > 0 {
