@@ -1093,6 +1093,30 @@ func buildOperatorOutWithInputs(r DeployRow, covered map[string]int, healMode st
 				sk.Ammo = cfg.S1TriggerTime
 			}
 		}
+		if out.WisdelSource != nil {
+			if cfg, err := decodeWisdelRuntimeConfig(out.WisdelSource); err == nil {
+				if out.WisdelSource.Slot == 2 && cfg.S2BaseAttackTime != 0 {
+					adjBase := base + cfg.S2BaseAttackTime
+					if adjBase < 0.2 {
+						adjBase = 0.2
+					}
+					act.AttackTiming = &AttackTimingSpec{BaseAttackTime: adjBase, ASPD: spd + mods.AttackSpeed}
+					act.Interval = timingInterval(act.AttackTiming, 0)
+				} else if out.WisdelSource.Slot == 3 {
+					if cfg.S3TriggerTime > 0 {
+						sk.Ammo = cfg.S3TriggerTime
+					}
+					if cfg.S3BaseAttackTime != 0 {
+						adjBase := base + cfg.S3BaseAttackTime
+						if adjBase < 0.2 {
+							adjBase = 0.2
+						}
+						act.AttackTiming = &AttackTimingSpec{BaseAttackTime: adjBase, ASPD: spd + mods.AttackSpeed}
+						act.Interval = timingInterval(act.AttackTiming, 0)
+					}
+				}
+			}
+		}
 		out.Skill, out.Active = sk, act
 		if len(unknown) > 0 {
 			covered["skill_unknown_key_instances"] += len(unknown)

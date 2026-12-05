@@ -343,11 +343,100 @@ func (lingHandler) BuildSource(out *OperatorOut, st *OperatorStats, row DeployRo
 
 type wisdelHandler struct{}
 
-func (wisdelHandler) CharID() string { return "char_1035_wisdel" }
+func (wisdelHandler) CharID() string { return wisdelCharID }
 func (wisdelHandler) BuildSource(out *OperatorOut, st *OperatorStats, row DeployRow, skillLevel int) error {
 	src, err := buildWisdelSourceSpec(st, row.Skill, skillLevel)
 	out.WisdelSource = src
 	return err
+}
+func (wisdelHandler) RemainingGaps(op OperatorSpec, instance int) []mechanisms.Gap {
+	if op.WisdelSource != nil && op.WisdelSource.ConsumerImplemented {
+		return wisdelRemainingGapsFromSpec(op.WisdelSource, op.Name, instance)
+	}
+	return nil
+}
+func (wisdelHandler) OnDeploy(op *operator, spec *Spec, t float64, verdict *Verdict) error {
+	if op.spec.WisdelSource == nil {
+		return fmt.Errorf("wisdel deploy: WisdelSource is nil")
+	}
+	cfg, err := decodeWisdelRuntimeConfig(op.spec.WisdelSource)
+	if err != nil {
+		return fmt.Errorf("wisdel deploy decode config: %w", err)
+	}
+	pos := Cell{int(op.cell[0]), int(op.cell[1])}
+	dir := deriveDirectionFromRange(op.spec.Cell, op.spec.Range)
+	op.wisdelState = newWisdelCombatState(op.spec.Name, pos, dir, cfg, op.spec.ATK)
+	return nil
+}
+func (wisdelHandler) Tick(ops []*operator, enemies []*enemy, dt, t float64, spec *Spec, verdict *Verdict) {
+	wisdelSimTick(ops, enemies, dt, t, spec, verdict)
+}
+func (wisdelHandler) OnSkillActivate(op *operator, t float64, passive bool, verdict *Verdict) {
+	if op.wisdelState == nil {
+		return
+	}
+	st := op.wisdelState
+	st.SkillActive = true
+	st.SkillTimer = 0
+	st.OverdrivePhase = false
+	switch st.Config.Slot {
+	case 1:
+		st.SkillDuration = 0
+	case 2:
+		dur := 25.0
+		if op.spec.Skill != nil && op.spec.Skill.Duration > 0 {
+			dur = op.spec.Skill.Duration
+		}
+		st.SkillDuration = dur
+	case 3:
+		st.SkillDuration = -1.0
+		ammo := st.Config.S3TriggerTime
+		if op.spec.Skill != nil && op.spec.Skill.Ammo > 0 {
+			ammo = op.spec.Skill.Ammo
+		}
+		st.SkillAmmo = ammo
+		if op.ammoLeft == 0 && ammo > 0 {
+			op.ammoLeft = ammo
+		}
+	}
+}
+func (wisdelHandler) MaxTarget(o *operator) (int, bool) {
+	if o.wisdelState != nil && (o.skillActive || o.wisdelState.SkillActive) &&
+		o.wisdelState.Config.Slot == 2 && !o.wisdelState.OverdrivePhase {
+		return 3, true
+	}
+	return 0, false
+}
+func (wisdelHandler) ModifyATK(o *operator, cur float64) float64 {
+	// 生产 BuildSpecFull 路径已通过通用键表 atk 在 spec.Active.ATK 中计入 S2/S3 加攻，
+	// 仅在未装配 Active 的手工测试夹具下兜底补偿，杜绝双重叠加。
+	if o.spec.Active == nil && o.wisdelState != nil && (o.skillActive || o.wisdelState.SkillActive) {
+		switch o.wisdelState.Config.Slot {
+		case 2:
+			cur += o.spec.ATK * o.wisdelState.Config.S2Atk
+		case 3:
+			cur += o.spec.ATK * o.wisdelState.Config.S3Atk
+		}
+	}
+	return cur
+}
+func (wisdelHandler) ModifyBaseAttackTime(o *operator, base float64) float64 {
+	// 生产 BuildSpecFull 路径已在 operators.go 修正 Active.AttackTiming.BaseAttackTime 与 Active.Interval，
+	// 仅在未装配 Active 的手工测试夹具下兜底补偿。
+	if o.spec.Active == nil && o.wisdelState != nil && (o.skillActive || o.wisdelState.SkillActive) {
+		switch o.wisdelState.Config.Slot {
+		case 2:
+			if v := base + o.wisdelState.Config.S2BaseAttackTime; v >= 0.2 {
+				return v
+			}
+			return 0.2
+		case 3:
+			if v := base + o.wisdelState.Config.S3BaseAttackTime; v >= 0.2 {
+				return v
+			}
+		}
+	}
+	return base
 }
 
 type shuHandler struct{}

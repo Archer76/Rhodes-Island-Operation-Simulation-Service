@@ -142,16 +142,58 @@ type WisdelDamageInstance struct {
 }
 
 func (c *wisdelCombatState) Attack(primaryTarget *enemy, nearbyGroundEnemies []*enemy, rngRoll float64) ([]WisdelDamageInstance, error) {
+	return c.AttackWith(c.EffectiveATK(), primaryTarget, nearbyGroundEnemies, func(prob float64) bool {
+		return rngRoll <= prob
+	})
+}
+
+func (c *wisdelCombatState) AttackOverdrive(effAtk float64, candidates []*enemy, pickIdx func(n int) int) []WisdelDamageInstance {
+	var instances []WisdelDamageInstance
+	for shot := 0; shot < 4; shot++ {
+		var alive []*enemy
+		for _, e := range candidates {
+			if e != nil && e.hp > 0 && !e.leaked && !e.offMap {
+				alive = append(alive, e)
+			}
+		}
+		if len(alive) == 0 {
+			break
+		}
+		idx := 0
+		if len(alive) > 1 && pickIdx != nil {
+			idx = pickIdx(len(alive))
+			if idx < 0 {
+				idx = 0
+			} else if idx >= len(alive) {
+				idx = len(alive) - 1
+			}
+		}
+		tgt := alive[idx]
+		instances = append(instances, WisdelDamageInstance{
+			TargetEnemy:  tgt,
+			Damage:       effAtk * c.Config.S2AtkScaleOl,
+			IsAftershock: false,
+		})
+		if c.Config.HasTalent1 || c.Config.TalentBombAtkScale > 0 {
+			c.MarkedEnemies[tgt] = true
+		}
+	}
+	return instances
+}
+
+func (c *wisdelCombatState) AttackWith(effAtk float64, primaryTarget *enemy, nearbyGroundEnemies []*enemy, rollBomb func(prob float64) bool) ([]WisdelDamageInstance, error) {
 	if primaryTarget == nil || primaryTarget.hp <= 0 {
 		return nil, fmt.Errorf("nil or dead target")
 	}
 
-	effAtk := c.EffectiveATK()
 	var instances []WisdelDamageInstance
 
 	// Determine number of hits & aftershocks
 	// Primary hit:
 	primaryScale := c.Config.TalentMainAtkScale
+	if primaryScale <= 0 {
+		primaryScale = 1.0
+	}
 	if c.SkillActive && c.Config.Slot == 3 {
 		primaryScale = c.Config.S3AtkScale3
 	}
@@ -167,8 +209,10 @@ func (c *wisdelCombatState) Attack(primaryTarget *enemy, nearbyGroundEnemies []*
 				IsAftershock: false,
 			})
 		}
-		// Overdrive attacks also trigger marks on primary target
-		c.MarkedEnemies[primaryTarget] = true
+		// Overdrive attacks also attach marks on primary target when Talent 1 is active
+		if c.Config.HasTalent1 || c.Config.TalentBombAtkScale > 0 {
+			c.MarkedEnemies[primaryTarget] = true
+		}
 		return instances, nil
 	}
 
@@ -179,8 +223,10 @@ func (c *wisdelCombatState) Attack(primaryTarget *enemy, nearbyGroundEnemies []*
 		IsAftershock: false,
 	})
 
-	// Attach mark to main target
-	c.MarkedEnemies[primaryTarget] = true
+	// Attach mark to main target when Talent 1 is active
+	if c.Config.HasTalent1 || c.Config.TalentBombAtkScale > 0 {
+		c.MarkedEnemies[primaryTarget] = true
+	}
 
 	// 2. Splash ground enemies
 	allGround := append([]*enemy{primaryTarget}, nearbyGroundEnemies...)
@@ -216,15 +262,18 @@ func (c *wisdelCombatState) Attack(primaryTarget *enemy, nearbyGroundEnemies []*
 			})
 
 			// Check talent 1 bomb explosion on marked enemies affected by aftershock
-			if c.MarkedEnemies[e] {
+			if c.MarkedEnemies[e] && c.Config.TalentBombAtkScale > 0 {
 				bombProb := c.Config.TalentBombProb
 				if c.SkillActive && c.Config.Slot == 3 {
 					bombProb = c.Config.S3Prob // 1.0 (100%)
 				}
-				if rngRoll <= bombProb {
+				if bombProb > 0 && rollBomb != nil && rollBomb(bombProb) {
 					bombDmg := effAtk * c.Config.TalentBombAtkScale
 					// Bomb explodes on e and nearby ground enemies
 					for _, ne := range allGround {
+						if ne == nil || ne.hp <= 0 {
+							continue
+						}
 						instances = append(instances, WisdelDamageInstance{
 							TargetEnemy:  ne,
 							Damage:       bombDmg,

@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"rios-sim/mechanisms"
 )
 
 const wisdelCharID = "char_1035_wisdel"
@@ -59,17 +60,20 @@ func wisdelSourceLevel(id string, level int, raw json.RawMessage, field string) 
 }
 
 func buildWisdelSourceSpec(st *OperatorStats, slot, skillLevel int) (*WisdelSourceSpec, error) {
-	if st.CharID != wisdelCharID {
+	if st == nil || st.CharID != wisdelCharID {
 		return nil, nil
 	}
 	if slot == 0 {
 		slot = 1
 	}
-	if slot < 1 || slot > 3 || st.Elite < 0 || st.Elite > 2 || st.Level < 1 || st.Potential < 1 || st.Potential > 6 {
+	if slot < 1 || slot > 3 || st.Elite < 0 || st.Elite > 2 || st.Level < 1 || st.Potential < 1 || st.Potential > 6 || skillLevel < 1 || skillLevel > 10 {
 		return nil, fmt.Errorf("wisdel source: invalid training or slot")
 	}
 	if slot > st.Elite+1 {
 		return nil, fmt.Errorf("wisdel source: slot %d locked at E%d", slot, st.Elite)
+	}
+	if st.Module != "" && st.Module != wisdelModuleID {
+		return nil, fmt.Errorf("wisdel source: unrecognized module id %s", st.Module)
 	}
 
 	chars, err := wisdelRawRecords("character_table", wisdelCharID, wisdelTokenID)
@@ -180,39 +184,116 @@ func buildWisdelSourceSpec(st *OperatorStats, slot, skillLevel int) (*WisdelSour
 
 	if st.Module == wisdelModuleID && st.ModuleLevel > 0 {
 		battleEquip, err := wisdelRawRecords("battle_equip_table", wisdelModuleID)
-		if err == nil {
-			out.Evidence[wisdelModuleID] = battleEquip[wisdelModuleID]
-			modLvl, err := wisdelSourceLevel(wisdelModuleID, st.ModuleLevel, battleEquip[wisdelModuleID], "phases")
-			if err == nil {
-				out.Module = &modLvl
-				var phase struct {
-					Parts []struct {
-						Target                     string            `json:"target"`
-						AddOrOverrideTalentBundle  *struct {
-							Candidates []json.RawMessage `json:"candidates"`
-						} `json:"addOrOverrideTalentDataBundle,omitempty"`
-						OverrideTraitBundle        *struct {
-							Candidates []json.RawMessage `json:"candidates"`
-						} `json:"overrideTraitDataBundle,omitempty"`
-					} `json:"parts"`
+		if err != nil {
+			return nil, err
+		}
+		out.Evidence[wisdelModuleID] = battleEquip[wisdelModuleID]
+		modLvl, err := wisdelSourceLevel(wisdelModuleID, st.ModuleLevel, battleEquip[wisdelModuleID], "phases")
+		if err != nil {
+			return nil, err
+		}
+		out.Module = &modLvl
+		var phase struct {
+			Parts []struct {
+				Target                    string `json:"target"`
+				AddOrOverrideTalentBundle *struct {
+					Candidates []json.RawMessage `json:"candidates"`
+				} `json:"addOrOverrideTalentDataBundle,omitempty"`
+				OverrideTraitBundle *struct {
+					Candidates []json.RawMessage `json:"candidates"`
+				} `json:"overrideTraitDataBundle,omitempty"`
+			} `json:"parts"`
+		}
+		if err := json.Unmarshal(modLvl.Raw, &phase); err != nil {
+			return nil, err
+		}
+		potIndex := st.Potential - 1
+		pickUnlocked := func(candidates []json.RawMessage, grouped bool) {
+			bestByKey := make(map[string]json.RawMessage)
+			bestRankByKey := make(map[string]int)
+			var order []string
+			for _, candRaw := range candidates {
+				var cond struct {
+					UnlockCondition struct {
+						Phase string `json:"phase"`
+						Level int    `json:"level"`
+					} `json:"unlockCondition"`
+					RequiredPotentialRank int  `json:"requiredPotentialRank"`
+					TalentIndex           int  `json:"talentIndex"`
+					IsHideTalent          bool `json:"isHideTalent"`
 				}
-				if err := json.Unmarshal(modLvl.Raw, &phase); err == nil {
-					for _, part := range phase.Parts {
-						if part.OverrideTraitBundle != nil {
-							for _, cand := range part.OverrideTraitBundle.Candidates {
-								out.ModuleCandidates = append(out.ModuleCandidates, append(json.RawMessage(nil), cand...))
-							}
+				if err := json.Unmarshal(candRaw, &cond); err != nil {
+					continue
+				}
+				pReq := 0
+				switch cond.UnlockCondition.Phase {
+				case "PHASE_1":
+					pReq = 1
+				case "PHASE_2":
+					pReq = 2
+				}
+				if st.Elite >= pReq && st.Level >= cond.UnlockCondition.Level && potIndex >= cond.RequiredPotentialRank {
+					key := "trait"
+					if grouped {
+						key = fmt.Sprintf("%d:%t", cond.TalentIndex, cond.IsHideTalent)
+					}
+					if prev, ok := bestRankByKey[key]; !ok || cond.RequiredPotentialRank >= prev {
+						if !ok {
+							order = append(order, key)
 						}
-						if part.AddOrOverrideTalentBundle != nil {
-							for _, cand := range part.AddOrOverrideTalentBundle.Candidates {
-								out.ModuleCandidates = append(out.ModuleCandidates, append(json.RawMessage(nil), cand...))
-							}
-						}
+						bestByKey[key] = candRaw
+						bestRankByKey[key] = cond.RequiredPotentialRank
 					}
 				}
+			}
+			for _, key := range order {
+				out.ModuleCandidates = append(out.ModuleCandidates, append(json.RawMessage(nil), bestByKey[key]...))
+			}
+		}
+		for _, part := range phase.Parts {
+			if part.OverrideTraitBundle != nil {
+				pickUnlocked(part.OverrideTraitBundle.Candidates, false)
+			}
+			if part.AddOrOverrideTalentBundle != nil {
+				pickUnlocked(part.AddOrOverrideTalentBundle.Candidates, true)
 			}
 		}
 	}
 
 	return out, nil
+}
+
+func wisdelRemainingGapsFromSpec(source *WisdelSourceSpec, opName string, instance int) []mechanisms.Gap {
+	if source == nil {
+		return nil
+	}
+	cfg, err := decodeWisdelRuntimeConfig(source)
+	if err != nil {
+		return []mechanisms.Gap{{
+			ID: "wisdel.config.decode", CharID: wisdelCharID, Operator: opName,
+			Source: "skill", Status: "incomplete", Instance: instance,
+			Reason: fmt.Sprintf("维什戴尔的配置解码失败：%v", err),
+		}}
+	}
+	var gaps []mechanisms.Gap
+	add := func(id, src, sourceID, key string, rawVal any, status, reason string) {
+		gaps = append(gaps, mechanisms.Gap{
+			ID: id, CharID: wisdelCharID, Operator: opName,
+			Source: src, SourceID: sourceID, Key: key, RawValue: rawVal,
+			Status: status, Instance: instance, Reason: reason,
+		})
+	}
+	for _, key := range cfg.UnusedKeys {
+		add("wisdel.unknown_key."+key, "skill", "skill:wisdel", key, nil, "unidentified",
+			"维什戴尔的该黑板键没有运行期消费者；未消费即具名登记，不作静默忽略")
+	}
+	if cfg.HasTalent2 || cfg.Elite >= 2 {
+		add("wisdel.talent2.token_deploy", "talent", "talent:1:0", "tokenKey", wisdelTokenID, "unimplemented",
+			"第二天赋「死魂灵的余息」依赖通用召唤物框架（M-X1）在部署后于攻击范围内自动寻位部署魂灵之影（token_10035_wisdel_wward）并承担独立生命、受击与回技力协同；当前生产路径尚无M-X1召唤物落位入口，按零近似原则具名拒判")
+	}
+	if cfg.Slot == 3 {
+		add("wisdel.skill3.token_deploy", "skill", "skchr_wisdel_3", "max_cnt", cfg.S3MaxCnt, "unimplemented",
+			"技能三「爆裂黎明」开启时依赖通用召唤物框架（M-X1）在攻击范围内召唤魂灵之影（token_10035_wisdel_wward），当前生产路径尚无M-X1召唤物落位入口；按零近似原则具名拒判，绝不静默空转")
+	}
+	return gaps
 }
