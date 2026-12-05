@@ -69,6 +69,12 @@ type SkillActivator interface {
 	OnSkillActivate(op *operator, t float64, passive bool, verdict *Verdict)
 }
 
+// SkillDeactivator 在通用 deactivate() 时执行干员专属收技清理逻辑。
+type SkillDeactivator interface {
+	OperatorHandler
+	OnSkillDeactivate(op *operator)
+}
+
 // MaxHPModifier 修正干员当前的生命上限。
 type MaxHPModifier interface {
 	OperatorHandler

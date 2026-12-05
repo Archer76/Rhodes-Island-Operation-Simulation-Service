@@ -607,6 +607,8 @@ type operator struct {
 	sbell2Runtime *Sbell2Runtime
 	// ---- 机械师（char_4230_mcnist）机制状态
 	mcnistRuntime *McnistRuntime
+	// ---- 赤刃明霄陈（char_1050_chen3）机制状态
+	chen3State *chen3CombatState
 
 	// ---- 引擎级概率事件（V-2 裁定后由期望值改精确抽样） ----
 	//
@@ -2285,6 +2287,12 @@ func (c *simCtx) HitOperator(index int, raw float64, damageType string) float64 
 	if !op.alive() {
 		return 0
 	}
+	if op.spec.CharID == chen3CharID && op.chen3State != nil {
+		isPhysOrMagic := (damageType == "PHYSICAL" || damageType == "MAGIC")
+		if op.chen3State.CheckAndConsumeDodgeWithRNG(isPhysOrMagic, op.ensureProbRNG()) {
+			return 0
+		}
+	}
 	dealt := op.take(resolveDamage(raw, damageType, 1.0,
 		op.defense(), op.res(), op.dodgeVs(damageType)))
 	if traceOn {
@@ -2960,6 +2968,10 @@ func operatorsAttackMode(ops []*operator, enemies []*enemy, dt, t float64, spec 
 		if op.spec.CharID == sbell2CharID && op.sbell2Runtime != nil && !op.sbell2Runtime.CanNormalAttack(op.skillActive) {
 			continue
 		}
+		// 赤刃明霄陈技能二「赤霄·绝影-驰」：技能期间由 TickS2 结算斩击，跳过普攻
+		if op.spec.CharID == chen3CharID && op.chen3State != nil && op.skillActive && op.chen3State.Config.Slot == 2 {
+			continue
+		}
 		interval, err := op.intervalForEnemies(enemies)
 		if err != nil {
 			return err
@@ -2986,7 +2998,17 @@ func operatorsAttackMode(ops []*operator, enemies []*enemy, dt, t float64, spec 
 			op.attackTimer = 0
 			continue
 		}
-		targets := pickTargets(op, enemies, op.maxTarget(), t)
+		targetPool := enemies
+		if op.spec.CharID == chen3CharID && op.chen3State != nil && op.skillActive && op.chen3State.Config.Slot == 3 {
+			ground := make([]*enemy, 0, len(enemies))
+			for _, e := range enemies {
+				if e != nil && !e.spec.IsFlying {
+					ground = append(ground, e)
+				}
+			}
+			targetPool = ground
+		}
+		targets := pickTargets(op, targetPool, op.maxTarget(), t)
 		//: ★ 行使指纹：逻各斯技能三「延异视阈」的「同时攻击 max_target 个目标」
 		//: **真的在一次出手里命中 ≥2 个**。判据与「泡普卡同时攻击阻挡的所有
 		//: 敌人」同形：不是"目标数配成 4 了"，而是这一击确实打到两个以上。
@@ -4254,6 +4276,19 @@ func enemiesAttackMode(ops []*operator, enemies []*enemy, dt, t float64, spec *S
 				}
 			}
 
+			// 赤刃明霄陈第二天赋/技2闪避判定
+			if op.spec.CharID == chen3CharID && op.chen3State != nil {
+				isPhysOrMagic := (e.spec.DamageType == "PHYSICAL" || e.spec.DamageType == "MAGIC")
+				if op.chen3State.CheckAndConsumeDodgeWithRNG(isPhysOrMagic, op.ensureProbRNG()) {
+					if verdict != nil {
+						verdict.Events = append(verdict.Events, Event{
+							T: t, Kind: "chen3_dodge", Who: op.spec.Name,
+						})
+					}
+					continue
+				}
+			}
+
 			// 冻河第二天赋虚弱攻击力降低
 			enemyATK := e.spec.ATK
 			for _, other := range ops {
@@ -4621,6 +4656,9 @@ func (o *operator) retreat() {
 	o.retreated = true
 	o.blocking = nil
 	o.hp = 0
+	if o.spec.CharID == chen3CharID && o.chen3State != nil {
+		o.chen3State.CleanupOnExit()
+	}
 }
 
 // onFieldCount 数**此刻占着部署位**的干员个数。
@@ -5000,6 +5038,14 @@ func (o *operator) hurt(dealt float64) {
 			v = o.sim.verdict
 		}
 		ulpiaTalent1OnHit(o, dealt, tm, v)
+	}
+	// 赤刃明霄陈第二天赋「寒暑觉知」：受到伤害时重置未受伤计时；阵亡时即时清理场内剑气与沉默
+	if o.spec.CharID == chen3CharID && o.chen3State != nil {
+		if o.alive() {
+			o.chen3State.OnDamageTaken()
+		} else {
+			o.chen3State.CleanupOnExit()
+		}
 	}
 	// 隐德来希第二天赋·充盈：生命低于 25% 时一次性回复最大生命比例，并在此后获得减伤
 	if o.spec.CharID == "char_4010_etlchi" && !o.entelechiaLowHPTrigger && o.alive() {

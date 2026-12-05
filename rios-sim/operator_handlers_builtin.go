@@ -126,14 +126,210 @@ type chen3Handler struct{}
 func (chen3Handler) CharID() string { return chen3CharID }
 func (chen3Handler) BuildSource(out *OperatorOut, st *OperatorStats, row DeployRow, skillLevel int) error {
 	src, err := buildChen3SourceSpec(st, row.Skill, skillLevel)
+	if err != nil {
+		return err
+	}
+	if src != nil {
+		src.Direction = row.Direction
+		attachChen3StageWalkable(src, row.WalkableCells)
+		if err := attachChen3SkillRange(src, row.Direction, row.Position); err != nil {
+			return fmt.Errorf("%s（%s）的技能范围：%v", row.Operator, row.Entry.CharID, err)
+		}
+	}
 	out.Chen3Source = src
-	return err
+	return nil
 }
 func (chen3Handler) RemainingGaps(op OperatorSpec, instance int) []mechanisms.Gap {
 	if op.Chen3Source != nil && op.Chen3Source.ConsumerImplemented {
 		return chen3RemainingGapsFromSpec(op.Chen3Source, op.Name, instance)
 	}
 	return nil
+}
+func (chen3Handler) TargetRange(o *operator) ([][2]int, bool) {
+	if o.skillActive && o.spec.Chen3Source != nil && len(o.spec.Chen3Source.SkillRangeAbsCells) > 0 {
+		return o.spec.Chen3Source.SkillRangeAbsCells, true
+	}
+	return nil, false
+}
+func (chen3Handler) MaxTarget(o *operator) (int, bool) {
+	if o.skillActive && o.chen3State != nil && o.chen3State.Config.Slot == 3 && o.chen3State.Config.S3MaxTarget > 0 {
+		return o.chen3State.Config.S3MaxTarget, true
+	}
+	return 0, false
+}
+func (chen3Handler) AtkScale(o *operator) (float64, bool) {
+	if o.skillActive && o.chen3State != nil && o.chen3State.Config.Slot == 3 && o.chen3State.Config.S3AtkScale > 0 {
+		return o.chen3State.Config.S3AtkScale, true
+	}
+	return 0, false
+}
+func (chen3Handler) HitCount(o *operator) (int, bool) {
+	if o.skillActive && o.chen3State != nil {
+		if o.chen3State.Config.Slot == 1 {
+			return 2, true
+		}
+		if o.chen3State.Config.Slot == 3 {
+			return 3, true
+		}
+	}
+	return 0, false
+}
+func (chen3Handler) ModifyATK(o *operator, cur float64) float64 {
+	if o.chen3State == nil {
+		return cur
+	}
+	// 生产 BuildSpecFull 已通过 talentpanel.go 将 T1 atk 折入 spec.ATK，
+	// 并通过 skilleffects.go 将 S1 atk 折入 spec.Active.ATK；不重复叠加。
+	if o.spec.Active == nil && o.skillActive && o.chen3State.Config.Slot == 1 && o.chen3State.Config.S1AtkScale != 0 {
+		cur += o.spec.ATK * o.chen3State.Config.S1AtkScale
+	}
+	if o.chen3State.S2RespawnBuff && o.chen3State.Config.S2RespawnAtk != 0 {
+		cur += o.spec.ATK * o.chen3State.Config.S2RespawnAtk
+	}
+	return cur
+}
+func (chen3Handler) DodgeVs(o *operator, damageType string) (float64, bool) {
+	if (damageType == "PHYSICAL" || damageType == "MAGIC") && o.chen3State != nil && o.chen3State.HasDodgeCharge {
+		return 1.0, true
+	}
+	return 0, false
+}
+func (chen3Handler) OnDeploy(op *operator, spec *Spec, t float64, verdict *Verdict) error {
+	if op.chen3State != nil {
+		op.chen3State.ClearSilencedTargets()
+	}
+	if op.spec.Chen3Source == nil {
+		return fmt.Errorf("chen3 deploy: Chen3Source is nil")
+	}
+	cfg, err := decodeChen3RuntimeConfig(op.spec.Chen3Source)
+	if err != nil {
+		return fmt.Errorf("chen3 deploy decode config: %w", err)
+	}
+	dir := op.spec.Chen3Source.Direction
+	if dir == "" {
+		dir = deriveDirectionFromRange(op.spec.Cell, op.spec.Range)
+	}
+	pos := Cell{int(math.RoundToEven(op.cell[0])), int(math.RoundToEven(op.cell[1]))}
+	st := newChen3CombatState(op.spec.Name, pos, dir, cfg)
+	if len(op.spec.Chen3Source.WalkableCells) > 0 {
+		walkSet := make(map[[2]int]bool, len(op.spec.Chen3Source.WalkableCells))
+		for _, wc := range op.spec.Chen3Source.WalkableCells {
+			walkSet[wc] = true
+		}
+		st.Walkable = func(x, y int) bool {
+			return walkSet[[2]int{x, y}]
+		}
+	}
+	op.chen3State = st
+	if (cfg.Talent2Interval > 0 || (cfg.Slot == 2 && cfg.S2RespawnProb > 0)) && verdict != nil {
+		seed := operatorProbSeed(op.spec)
+		verdict.Events = append(verdict.Events, Event{
+			T: t, Kind: "chen3_rng_seed",
+			Who: fmt.Sprintf("%s seed=%d", op.spec.Name, seed),
+		})
+	}
+	return nil
+}
+func (chen3Handler) OnSkillActivate(op *operator, t float64, passive bool, verdict *Verdict) {
+	if op.chen3State == nil {
+		return
+	}
+	op.chen3State.Position = Cell{int(math.RoundToEven(op.cell[0])), int(math.RoundToEven(op.cell[1]))}
+	_ = op.chen3State.ActivateSkill(op.atk())
+	if op.chen3State.Config.Slot == 3 && op.chen3State.Qi != nil && verdict != nil {
+		verdict.Events = append(verdict.Events, Event{
+			T: t, Kind: "chen3_s3_qi_launch", Who: op.spec.Name,
+		})
+	}
+}
+func (chen3Handler) OnSkillDeactivate(op *operator) {
+	if op.chen3State == nil {
+		return
+	}
+	op.chen3State.EndSkill(false)
+}
+func (chen3Handler) OnHitEnemy(op *operator, target *enemy, dealt, t float64, enemies []*enemy, verdict *Verdict) {
+	if op.chen3State == nil || !op.skillActive || op.chen3State.Config.Slot != 1 {
+		return
+	}
+	op.chen3State.SilenceTarget(target)
+}
+func (chen3Handler) Tick(ops []*operator, enemies []*enemy, dt, t float64, spec *Spec, verdict *Verdict) {
+	var enemyByIndex map[int]*enemy
+	for _, op := range ops {
+		if op == nil || op.spec.CharID != chen3CharID || op.chen3State == nil {
+			continue
+		}
+		st := op.chen3State
+		if !op.alive() {
+			st.SkillActive = false
+			st.Qi = nil
+			st.S2Slashing = false
+			st.ClearSilencedTargets()
+			continue
+		}
+		st.SkillActive = op.skillActive
+		st.Position = Cell{int(math.RoundToEven(op.cell[0])), int(math.RoundToEven(op.cell[1]))}
+		if st.S2RespawnBuff {
+			st.S2BuffTimer -= dt
+			if st.S2BuffTimer <= 0 {
+				st.S2RespawnBuff = false
+				st.S2BuffTimer = 0
+			}
+		}
+		healed, gotDodge := st.TickTalent2WithRNG(dt, op.atk(), op.ensureProbRNG())
+		if healed > 0 {
+			got := op.heal(healed)
+			if verdict != nil {
+				verdict.Events = append(verdict.Events, Event{
+					T: t, Kind: "chen3_talent2_heal", Who: op.spec.Name,
+					Heal: &HealEventDetail{Want: healed, Got: got, HPAfter: op.hp, MaxHP: op.maxHP()},
+				})
+			}
+		}
+		if gotDodge && verdict != nil {
+			verdict.Events = append(verdict.Events, Event{
+				T: t, Kind: "chen3_talent2_dodge_ready", Who: op.spec.Name,
+			})
+		}
+		if op.skillActive && st.Config.Slot == 2 && st.S2Slashing {
+			st.TickS2(dt, op, enemies, op.targetRange(), t, verdict)
+		}
+		if op.skillActive && st.Config.Slot == 3 && st.Qi != nil {
+			events, err := st.Qi.Tick(dt, st.Walkable, enemies, t)
+			if err == nil && len(events) > 0 {
+				if enemyByIndex == nil {
+					enemyByIndex = make(map[int]*enemy, len(enemies))
+					for _, e := range enemies {
+						if e != nil {
+							enemyByIndex[e.index] = e
+						}
+					}
+				}
+				for _, ev := range events {
+					e := enemyByIndex[ev.EnemyIndex]
+					if e == nil || !e.alive() || e.leaked || e.offMap {
+						continue
+					}
+					dmg := resolveDamage(ev.Damage, "MAGIC", 1.0, e.spec.DEF, e.res(), e.dodgeVs("MAGIC"))
+					dmg += e.logosMagicFlat()
+					dealt := e.take(dmg, op)
+					if dealt > 0 && verdict != nil {
+						verdict.DamageDealt += dealt
+						verdict.Events = append(verdict.Events, Event{
+							T: t, Kind: "chen3_s3_qi_hit", Who: fmt.Sprintf("%s -> %s", op.spec.Name, e.spec.Name),
+						})
+						if !e.alive() && !e.pendingReborn() {
+							e.deathTime = t
+							verdict.Events = append(verdict.Events, Event{
+								T: t, Kind: "kill", Who: e.spec.Name,
+							})
+						}
+					}
+				}
+			}
+		}
+	}
 }
 
 type lingHandler struct{}

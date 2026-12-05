@@ -294,6 +294,9 @@ func deactivate(op *operator) {
 		op.mcnistRuntime.AmmoRemaining = 0
 		op.mcnistRuntime.S1Firing = false
 	}
+	if sd, ok := operatorHandlerFor(op.spec.CharID).(SkillDeactivator); ok {
+		sd.OnSkillDeactivate(op)
+	}
 	// 生命上限还原（原版 `revert_max_hp_bonus`，unit.py:956）：上限回到基准，
 	// 当前血量按新上限夹一次——**不是**把涨上去那部分再扣掉。
 	op.hp = math.Min(op.hp, op.spec.MaxHP)

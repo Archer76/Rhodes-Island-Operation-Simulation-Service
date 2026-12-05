@@ -32,6 +32,12 @@ func skillMechanismGaps(meta SkillMeta, charID, name string, slot int, baseRange
 	if charID == wangCharID {
 		consumed = map[string]bool{}
 	}
+	if charID == chen3CharID && meta.SkillID == "skchr_chen3_3" {
+		consumed["hp_ratio"] = true
+		consumed["projectile_min_atk_scale"] = true
+		consumed["attack@atk_scale"] = true
+		consumed["attack@max_target"] = true
+	}
 	if _, exact := instantSelfHealRatio(meta); exact {
 		consumed["heal_scale"] = true
 	}
@@ -47,6 +53,9 @@ func skillMechanismGaps(meta SkillMeta, charID, name string, slot int, baseRange
 		}
 	}
 	_, exactRange := exactSkillTargetRange(meta)
+	if charID == chen3CharID && meta.SkillID == "skchr_chen3_3" && meta.RangeID != nil && *meta.RangeID == "3-12" {
+		exactRange = true
+	}
 	if meta.RangeID != nil && *meta.RangeID != "" && *meta.RangeID != baseRange && !exactRange {
 		add("skill.range_override", "unimplemented", "range_id", "技能期间范围改写尚未接入战斗")
 		gaps[len(gaps)-1].RawValue = *meta.RangeID
@@ -54,7 +63,18 @@ func skillMechanismGaps(meta SkillMeta, charID, name string, slot int, baseRange
 	if strings.Contains(meta.Description, "弱点伤害") {
 		add("damage.weakness", "unimplemented", "description", "弱点伤害尚未完整建模")
 	}
-	return mechanisms.Merge(gaps, semanticMechanismGaps("skill", meta.SkillID, meta.Name, charID, name, meta.RawDescription, meta.Blackboard, meta.RawBlackboard, meta.RawSource, meta.OverrideTokenKey, "overrideTokenKey", slot, meta.Level))
+	semantic := semanticMechanismGaps("skill", meta.SkillID, meta.Name, charID, name, meta.RawDescription, meta.Blackboard, meta.RawBlackboard, meta.RawSource, meta.OverrideTokenKey, "overrideTokenKey", slot, meta.Level)
+	if charID == chen3CharID && meta.SkillID == "skchr_chen3_1" {
+		filtered := semantic[:0]
+		for _, g := range semantic {
+			if g.ID == "skill.hit_count_override" {
+				continue
+			}
+			filtered = append(filtered, g)
+		}
+		semantic = filtered
+	}
+	return mechanisms.Merge(gaps, semantic)
 }
 
 func talentMechanismGaps(talents []resolvedTalent, charID, name string) []mechanisms.Gap {
@@ -136,6 +156,9 @@ func talentMechanismGaps(talents []resolvedTalent, charID, name string) []mechan
 		}
 		// Baseline panel/redeploy modifiers have dedicated exact consumers.
 		claim("atk", "def", "max_hp", "respawn_time", "attack_speed")
+		if charID == chen3CharID && (t.GroupIndex == 1 || t.Name == "寒暑觉知") {
+			claim("stack_time", "heal_atk_scale_min", "heal_atk_scale_max")
+		}
 		if bbValue(bb, "attack_speed_add", 0) != 0 {
 			add("talent.conditional_attack_speed", "unimplemented", "attack_speed_add", "高台条件攻速尚未接入战斗")
 		}

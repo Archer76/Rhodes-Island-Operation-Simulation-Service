@@ -109,7 +109,7 @@ func (q *chen3Qi) Tick(dt float64, walkable func(x, y int) bool, enemies []*enem
 		// 检查穿过的敌人
 		curCell := Cell{int(math.Round(q.X)), int(math.Round(q.Y))}
 		for _, e := range enemies {
-			if e == nil || e.hp <= 0 || e.leaked {
+			if e == nil || e.hp <= 0 || e.leaked || e.offMap {
 				continue
 			}
 			ex, ey := e.cell()
