@@ -45,6 +45,9 @@ type OxiRuntime struct {
 	FlameCells       []*OxiFlameCell
 	BurstEnemyWindow map[int]float64 // enemy index -> 窗口截止时刻
 
+	// 技能 1「照霎白夜」：单次强击自动触发标记
+	S1EmpoweredSwing bool
+
 	// 技能 2「阂断骤雪」
 	Charges         int
 	InActivePeriod  bool
@@ -209,6 +212,42 @@ func (rt *OxiRuntime) TryAddFlameField(cell [2]int, t float64) {
 	})
 }
 
+// TryConsumeS1Attack 在塔露拉携带 S1「照霎白夜」且技力满时，于本次出手消费技力并激活单次强击。
+func (rt *OxiRuntime) TryConsumeS1Attack(op *operator, t float64, verdict *Verdict) bool {
+	if rt == nil || rt.Config == nil || rt.Config.Slot != 1 || op == nil || op.spec.Skill == nil {
+		return false
+	}
+	spCost := float64(rt.Config.SPCost)
+	if spCost <= 0 {
+		spCost = op.spec.Skill.SPCost
+	}
+	if spCost <= 0 || !op.spClock.ReadyNumeric(op.sp, spCost) {
+		rt.S1EmpoweredSwing = false
+		return false
+	}
+	op.sp = op.spClock.SpendNumeric(op.sp, spCost)
+	op.spCharges++
+	rt.S1EmpoweredSwing = true
+	if verdict != nil {
+		verdict.Events = append(verdict.Events, Event{
+			T: t, Kind: "skill", Who: op.spec.Name,
+		})
+	}
+	return true
+}
+
+// applyT1BurnEP 在塔露拉造成法术伤害时按第一天赋比例附带灼燃损伤。
+func (rt *OxiRuntime) applyT1BurnEP(op *operator, target *enemy, dealt, t float64) {
+	if rt == nil || rt.Config == nil || rt.Config.T1EpDamageRatio <= 0 || dealt <= 0 || target == nil {
+		return
+	}
+	epAmount := dealt * rt.Config.T1EpDamageRatio
+	rt.TotalEpDamageDealt += epAmount
+	if target.applyElementDamage(elemFire, epAmount, op, t) {
+		rt.RecordEnemyBurningBurst(target.index, t)
+	}
+}
+
 // TickFlameFields 驱动第二天赋烈焰足迹的周期伤害与过期移除
 func (rt *OxiRuntime) TickFlameFields(t, dt float64, op *operator, enemies []*enemy, verdict *Verdict) {
 	if rt == nil || rt.Config == nil || !rt.Config.T2Unlocked || len(rt.FlameCells) == 0 {
@@ -229,14 +268,16 @@ func (rt *OxiRuntime) TickFlameFields(t, dt float64, op *operator, enemies []*en
 			fc.NextTickAt = t + interval
 			// 对当前站在该格子上的所有地面敌人造成伤害
 			for _, e := range enemies {
-				if e.hp <= 0 || e.leaked || e.offMap {
+				if e.hp <= 0 || e.leaked || e.offMap || e.spec.IsFlying {
 					continue
 				}
 				ecell := [2]int{int(math.RoundToEven(e.position[0])), int(math.RoundToEven(e.position[1]))}
 				if ecell == fc.Cell {
 					dmg := resolveDamage(op.atk(), "MAGIC", rt.Config.T2FieldAtkScale, 0, e.res(), 0)
+					dmg *= rt.GetArcaneDamageMultiplier()
 					dealt := e.take(dmg, op)
 					rt.TotalFlameFieldHits++
+					rt.applyT1BurnEP(op, e, dealt, t)
 					if verdict != nil {
 						verdict.DamageDealt += dealt
 						verdict.Events = append(verdict.Events, Event{
@@ -340,8 +381,10 @@ func (rt *OxiRuntime) OnTakeDamage(t float64, attacker *enemy, incomingDamage fl
 				dist := math.Hypot(e.position[0]-atkCenter[0], e.position[1]-atkCenter[1])
 				if dist <= radius {
 					dmg := resolveDamage(op.atk(), "MAGIC", retaliateScale, 0, e.res(), 0)
+					dmg *= rt.GetArcaneDamageMultiplier()
 					dealt := e.take(dmg, op)
 					totalDamageDealt += dealt
+					rt.applyT1BurnEP(op, e, dealt, t)
 					if verdict != nil {
 						verdict.DamageDealt += dealt
 						verdict.Events = append(verdict.Events, Event{
@@ -409,8 +452,15 @@ func (rt *OxiRuntime) OnTakeDamage(t float64, attacker *enemy, incomingDamage fl
 			resist *= (1.0 - decayFraction)
 		}
 		currentScale := 1.0 - resist
-		if currentScale < 0.1 {
-			currentScale = 0.1
+		minRemaining := rt.Config.S2DamageRemaining
+		if minRemaining <= 0 {
+			minRemaining = 1.0 - rt.Config.S2DamageResistance
+		}
+		if minRemaining < 0 {
+			minRemaining = 0
+		}
+		if currentScale < minRemaining {
+			currentScale = minRemaining
 		}
 		return incomingDamage * currentScale
 	}
@@ -557,21 +607,26 @@ func (rt *OxiRuntime) TickS3(t, dt float64, op *operator, enemies []*enemy, verd
 						w.HitEnemies[victim.index] = true
 						rt.TotalWaveHits++
 
-						// 伤害类型：若敌人处于灼燃损伤爆发冷却期，转为真实/元素伤害
+						// 伤害类型：若敌人处于灼燃损伤爆发期间，改为造成元素伤害（走 EpResistance）；否则造成法术伤害并附带第一天赋灼燃损伤
 						dmgType := "MAGIC"
 						isBursting := false
 						if victim.element != nil && victim.element.cooling(elemFire) {
 							isBursting = true
-						}
-						if rt.BurstEnemyWindow[victim.index] > t {
+						} else if victim.element == nil && rt.BurstEnemyWindow[victim.index] > t {
 							isBursting = true
 						}
+						arcaneMul := rt.GetArcaneDamageMultiplier()
+						var dmg float64
 						if isBursting {
-							dmgType = "TRUE"
+							dmgType = "ELEMENT"
+							dmg = resolveElementDamage(op.atk()*scale*arcaneMul, victim.spec.EpResistance)
+						} else {
+							dmg = resolveDamage(op.atk(), "MAGIC", scale, 0, victim.res(), 0) * arcaneMul
 						}
-
-						dmg := resolveDamage(op.atk(), dmgType, scale, 0, victim.res(), 0)
 						dealt := victim.take(dmg, op)
+						if !isBursting {
+							rt.applyT1BurnEP(op, victim, dealt, t)
+						}
 
 						if verdict != nil {
 							verdict.DamageDealt += dealt

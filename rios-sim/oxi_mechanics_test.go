@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"math"
 	"strings"
 	"testing"
@@ -731,5 +732,285 @@ func TestOxiS2ProductionChargesInitHitAndRecharge(t *testing.T) {
 	if retaliateEvents < 3 {
 		t.Fatalf("expected >= 3 oxi_s2_retaliate events in 12s production sim (init 3 charges + 1 recharge), got %d (events=%+v deploys=%+v)",
 			retaliateEvents, simVerdict.Events, spec.Deploys)
+	}
+}
+
+// TestOxiS1SingleHitTileAoEAndNoInfiniteActive 验证塔露拉 S1 不会无限持续，消费单次 SP 后对目标格所有地面敌人造成法伤+恐惧，跳过飞行敌人。
+func TestOxiS1SingleHitTileAoEAndNoInfiniteActive(t *testing.T) {
+	chdirRepoRootForData(t)
+	roster := writeTempRoster(t, `[{"name":"塔露拉","charId":"char_4247_oxi","elite":2,"level":90,"potential":6,"mainSkillLvl":7,"mastery":{"skchr_oxi_1":3}}]`)
+	plan := json.RawMessage(`{"stage":"main_01-07","deploys":[{"operator":"塔露拉","position":[3,5],"direction":"Right","skill":1}]}`)
+	built, err := BuildSpecFull("main_01-07", "", BuildSpecQuery{
+		Plan:        plan,
+		Roster:      json.RawMessage(fmt.Sprintf("%q", roster)),
+		AllowSkills: true,
+	})
+	if err != nil {
+		t.Fatalf("BuildSpecFull Oxi S1 failed: %v", err)
+	}
+	blob, _ := json.Marshal(built.Spec)
+	var spec Spec
+	if err := json.Unmarshal(blob, &spec); err != nil {
+		t.Fatalf("unmarshal Spec: %v", err)
+	}
+	opSpec := spec.Operators[0]
+	op := &operator{
+		hp:   opSpec.MaxHP,
+		sp:   opSpec.Skill.SPCost,
+		cell: [2]float64{float64(opSpec.Cell[0]), float64(opSpec.Cell[1])},
+		spec: opSpec,
+	}
+	if err := (oxiHandler{}).OnDeploy(op, &spec, 0, &Verdict{}); err != nil {
+		t.Fatalf("OnDeploy Oxi S1: %v", err)
+	}
+
+	// 1. 技力已满时 skillTickFrame 不应将 S1 无限激活
+	cost := 99.0
+	verdict := &Verdict{}
+	skillTickFrame([]*operator{op}, 0.0, &spec, &cost, verdict)
+	if op.skillActive {
+		t.Fatal("Oxi S1 must not activate infinitely in skillTickFrame")
+	}
+
+	// 2. 出手时消费 SP，命中同一格子的两名地面敌人并施加恐惧，跳过飞行敌人
+	ground1 := &enemy{index: 1, hp: 50000, position: [2]float64{4, 5}, spec: SpawnSpec{Name: "地面A", HP: 50000, RES: 0}}
+	ground2 := &enemy{index: 2, hp: 50000, position: [2]float64{4, 5}, spec: SpawnSpec{Name: "地面B", HP: 50000, RES: 0}}
+	flyer := &enemy{index: 3, hp: 50000, position: [2]float64{4, 5}, spec: SpawnSpec{Name: "无人机", HP: 50000, RES: 0, IsFlying: true}}
+	enemies := []*enemy{ground1, ground2, flyer}
+
+	op.attackTimer = op.interval()
+	if err := operatorsAttackMode([]*operator{op}, enemies, gameLogicDT, 1.0, &spec, verdict, false); err != nil {
+		t.Fatalf("operatorsAttackMode Oxi S1: %v", err)
+	}
+	if op.sp != 0 {
+		t.Fatalf("Oxi S1 should consume SP on empowered swing, got sp=%f", op.sp)
+	}
+	if op.oxiRuntime.S1EmpoweredSwing {
+		t.Fatal("S1EmpoweredSwing should reset to false after swing")
+	}
+	if ground1.hp >= 50000 || ground2.hp >= 50000 {
+		t.Fatalf("both ground enemies on target tile must take S1 damage, got hp1=%f hp2=%f", ground1.hp, ground2.hp)
+	}
+	if ground1.fearTimer <= 0 || ground2.fearTimer <= 0 {
+		t.Fatalf("both ground enemies must receive S1 fear, got fear1=%f fear2=%f", ground1.fearTimer, ground2.fearTimer)
+	}
+	if flyer.hp != 50000 || flyer.fearTimer != 0 {
+		t.Fatalf("flying enemy on tile must not be hit or feared by Oxi S1, got hp=%f fear=%f", flyer.hp, flyer.fearTimer)
+	}
+}
+
+// TestOxiS3ElementDamageAndT1Synergy 验证 S3 火浪享受第一天赋停攻增伤、法伤附带灼燃损伤、灼燃爆发期间转为 ELEMENT 伤害并吃元素抗性。
+func TestOxiS3ElementDamageAndT1Synergy(t *testing.T) {
+	cfg := &OxiRuntimeConfig{
+		Slot:                  3,
+		Duration:              36.0,
+		T1ArcaneIdleDelay:     3.0,
+		T1ArcaneStepInterval:  0.5,
+		T1ArcaneStep:          0.03,
+		T1ArcaneMax:           0.18,
+		T1EpDamageRatio:       0.13,
+		S3HeatwaveAtkScale:    2.0,
+		S3NormalInterval:      2.67,
+		S3OverloadInterval:    2.0,
+		S3WaveSpeed:           2.3,
+		S3NormalHalfWidth:     2.0,
+		S3OverloadHalfWidth:   6.0,
+		S3ProjectileRange:     0.5,
+		S3RangeRadius:         1.5,
+		S3WaveExitDistance:    5.0,
+		S3SameWaveRepeatScale: 0.15,
+	}
+	rt := newOxiRuntime(cfg)
+	rt.Position = [2]int{2, 5}
+	rt.Dir = "Right"
+	rt.ArcaneStacks = 6 // +18% 法术与元素增伤
+
+	op := &operator{spec: OperatorSpec{Name: "塔露拉", ATK: 1000}, skillActive: true}
+
+	// 1. 未爆发目标：法伤 = 1000 * 2.0 * 1.18 = 2360，并附带 2360 * 0.13 = 306.8 灼燃损伤
+	foeNormal := &enemy{
+		index:    1,
+		hp:       20000,
+		rebornAt: -1,
+		position: [2]float64{4.0, 5.0},
+		spec:     SpawnSpec{Name: "常态敌", RES: 0},
+		element:  newElementState(1000),
+	}
+	rt.SpawnS3Wave(1.0, op)
+	verdict := &Verdict{}
+	rt.TickS3(1.87, 0.87, op, []*enemy{foeNormal}, verdict)
+	if math.Abs((20000-foeNormal.hp)-2360.0) > 1e-2 {
+		t.Fatalf("S3 magic hit with 6 arcane stacks expected 2360 damage, got %f", 20000-foeNormal.hp)
+	}
+	if math.Abs(foeNormal.element.ep[elemFire]-(1000-2360*0.13)) > 1e-2 {
+		t.Fatalf("S3 magic hit expected burn EP applied, remaining ep=%f", foeNormal.element.ep[elemFire])
+	}
+
+	// 2. 灼燃爆发冷却期目标（元素抗性 50）：元素伤 = 1000 * 2.0 * 1.18 * (1 - 50/100) = 1180，DamageType == "ELEMENT"
+	rt.Waves = nil
+	foeBurst := &enemy{
+		index:    2,
+		hp:       20000,
+		rebornAt: -1,
+		position: [2]float64{4.0, 5.0},
+		spec:     SpawnSpec{Name: "爆发敌", RES: 90, EpResistance: 50},
+		element:  newElementState(1000),
+	}
+	foeBurst.element.startBurst(elemFire, 10.0)
+	rt.SpawnS3Wave(5.0, op)
+	verdict2 := &Verdict{}
+	rt.TickS3(5.87, 0.87, op, []*enemy{foeBurst}, verdict2)
+	if math.Abs((20000-foeBurst.hp)-1180.0) > 1e-2 {
+		t.Fatalf("S3 element hit with EpResistance=50 expected 1180 damage, got %f", 20000-foeBurst.hp)
+	}
+	if len(verdict2.Events) == 0 || verdict2.Events[0].Damage == nil || verdict2.Events[0].Damage.DamageType != "ELEMENT" {
+		t.Fatalf("S3 burst hit expected DamageType=ELEMENT, got %+v", verdict2.Events)
+	}
+}
+
+// TestOxiT2GlobalBurnBurstAndGroundOnly 验证全场任意来源的灼燃爆发都触发塔露拉 T2 足迹窗口，且仅对地面敌人生成与结算足迹。
+func TestOxiT2GlobalBurnBurstAndGroundOnly(t *testing.T) {
+	cfg := &OxiRuntimeConfig{
+		T2Unlocked:      true,
+		T2FieldDuration: 4.0,
+		T2FieldInterval: 0.3,
+		T2FieldAtkScale: 0.15,
+		T2MaxCount:      25,
+	}
+	op := &operator{
+		hp:         3000,
+		spec:       OperatorSpec{CharID: oxiCharID, Name: "塔露拉", ATK: 1000, MaxHP: 3000},
+		oxiRuntime: newOxiRuntime(cfg),
+	}
+	ops := []*operator{op}
+	ctx := &simCtx{ops: &ops}
+
+	ally := &operator{spec: OperatorSpec{CharID: "char_other", Name: "友方干员"}}
+	foeGround := &enemy{index: 10, hp: 20000, rebornAt: -1, position: [2]float64{2, 2}, spec: SpawnSpec{Name: "地面敌", HP: 20000}, sim: ctx}
+	foeFly := &enemy{index: 11, hp: 20000, rebornAt: -1, position: [2]float64{3, 2}, spec: SpawnSpec{Name: "飞行敌", HP: 20000, IsFlying: true}, sim: ctx}
+
+	// 由其他干员触发地面敌与飞行敌灼燃爆发
+	if !foeGround.applyElementDamage(elemFire, 1000, ally, 5.0) {
+		t.Fatal("expected ground enemy burning burst")
+	}
+	if !foeFly.applyElementDamage(elemFire, 1000, ally, 5.0) {
+		t.Fatal("expected flying enemy burning burst")
+	}
+	if op.oxiRuntime.BurstEnemyWindow[10] != 10.0 {
+		t.Fatalf("expected global burning burst to open Oxi T2 window until 10.0, got %f", op.oxiRuntime.BurstEnemyWindow[10])
+	}
+
+	// 推进 oxiSimTick：地面敌留下足迹，飞行敌不留下足迹
+	oxiSimTick(ops, []*enemy{foeGround, foeFly}, 0.1, 5.1, nil, &Verdict{})
+	if len(op.oxiRuntime.FlameCells) != 1 || op.oxiRuntime.FlameCells[0].Cell != [2]int{2, 2} {
+		t.Fatalf("expected only ground enemy cell (2,2) flame footprint, got %+v", op.oxiRuntime.FlameCells)
+	}
+}
+
+// TestOxiRemainingGapsGate 验证生产全练度/全技能 0 缺口，以及非法配置或未知黑板键必报具名 Gap。
+func TestOxiRemainingGapsGate(t *testing.T) {
+	chdirRepoRootForData(t)
+
+	type matrixCase struct {
+		name     string
+		elite    int
+		level    int
+		slot     int
+		skillLvl int
+	}
+	cases := []matrixCase{
+		{"E0_S1", 0, 50, 1, 7},
+		{"E1_S1", 1, 80, 1, 7},
+		{"E1_S2", 1, 80, 2, 7},
+		{"E2_S1_M3", 2, 90, 1, 10},
+		{"E2_S2_M3", 2, 90, 2, 10},
+		{"E2_S3_M3", 2, 90, 3, 10},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			entry := map[string]any{
+				"name":         "塔露拉",
+				"charId":       oxiCharID,
+				"elite":        tc.elite,
+				"level":        tc.level,
+				"potential":    6,
+				"mainSkillLvl": 7,
+			}
+			if tc.skillLvl > 7 {
+				entry["mastery"] = map[string]int{
+					"skchr_oxi_1": 3,
+					"skchr_oxi_2": 3,
+					"skchr_oxi_3": 3,
+				}
+			}
+			rosterBytes, _ := json.Marshal([]any{entry})
+			rosterPath := writeTempRoster(t, string(rosterBytes))
+			planBytes, _ := json.Marshal(map[string]any{
+				"stage": "main_01-07",
+				"deploys": []map[string]any{{
+					"operator": "塔露拉", "position": []int{3, 5}, "direction": "Up", "skill": tc.slot, "time": 0,
+				}},
+			})
+			built, err := BuildSpecFull("main_01-07", "", BuildSpecQuery{
+				Plan:        planBytes,
+				Roster:      json.RawMessage(fmt.Sprintf("%q", rosterPath)),
+				AllowSkills: true,
+			})
+			if err != nil {
+				t.Fatalf("BuildSpecFull %s failed: %v", tc.name, err)
+			}
+			raw, _ := json.Marshal(built.Spec)
+			var spec Spec
+			if err := json.Unmarshal(raw, &spec); err != nil {
+				t.Fatalf("unmarshal Spec: %v", err)
+			}
+			gaps := oxiRemainingGapsFromSpec(spec.Operators[0].OxiSource, "塔露拉", 0)
+			if len(gaps) != 0 {
+				t.Fatalf("%s expected 0 gaps, got %+v", tc.name, gaps)
+			}
+			if tc.slot == 2 {
+				cfg, err := decodeOxiRuntimeConfig(spec.Operators[0].OxiSource)
+				if err != nil || cfg.MaxCharge != 5 {
+					t.Fatalf("Oxi S2 expected MaxCharge=5 from maxChargeTime, got %d (err=%v)", cfg.MaxCharge, err)
+				}
+			}
+		})
+	}
+
+	// 注入非法配置：应返回 oxi.config.decode
+	badSpec := &OxiSourceSpec{
+		ConsumerImplemented: true,
+		Slot:                1,
+		OperatorSkill:       OxiSourceLevel{Raw: json.RawMessage(`{invalid`)},
+	}
+	badGaps := oxiRemainingGapsFromSpec(badSpec, "塔露拉", 0)
+	if len(badGaps) != 1 || badGaps[0].ID != "oxi.config.decode" {
+		t.Fatalf("invalid config expected [oxi.config.decode], got %+v", badGaps)
+	}
+
+	// 注入未知黑板键：应返回 oxi.unknown_key.*
+	validSpec, err := buildOxiSourceSpec(&OperatorStats{CharID: oxiCharID, Elite: 2, Level: 90, Potential: 6}, 3, 10)
+	if err != nil {
+		t.Fatalf("buildOxiSourceSpec: %v", err)
+	}
+	var skObj map[string]any
+	if err := json.Unmarshal(validSpec.OperatorSkill.Raw, &skObj); err != nil {
+		t.Fatalf("unmarshal skill: %v", err)
+	}
+	bb := skObj["blackboard"].([]any)
+	bb = append(bb, map[string]any{"key": "mystery_oxi_key", "value": 99.0})
+	skObj["blackboard"] = bb
+	validSpec.OperatorSkill.Raw, _ = json.Marshal(skObj)
+
+	unkGaps := oxiRemainingGapsFromSpec(validSpec, "塔露拉", 0)
+	found := false
+	for _, g := range unkGaps {
+		if g.ID == "oxi.unknown_key.skill.3.mystery_oxi_key" && strings.Contains(g.Key, "mystery_oxi_key") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("expected oxi.unknown_key.skill.3.mystery_oxi_key, got %+v", unkGaps)
 	}
 }

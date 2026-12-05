@@ -3,7 +3,9 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"math"
+	"strings"
 	"testing"
 )
 
@@ -245,50 +247,77 @@ func TestTyphonT1StackingAndPenetration(t *testing.T) {
 		t.Errorf("Stack 5 DEF expected 500, got %f", def)
 	}
 
-	// 切换目标命中 Target B：Target A 加成失去，Target B 重置为 1 层
+	// 切换目标命中 Target B：连续攻击不断，维持满层破甲且对所有目标均生效
 	rt.RecordHit(targetB)
-	if rt.T1TargetIndex != 2 || rt.T1Stacks != 1 {
-		t.Errorf("Switch target expected index 2 with 1 stack, got index %d with %d stacks",
-			rt.T1TargetIndex, rt.T1Stacks)
+	if rt.T1Stacks != 5 {
+		t.Errorf("Switch target should retain 5 stacks, got %d stacks", rt.T1Stacks)
 	}
-	if defA := rt.EffectiveDEF(targetA); math.Abs(defA-1000) > 1e-6 {
-		t.Errorf("Target A DEF after switch expected 1000, got %f", defA)
+	if defA := rt.EffectiveDEF(targetA); math.Abs(defA-500) > 1e-6 {
+		t.Errorf("Target A DEF after switch expected 500, got %f", defA)
 	}
-	if defB := rt.EffectiveDEF(targetB); math.Abs(defB-900) > 1e-6 {
-		t.Errorf("Target B DEF after switch expected 900, got %f", defB)
+	if defB := rt.EffectiveDEF(targetB); math.Abs(defB-500) > 1e-6 {
+		t.Errorf("Target B DEF after switch expected 500, got %f", defB)
 	}
 
 	// 超时重置测试
 	rt.Tick(8.1)
-	if rt.T1Stacks != 0 || rt.T1TargetIndex != -1 {
-		t.Errorf("After timeout expected 0 stacks, got %d (target=%d)", rt.T1Stacks, rt.T1TargetIndex)
+	if rt.T1Stacks != 0 {
+		t.Errorf("After timeout expected 0 stacks, got %d", rt.T1Stacks)
 	}
 }
 
-// TestTyphonT2UnblockedDamageAndSluggish 验证第二天赋未阻挡敌人增伤与停顿
-func TestTyphonT2UnblockedDamageAndSluggish(t *testing.T) {
-	cfg := &TyphonRuntimeConfig{
+// TestTyphonT2SkillPerEnemyCapAndModY 验证第二天赋「重如沼泥」：技能期间对每个敌人首次（模组 Y2/3 为前两次）造成伤害时增伤并停顿
+func TestTyphonT2SkillPerEnemyCapAndModY(t *testing.T) {
+	// 1. 无模组 Y：默认每敌仅首次触发
+	cfgBase := &TyphonRuntimeConfig{
 		T2Unlocked: true,
 		T2AtkScale: 1.70,
 		T2Sluggish: 3.0,
 	}
-	rt := newTyphonRuntime(cfg)
+	rt := newTyphonRuntime(cfgBase)
 
-	// 未被阻挡的敌人
-	unblocked := &enemy{index: 1, blockedBy: nil}
-	scale, applySlow := rt.CheckT2(unblocked)
-	if math.Abs(scale-1.70) > 1e-6 || !applySlow {
-		t.Errorf("Unblocked enemy expected scale 1.70 and applySlow=true, got scale=%f slow=%t",
-			scale, applySlow)
+	blocker := &operator{}
+	blocked := &enemy{index: 1, blockedBy: blocker}
+	other := &enemy{index: 2, blockedBy: nil}
+
+	// 非技能期间不触发
+	if scale, slow := rt.CheckT2(blocked, false); math.Abs(scale-1.0) > 1e-6 || slow {
+		t.Fatalf("off-skill should not trigger T2, got scale=%f slow=%t", scale, slow)
 	}
 
-	// 被阻挡的敌人
-	blocker := &operator{}
-	blocked := &enemy{index: 2, blockedBy: blocker}
-	scaleB, applySlowB := rt.CheckT2(blocked)
-	if math.Abs(scaleB-1.0) > 1e-6 || applySlowB {
-		t.Errorf("Blocked enemy expected scale 1.0 and applySlow=false, got scale=%f slow=%t",
-			scaleB, applySlowB)
+	// 技能期间即使被阻挡也触发第 1 次
+	if scale, slow := rt.CheckT2(blocked, true); math.Abs(scale-1.70) > 1e-6 || !slow {
+		t.Fatalf("first hit during skill expected scale 1.70 slow=true, got scale=%f slow=%t", scale, slow)
+	}
+	// 同技能期间对同一敌人第 2 次不再触发
+	if scale, slow := rt.CheckT2(blocked, true); math.Abs(scale-1.0) > 1e-6 || slow {
+		t.Fatalf("second hit on same enemy without Mod Y expected scale 1.0 slow=false, got scale=%f slow=%t", scale, slow)
+	}
+	// 不同敌人仍可触发第 1 次
+	if scale, slow := rt.CheckT2(other, true); math.Abs(scale-1.70) > 1e-6 || !slow {
+		t.Fatalf("first hit on other enemy expected scale 1.70 slow=true, got scale=%f slow=%t", scale, slow)
+	}
+	// 新一轮技能开启后重置计数
+	rt.ResetT2PerSkill()
+	if scale, slow := rt.CheckT2(blocked, true); math.Abs(scale-1.70) > 1e-6 || !slow {
+		t.Fatalf("after skill reset expected scale 1.70 slow=true, got scale=%f slow=%t", scale, slow)
+	}
+
+	// 2. 模组 Y Lv2/3 (T2MaxStacks = 2)：每敌前两次触发，第 3 次不触发
+	cfgModY := &TyphonRuntimeConfig{
+		T2Unlocked:  true,
+		T2AtkScale:  2.30,
+		T2Sluggish:  3.0,
+		T2MaxStacks: 2,
+	}
+	rtY := newTyphonRuntime(cfgModY)
+	for hit := 1; hit <= 2; hit++ {
+		if scale, slow := rtY.CheckT2(blocked, true); math.Abs(scale-2.30) > 1e-6 || !slow {
+			t.Fatalf("Mod Y hit %d expected scale 2.30 slow=true, got scale=%f slow=%t", hit, scale, slow)
+		}
+	}
+	if scale, slow := rtY.CheckT2(blocked, true); math.Abs(scale-1.0) > 1e-6 || slow {
+		t.Fatalf("Mod Y hit 3 expected scale 1.0 slow=false, got scale=%f slow=%t", scale, slow)
 	}
 }
 
@@ -813,5 +842,162 @@ func TestTyphonS3ProductionAmmoConsumptionAndDeactivation(t *testing.T) {
 	}
 	if vFull.DamageDealt <= 0 {
 		t.Fatalf("expected positive S3 damage, got %f", vFull.DamageDealt)
+	}
+}
+
+// TestTyphonS3ProductionIntervalAndT2PerHit 验证生产 BuildSpecFull 路径下提丰 S3 的攻击间隔为 2.4+3.1=5.5s（不覆写为 3.1s），
+// 且 S3 单发 5 箭中第二天赋仅对首箭（无模组Y）或前两箭（模组Y2/3）生效。
+func TestTyphonS3ProductionIntervalAndT2PerHit(t *testing.T) {
+	_, spec := typhonBuildSpecForSlot(t, 3, 20.0)
+	opSpec := spec.Operators[0]
+	cfg, err := decodeTyphonRuntimeConfig(opSpec.TyphonSource)
+	if err != nil {
+		t.Fatalf("decodeTyphonRuntimeConfig: %v", err)
+	}
+	op := &operator{
+		hp:            opSpec.MaxHP,
+		cell:          [2]float64{float64(opSpec.Cell[0]), float64(opSpec.Cell[1])},
+		spec:          opSpec,
+		skillActive:   true,
+		ammoLeft:      10,
+		typhonRuntime: newTyphonRuntime(cfg),
+	}
+	if got := op.interval(); math.Abs(got-5.5) > 1e-6 {
+		t.Fatalf("production Typhon S3 op.interval() expected 5.5 (2.4+3.1), got %f (baseIv=%f active=%+v)", got, opSpec.AttackInterval, opSpec.Active)
+	}
+
+	// 验证 S3 单发 5 箭中 T2 仅触发 1 次（非 5 次）
+	foe := &enemy{index: 1, hp: 1e7, position: [2]float64{5, 2}, spec: SpawnSpec{Name: "巨像", HP: 1e7, DEF: 0, Weight: 5}}
+	op.typhonRuntime.S3LockedTargetIndex = 1
+	op.attackTimer = op.interval()
+	verdict := &Verdict{}
+	if err := operatorsAttackMode([]*operator{op}, []*enemy{foe}, gameLogicDT, 1.0, spec, verdict, false); err != nil {
+		t.Fatalf("operatorsAttackMode S3: %v", err)
+	}
+	if op.typhonRuntime.TotalT2SluggishApplied != 1 {
+		t.Fatalf("S3 5-hit volley without Mod Y should trigger T2 exactly once per enemy, got %d", op.typhonRuntime.TotalT2SluggishApplied)
+	}
+}
+
+// TestTyphonRemainingGapsGate 验证生产全练度/全模组/全技能 0 缺口，以及非法配置或未知黑板键必报具名 Gap。
+func TestTyphonRemainingGapsGate(t *testing.T) {
+	chdirRepoRootForData(t)
+
+	type matrixCase struct {
+		name      string
+		elite     int
+		level     int
+		slot      int
+		skillLvl  int
+		moduleID  string
+		moduleLvl int
+	}
+	cases := []matrixCase{
+		{"E0_S1", 0, 50, 1, 7, "", 0},
+		{"E1_S1", 1, 60, 1, 7, "", 0},
+		{"E1_S2", 1, 60, 2, 7, "", 0},
+		{"E2_NoMod_S1", 2, 90, 1, 10, "", 0},
+		{"E2_NoMod_S2", 2, 90, 2, 10, "", 0},
+		{"E2_NoMod_S3", 2, 90, 3, 10, "", 0},
+	}
+	for _, modID := range []string{typhonXModuleID, typhonYModuleID} {
+		for modLvl := 1; modLvl <= 3; modLvl++ {
+			for slot := 1; slot <= 3; slot++ {
+				cases = append(cases, matrixCase{
+					name:      fmt.Sprintf("E2_%s_L%d_S%d", modID, modLvl, slot),
+					elite:     2,
+					level:     90,
+					slot:      slot,
+					skillLvl:  10,
+					moduleID:  modID,
+					moduleLvl: modLvl,
+				})
+			}
+		}
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			entry := map[string]any{
+				"name":         "提丰",
+				"charId":       typhonCharID,
+				"elite":        tc.elite,
+				"level":        tc.level,
+				"potential":    6,
+				"mainSkillLvl": 7,
+			}
+			if tc.skillLvl > 7 {
+				entry["mastery"] = map[string]int{
+					"skcom_quickattack[3]": 3,
+					"skchr_typhon_2":       3,
+					"skchr_typhon_3":       3,
+				}
+			}
+			if tc.moduleID != "" {
+				entry["module"] = tc.moduleID
+				entry["moduleLevel"] = tc.moduleLvl
+			}
+			rosterBytes, _ := json.Marshal([]any{entry})
+			rosterPath := writeTempRoster(t, string(rosterBytes))
+			planBytes, _ := json.Marshal(map[string]any{
+				"stage": "main_01-07",
+				"deploys": []map[string]any{{
+					"operator": "提丰", "position": []int{3, 2}, "direction": "Right", "skill": tc.slot, "time": 0,
+				}},
+			})
+			built, err := BuildSpecFull("main_01-07", "", BuildSpecQuery{
+				Plan:        planBytes,
+				Roster:      json.RawMessage(fmt.Sprintf("%q", rosterPath)),
+				AllowSkills: true,
+			})
+			if err != nil {
+				t.Fatalf("BuildSpecFull %s failed: %v", tc.name, err)
+			}
+			raw, _ := json.Marshal(built.Spec)
+			var spec Spec
+			if err := json.Unmarshal(raw, &spec); err != nil {
+				t.Fatalf("unmarshal Spec: %v", err)
+			}
+			gaps := typhonRemainingGapsFromSpec(spec.Operators[0].TyphonSource, "提丰", 0)
+			if len(gaps) != 0 {
+				t.Fatalf("%s expected 0 gaps, got %+v", tc.name, gaps)
+			}
+		})
+	}
+
+	// 注入非法配置：应返回 typhon.config.decode
+	badSpec := &TyphonSourceSpec{
+		ConsumerImplemented: true,
+		Slot:                3,
+		OperatorSkill:       TyphonSourceLevel{Raw: json.RawMessage(`{invalid`)},
+	}
+	badGaps := typhonRemainingGapsFromSpec(badSpec, "提丰", 0)
+	if len(badGaps) != 1 || badGaps[0].ID != "typhon.config.decode" {
+		t.Fatalf("invalid config expected [typhon.config.decode], got %+v", badGaps)
+	}
+
+	// 注入未知技能黑板键与天赋黑板键：应逐条返回 typhon.unknown_key.*
+	validSpec, err := buildTyphonSourceSpec(&OperatorStats{CharID: typhonCharID, Elite: 2, Level: 90, Potential: 6}, 3, 10)
+	if err != nil {
+		t.Fatalf("buildTyphonSourceSpec: %v", err)
+	}
+	var skObj map[string]any
+	if err := json.Unmarshal(validSpec.OperatorSkill.Raw, &skObj); err != nil {
+		t.Fatalf("unmarshal skill: %v", err)
+	}
+	bb := skObj["blackboard"].([]any)
+	bb = append(bb, map[string]any{"key": "mystery_typhon_key", "value": 42.0})
+	skObj["blackboard"] = bb
+	validSpec.OperatorSkill.Raw, _ = json.Marshal(skObj)
+
+	unkGaps := typhonRemainingGapsFromSpec(validSpec, "提丰", 0)
+	found := false
+	for _, g := range unkGaps {
+		if g.ID == "typhon.unknown_key.skill.3.mystery_typhon_key" && strings.Contains(g.Key, "mystery_typhon_key") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("expected typhon.unknown_key.skill.3.mystery_typhon_key, got %+v", unkGaps)
 	}
 }

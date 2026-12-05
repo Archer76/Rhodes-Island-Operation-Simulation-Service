@@ -27,6 +27,8 @@ func typhonSimTick(ops []*operator, enemies []*enemy, dt, t float64, spec *Spec,
 					rt.AcquireS3Lock(op, enemies)
 				}
 			}
+		} else if rt.LastSkillActive {
+			rt.ResetT2PerSkill()
 		}
 		rt.LastSkillActive = op.skillActive
 	}
