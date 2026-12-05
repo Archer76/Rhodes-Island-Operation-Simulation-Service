@@ -100,7 +100,7 @@ func tockaSimTick(ops []*operator, enemies []*enemy, dt, t float64, spec *Spec, 
 					}
 					st, exists := rt.OpStates[ally]
 					if exists && st.TriggerKind == TockaTriggerS3 {
-						if ally.spec.Skill != nil && ally.spec.Skill.SPCost > 0 {
+						if ally.spec.Skill != nil && ally.spec.Skill.SPCost > 0 && !ally.skillActive && !ally.spec.Skill.Passive {
 							maxSP := float64(ally.spec.Skill.SPCost)
 							if ally.sp < maxSP {
 								ally.sp += cfg.S3BonusSP * dt

@@ -1228,6 +1228,10 @@ func buildOperatorOutWithInputs(r DeployRow, covered map[string]int, healMode st
 		gaps = lingRemainingGapsFromSpec(out.LingSource, out.Name, r.PlanIdx)
 	} else if out.LogosSource != nil && out.LogosSource.ConsumerImplemented {
 		gaps = logosRemainingGapsFromSpec(out.LogosSource, out.Name, r.PlanIdx)
+	} else if out.TockaSource != nil && out.TockaSource.ConsumerImplemented {
+		gaps = tockaRemainingGapsFromSpec(out.TockaSource, out.Name, r.PlanIdx)
+	} else if out.DminonSource != nil && out.DminonSource.ConsumerImplemented {
+		gaps = dminonRemainingGapsFromSpec(out.DminonSource, out.Name, r.PlanIdx)
 	} else {
 		gaps, err = operatorMechanismGapsWithInputs(r, st, talents, inputs)
 		if err != nil {

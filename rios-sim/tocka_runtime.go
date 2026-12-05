@@ -286,7 +286,7 @@ func (r *TockaRuntime) HandleAllySkillActivated(ally *operator, tockaOp *operato
 	highestSpRatio := -1.0
 
 	for _, cand := range allOps {
-		if cand == nil || !cand.alive() || cand == ally {
+		if cand == nil || !cand.alive() || cand == ally || cand == tockaOp {
 			continue
 		}
 		if tockaOp != nil && !inCells(tockaOp.targetRange(), [2]int{int(cand.cell[0]), int(cand.cell[1])}) {

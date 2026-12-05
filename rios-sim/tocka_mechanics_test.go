@@ -1036,3 +1036,190 @@ func TestTockaS3ProductionIntervalNoDoubleShorten(t *testing.T) {
 			expectedInterval, gotInterval, expectedInterval*100.0/180.0)
 	}
 }
+
+// TestTockaProductionRemainingGapsZero 验证生产 BuildSpecFull 在全练度/全技能下均为 0 缺口。
+func TestTockaProductionRemainingGapsZero(t *testing.T) {
+	chdirRepoRootForData(t)
+	cases := []struct {
+		name      string
+		elite     int
+		level     int
+		potential int
+		skill     int
+		mastery   int
+	}{
+		{"E0_S1", 0, 50, 1, 1, 0},
+		{"E1_S1", 1, 80, 3, 1, 0},
+		{"E1_S2", 1, 80, 1, 2, 0},
+		{"E2_S1_M3", 2, 90, 1, 1, 3},
+		{"E2_S2_M3", 2, 90, 6, 2, 3},
+		{"E2_S3_M3", 2, 90, 6, 3, 3},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			masteryJSON := "{}"
+			if tc.mastery > 0 {
+				masteryJSON = `{"skchr_tocka_` + string(rune('0'+tc.skill)) + `":` + string(rune('0'+tc.mastery)) + `}`
+			}
+			rosterContent := `[{"name":"冻河","charId":"char_4244_tocka","elite":` +
+				string(rune('0'+tc.elite)) + `,"level":` + jsonNumberInt(tc.level) +
+				`,"potential":` + string(rune('0'+tc.potential)) +
+				`,"mainSkillLvl":7,"mastery":` + masteryJSON + `}]`
+			roster := writeTempRoster(t, rosterContent)
+			plan := json.RawMessage(`{"stage":"main_01-07","deploys":[{"operator":"冻河","position":[3,5],"direction":"Up","skill":` + string(rune('0'+tc.skill)) + `}]}`)
+			built, err := BuildSpecFull("main_01-07", "", BuildSpecQuery{
+				Plan:        plan,
+				Roster:      json.RawMessage(`"` + strings.ReplaceAll(roster, `\`, `\\`) + `"`),
+				AllowSkills: true,
+			})
+			if err != nil {
+				t.Fatalf("BuildSpecFull %s failed: %v", tc.name, err)
+			}
+			blob, err := json.Marshal(built.Spec)
+			if err != nil {
+				t.Fatalf("marshal Spec failed: %v", err)
+			}
+			var spec Spec
+			if err := json.Unmarshal(blob, &spec); err != nil {
+				t.Fatalf("unmarshal Spec failed: %v", err)
+			}
+			if len(spec.Operators) != 1 || spec.Operators[0].TockaSource == nil {
+				t.Fatalf("missing TockaSource in built spec")
+			}
+			gaps := tockaRemainingGapsFromSpec(spec.Operators[0].TockaSource, spec.Operators[0].Name, 0)
+			if len(gaps) != 0 {
+				t.Fatalf("expected 0 remaining gaps for %s, got %+v", tc.name, gaps)
+			}
+		})
+	}
+}
+
+func jsonNumberInt(n int) string {
+	b, _ := json.Marshal(n)
+	return string(b)
+}
+
+// TestTockaRemainingGapsGate 验证 tockaRemainingGapsFromSpec 在解码失败或存在未知黑板键时具名报错。
+func TestTockaRemainingGapsGate(t *testing.T) {
+	// 1. 非法技能 JSON -> tocka.config.decode
+	badSpec := &TockaSourceSpec{
+		ConsumerImplemented: true,
+		Slot:                3,
+		OperatorSkill:       TockaSourceLevel{ID: "skchr_tocka_3", Level: 10, Raw: json.RawMessage(`{invalid}`)},
+	}
+	gaps := tockaRemainingGapsFromSpec(badSpec, "冻河", 0)
+	if len(gaps) != 1 || gaps[0].ID != "tocka.config.decode" {
+		t.Fatalf("expected tocka.config.decode gap, got %+v", gaps)
+	}
+
+	// 2. 注入未知黑板键（技能 + 天赋 + 模组）-> tocka.unknown_key.*
+	st := &OperatorStats{CharID: tockaCharID, Elite: 2, Level: 90, Potential: 6}
+	spec, err := buildTockaSourceSpec(st, 3, 10)
+	if err != nil {
+		t.Fatalf("buildTockaSourceSpec failed: %v", err)
+	}
+	spec.OperatorSkill.Raw = json.RawMessage(`{"spData":{"spType":"INCREASE_WITH_TIME","spCost":20,"initSp":13},"duration":20,"blackboard":[{"key":"attack_speed","value":80},{"key":"future_unknown_skill_key","value":1}]}`)
+	spec.Talents = append(spec.Talents, TockaTalentSource{
+		Group: 0,
+		Raw:   json.RawMessage(`{"blackboard":[{"key":"sp","value":2},{"key":"future_unknown_talent_key","value":9}]}`),
+	})
+	spec.ModuleCandidates = append(spec.ModuleCandidates, json.RawMessage(`{"blackboard":[{"key":"future_mod_key","value":3}]}`))
+	gaps = tockaRemainingGapsFromSpec(spec, "冻河", 0)
+	wantIDs := map[string]bool{
+		"tocka.unknown_key.skill.3.future_unknown_skill_key":  false,
+		"tocka.unknown_key.talent.0.future_unknown_talent_key": false,
+		"tocka.unknown_key.module.cand.0.future_mod_key":       false,
+	}
+	for _, g := range gaps {
+		if _, ok := wantIDs[g.ID]; ok {
+			wantIDs[g.ID] = true
+		}
+	}
+	for id, seen := range wantIDs {
+		if !seen {
+			t.Fatalf("missing expected gap %q in %+v", id, gaps)
+		}
+	}
+}
+
+// TestTockaT2EmpoweredSplashDamage 验证冻河第二天赋「雪的印痕」强化普攻不仅施加虚弱，还对半径内其他敌人造成范围伤害。
+func TestTockaT2EmpoweredSplashDamage(t *testing.T) {
+	cfg := &TockaRuntimeConfig{
+		T2Unlocked:        true,
+		T2BuffDuration:    6.0,
+		T2MagicAtkScale:   0.8,
+		T2ProjectileRange: 1.5,
+		T2Atk:             -0.2,
+	}
+	rt := newTockaRuntime(cfg)
+	rt.EmpoweredAttackReady = true
+
+	op := &operator{
+		spec:         OperatorSpec{CharID: tockaCharID, Name: "冻河", ATK: 1000, DamageType: "PHYSICAL"},
+		hp:           1600,
+		tockaRuntime: rt,
+	}
+	target := &enemy{index: 1, hp: 5000, position: [2]float64{2.0, 0.0}}
+	inRange := &enemy{index: 2, hp: 5000, position: [2]float64{3.0, 0.0}, spec: SpawnSpec{DEF: 200}}
+	outRange := &enemy{index: 3, hp: 5000, position: [2]float64{4.0, 0.0}}
+	verdict := &Verdict{}
+
+	(tockaHandler{}).OnHitEnemy(op, target, 1000, 1.0, []*enemy{target, inRange, outRange}, verdict)
+
+	// target 不重复受溅射伤害，inRange 受到 1000 - 200 = 800 物理溅射伤害，outRange 不受伤
+	if target.hp != 5000 {
+		t.Fatalf("primary target should not take duplicate splash damage, got hp=%f", target.hp)
+	}
+	if math.Abs(inRange.hp-4200.0) > 1e-6 {
+		t.Fatalf("inRange enemy expected hp=4200 after 800 splash dmg, got %f", inRange.hp)
+	}
+	if outRange.hp != 5000 {
+		t.Fatalf("outRange enemy should not take splash damage, got hp=%f", outRange.hp)
+	}
+	if math.Abs(verdict.DamageDealt-800.0) > 1e-6 {
+		t.Fatalf("verdict.DamageDealt expected 800, got %f", verdict.DamageDealt)
+	}
+}
+
+// TestTockaS3TransferExcludesSelfAndRespectsActiveSkill 验证 S3 标记转移不选冻河自身，且队友开技期间不额外回 SP。
+func TestTockaS3TransferExcludesSelfAndRespectsActiveSkill(t *testing.T) {
+	cfg := &TockaRuntimeConfig{
+		Slot:                3,
+		T1Unlocked:          true,
+		T1SP:                2.0,
+		S3BonusInitAtk:      1.2,
+		S3BonusDuration:     15.0,
+		S3BonusAtkDecPerSec: 0.08,
+		S3BonusSP:           1.0,
+	}
+	rt := newTockaRuntime(cfg)
+	tocka := &operator{
+		spec: OperatorSpec{
+			CharID: tockaCharID, Name: "冻河", MaxHP: 1600, ATK: 1000,
+			Range: [][2]int{{0, 0}, {1, 0}},
+			Skill: &SkillSpec{SPCost: 20, Duration: 20},
+		},
+		hp: 1600, cell: [2]float64{0, 0}, sp: 19, skillActive: true, tockaRuntime: rt,
+	}
+	ally := &operator{
+		spec: OperatorSpec{
+			CharID: "char_ally_only", Name: "唯一队友", MaxHP: 2000, ATK: 800,
+			Skill: &SkillSpec{SPCost: 30, Duration: 10},
+		},
+		hp: 2000, cell: [2]float64{1, 0}, sp: 5, skillActive: true,
+	}
+	rt.ApplyS3Trigger(ally)
+	rt.S3InitialCastDone = true
+
+	// 1. 队友技能激活期间不应吃 S3 bonus_sp
+	tockaSimTick([]*operator{tocka, ally}, nil, 1.0, 1.0, nil, nil)
+	if math.Abs(ally.sp-5.0) > 1e-6 {
+		t.Fatalf("ally with active skill should not receive S3 bonus_sp, got sp=%f", ally.sp)
+	}
+
+	// 2. 场上仅有冻河和 ally 时，ally 触发 S3 后不应转移到冻河自己身上
+	rt.HandleAllySkillActivated(ally, tocka, []*operator{tocka, ally})
+	if st, ok := rt.OpStates[tocka]; ok && st.TriggerKind == TockaTriggerS3 {
+		t.Fatalf("S3 trigger must not transfer onto tocka herself")
+	}
+}

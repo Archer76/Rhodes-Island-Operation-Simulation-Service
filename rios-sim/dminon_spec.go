@@ -290,6 +290,25 @@ func dminonRemainingGapsFromSpec(source *DminonSourceSpec, opName string, instan
 	if source == nil {
 		return nil
 	}
+	cfg, err := decodeDminonRuntimeConfig(source)
+	if err != nil {
+		return []mechanisms.Gap{{
+			ID: "dminon.config.decode", CharID: dminonCharID, Operator: opName,
+			Source: "skill", Status: "incomplete", Instance: instance,
+			Reason: fmt.Sprintf("国度的配置解码失败：%v", err),
+		}}
+	}
 	var gaps []mechanisms.Gap
+	add := func(id, src, key, reason string) {
+		gaps = append(gaps, mechanisms.Gap{
+			ID: id, CharID: dminonCharID, Operator: opName,
+			Source: src, SourceID: src + ":dminon", Key: key,
+			Status: "unidentified", Instance: instance, Reason: reason,
+		})
+	}
+	for _, key := range cfg.UnusedKeys {
+		add("dminon.unknown_key."+key, "skill", key,
+			"国度的该黑板键没有运行期消费者；未消费即具名登记，不作静默忽略")
+	}
 	return gaps
 }

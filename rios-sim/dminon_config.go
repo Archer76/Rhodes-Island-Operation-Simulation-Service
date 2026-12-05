@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"sort"
 )
 
 // DminonRuntimeConfig 将国度的所有机制黑板键映射为强类型配置。
@@ -75,44 +76,51 @@ func decodeDminonRuntimeConfig(s *DminonSourceSpec) (*DminonRuntimeConfig, error
 	}
 
 	consumed := make(map[string]bool)
+	unused := make(map[string]bool)
 
-	// 1. 解析第一天赋【实质坍缩】 (Group 0)
+	// 1. 解析天赋 (Group 0【实质坍缩】 / Group 1【此身为界】)
 	for _, t := range s.Talents {
-		if t.Group == 0 {
-			var cand struct {
-				Blackboard json.RawMessage `json:"blackboard"`
-			}
-			if err := json.Unmarshal(t.Raw, &cand); err == nil {
-				nums, _, _ := parseRawBlackboard(cand.Blackboard)
-				for k, v := range nums {
-					switch k {
-					case "attack_speed":
-						cfg.T1AttackSpeed = v
-						consumed["talent.0.attack_speed"] = true
-					case "atk_scale":
-						cfg.T1AtkScale = v
-						consumed["talent.0.atk_scale"] = true
-					}
+		var cand struct {
+			Blackboard json.RawMessage `json:"blackboard"`
+		}
+		if err := json.Unmarshal(t.Raw, &cand); err != nil {
+			return nil, fmt.Errorf("dminon config: failed to unmarshal talent group %d: %w", t.Group, err)
+		}
+		nums, _, err := parseRawBlackboard(cand.Blackboard)
+		if err != nil {
+			return nil, fmt.Errorf("dminon config: failed to parse talent group %d blackboard: %w", t.Group, err)
+		}
+		switch t.Group {
+		case 0:
+			for k, v := range nums {
+				switch k {
+				case "attack_speed":
+					cfg.T1AttackSpeed = v
+					consumed["talent.0.attack_speed"] = true
+				case "atk_scale":
+					cfg.T1AtkScale = v
+					consumed["talent.0.atk_scale"] = true
+				default:
+					unused["talent.0."+k] = true
 				}
 			}
-		} else if t.Group == 1 {
-			// 2. 解析第二天赋【此身为界】 (Group 1)
+		case 1:
 			cfg.T2Unlocked = true
-			var cand struct {
-				Blackboard json.RawMessage `json:"blackboard"`
-			}
-			if err := json.Unmarshal(t.Raw, &cand); err == nil {
-				nums, _, _ := parseRawBlackboard(cand.Blackboard)
-				for k, v := range nums {
-					switch k {
-					case "atk_scale":
-						cfg.T2AtkScale = v
-						consumed["talent.1.atk_scale"] = true
-					case "stun":
-						cfg.T2Stun = v
-						consumed["talent.1.stun"] = true
-					}
+			for k, v := range nums {
+				switch k {
+				case "atk_scale":
+					cfg.T2AtkScale = v
+					consumed["talent.1.atk_scale"] = true
+				case "stun":
+					cfg.T2Stun = v
+					consumed["talent.1.stun"] = true
+				default:
+					unused["talent.1."+k] = true
 				}
+			}
+		default:
+			for k := range nums {
+				unused[fmt.Sprintf("talent.%d.%s", t.Group, k)] = true
 			}
 		}
 	}
@@ -124,24 +132,39 @@ func decodeDminonRuntimeConfig(s *DminonSourceSpec) (*DminonRuntimeConfig, error
 				TalentIndex int             `json:"talentIndex"`
 				Blackboard  json.RawMessage `json:"blackboard"`
 			}
-			if err := json.Unmarshal(candRaw, &modCand); err == nil {
-				nums, _, _ := parseRawBlackboard(modCand.Blackboard)
-				if modCand.TalentIndex == -1 {
-					if ms, ok := nums["move_speed"]; ok {
-						cfg.TraitMoveSpeed = ms
+			if err := json.Unmarshal(candRaw, &modCand); err != nil {
+				return nil, fmt.Errorf("dminon config: failed to unmarshal module candidate %d: %w", i, err)
+			}
+			nums, _, err := parseRawBlackboard(modCand.Blackboard)
+			if err != nil {
+				return nil, fmt.Errorf("dminon config: failed to parse module candidate %d blackboard: %w", i, err)
+			}
+			switch modCand.TalentIndex {
+			case -1:
+				for k, v := range nums {
+					if k == "move_speed" {
+						cfg.TraitMoveSpeed = v
 						consumed[fmt.Sprintf("module.cand.%d.move_speed", i)] = true
+					} else {
+						unused[fmt.Sprintf("module.cand.%d.%s", i, k)] = true
 					}
-				} else if modCand.TalentIndex == 0 {
-					for k, v := range nums {
-						switch k {
-						case "attack_speed":
-							cfg.T1AttackSpeed = v
-							consumed[fmt.Sprintf("module.cand.%d.attack_speed", i)] = true
-						case "atk_scale":
-							cfg.T1AtkScale = v
-							consumed[fmt.Sprintf("module.cand.%d.atk_scale", i)] = true
-						}
+				}
+			case 0:
+				for k, v := range nums {
+					switch k {
+					case "attack_speed":
+						cfg.T1AttackSpeed = v
+						consumed[fmt.Sprintf("module.cand.%d.attack_speed", i)] = true
+					case "atk_scale":
+						cfg.T1AtkScale = v
+						consumed[fmt.Sprintf("module.cand.%d.atk_scale", i)] = true
+					default:
+						unused[fmt.Sprintf("module.cand.%d.%s", i, k)] = true
 					}
+				}
+			default:
+				for k := range nums {
+					unused[fmt.Sprintf("module.cand.%d.%s", i, k)] = true
 				}
 			}
 		}
@@ -150,98 +173,115 @@ func decodeDminonRuntimeConfig(s *DminonSourceSpec) (*DminonRuntimeConfig, error
 			var to struct {
 				Blackboard json.RawMessage `json:"blackboard"`
 			}
-			if err := json.Unmarshal(s.TraitOverride, &to); err == nil {
-				nums, _, _ := parseRawBlackboard(to.Blackboard)
-				for k, v := range nums {
-					if k == "move_speed" {
-						cfg.TraitMoveSpeed = v
-						consumed["module.trait.move_speed"] = true
-					}
+			if err := json.Unmarshal(s.TraitOverride, &to); err != nil {
+				return nil, fmt.Errorf("dminon config: failed to unmarshal trait override: %w", err)
+			}
+			nums, _, err := parseRawBlackboard(to.Blackboard)
+			if err != nil {
+				return nil, fmt.Errorf("dminon config: failed to parse trait override blackboard: %w", err)
+			}
+			for k, v := range nums {
+				if k == "move_speed" {
+					cfg.TraitMoveSpeed = v
+					consumed["module.trait.move_speed"] = true
+				} else {
+					unused["module.trait."+k] = true
 				}
 			}
 		}
 	}
 
 	// 4. 解析技能数据
-	if len(s.OperatorSkill.Raw) > 0 {
-		var skLevel struct {
-			SkillType  string          `json:"skillType"`
-			SpData     json.RawMessage `json:"spData"`
-			Duration   float64         `json:"duration"`
-			Blackboard json.RawMessage `json:"blackboard"`
-			RangeID    *string         `json:"rangeId"`
-		}
-		if err := json.Unmarshal(s.OperatorSkill.Raw, &skLevel); err != nil {
-			return nil, fmt.Errorf("dminon config: failed to unmarshal skill raw: %w", err)
-		}
-		cfg.Duration = skLevel.Duration
-		if skLevel.RangeID != nil {
-			cfg.SkillRangeID = *skLevel.RangeID
-		}
+	if len(s.OperatorSkill.Raw) == 0 {
+		return nil, fmt.Errorf("dminon config: operator skill raw is empty")
+	}
+	var skLevel struct {
+		SkillType  string          `json:"skillType"`
+		SpData     json.RawMessage `json:"spData"`
+		Duration   float64         `json:"duration"`
+		Blackboard json.RawMessage `json:"blackboard"`
+		RangeID    *string         `json:"rangeId"`
+	}
+	if err := json.Unmarshal(s.OperatorSkill.Raw, &skLevel); err != nil {
+		return nil, fmt.Errorf("dminon config: failed to unmarshal skill raw: %w", err)
+	}
+	cfg.Duration = skLevel.Duration
+	if skLevel.RangeID != nil {
+		cfg.SkillRangeID = *skLevel.RangeID
+	}
 
+	if len(skLevel.SpData) > 0 {
 		var sp struct {
 			SpType    string `json:"spType"`
 			SpCost    int    `json:"spCost"`
 			InitSp    int    `json:"initSp"`
 			MaxCharge int    `json:"maxChargeTime"`
 		}
-		if err := json.Unmarshal(skLevel.SpData, &sp); err == nil {
-			cfg.SPType = sp.SpType
-			cfg.SPCost = sp.SpCost
-			cfg.InitSP = sp.InitSp
-			cfg.MaxCharge = sp.MaxCharge
-			if cfg.MaxCharge <= 0 {
-				cfg.MaxCharge = 1
+		if err := json.Unmarshal(skLevel.SpData, &sp); err != nil {
+			return nil, fmt.Errorf("dminon config: failed to unmarshal spData: %w", err)
+		}
+		cfg.SPType = sp.SpType
+		cfg.SPCost = sp.SpCost
+		cfg.InitSP = sp.InitSp
+		cfg.MaxCharge = sp.MaxCharge
+		if cfg.MaxCharge <= 0 {
+			cfg.MaxCharge = 1
+		}
+	}
+
+	nums, _, err := parseRawBlackboard(skLevel.Blackboard)
+	if err != nil {
+		return nil, fmt.Errorf("dminon config: failed to parse skill blackboard: %w", err)
+	}
+	switch cfg.Slot {
+	case 1:
+		for k, v := range nums {
+			switch k {
+			case "attack_speed":
+				cfg.S1AttackSpeed = v
+				consumed["skill.1.attack_speed"] = true
+			case "sluggish":
+				cfg.S1Sluggish = v
+				consumed["skill.1.sluggish"] = true
+			default:
+				unused["skill.1."+k] = true
 			}
 		}
-
-		nums, _, _ := parseRawBlackboard(skLevel.Blackboard)
-		switch cfg.Slot {
-		case 1:
-			for k, v := range nums {
-				switch k {
-				case "attack_speed":
-					cfg.S1AttackSpeed = v
-					consumed["skill.1.attack_speed"] = true
-				case "sluggish":
-					cfg.S1Sluggish = v
-					consumed["skill.1.sluggish"] = true
-				default:
-					cfg.UnusedKeys = append(cfg.UnusedKeys, "skill.1."+k)
-				}
+	case 2:
+		for k, v := range nums {
+			switch k {
+			case "atk":
+				cfg.S2Atk = v
+				consumed["skill.2.atk"] = true
+			case "attack_speed":
+				cfg.S2AttackSpeed = v
+				consumed["skill.2.attack_speed"] = true
+			default:
+				unused["skill.2."+k] = true
 			}
-		case 2:
-			for k, v := range nums {
-				switch k {
-				case "atk":
-					cfg.S2Atk = v
-					consumed["skill.2.atk"] = true
-				case "attack_speed":
-					cfg.S2AttackSpeed = v
-					consumed["skill.2.attack_speed"] = true
-				default:
-					cfg.UnusedKeys = append(cfg.UnusedKeys, "skill.2."+k)
-				}
+		}
+	case 3:
+		for k, v := range nums {
+			switch k {
+			case "atk":
+				cfg.S3Atk = v
+				consumed["skill.3.atk"] = true
+			case "attack_speed":
+				cfg.S3AttackSpeed = v
+				consumed["skill.3.attack_speed"] = true
+			case "attack@aoe_atk_scale":
+				cfg.S3AoeAtkScale = v
+				consumed["skill.3.attack@aoe_atk_scale"] = true
+			case "attack@cd":
+				cfg.S3CounterCD = v
+				consumed["skill.3.attack@cd"] = true
+			default:
+				unused["skill.3."+k] = true
 			}
-		case 3:
-			for k, v := range nums {
-				switch k {
-				case "atk":
-					cfg.S3Atk = v
-					consumed["skill.3.atk"] = true
-				case "attack_speed":
-					cfg.S3AttackSpeed = v
-					consumed["skill.3.attack_speed"] = true
-				case "attack@aoe_atk_scale":
-					cfg.S3AoeAtkScale = v
-					consumed["skill.3.attack@aoe_atk_scale"] = true
-				case "attack@cd":
-					cfg.S3CounterCD = v
-					consumed["skill.3.attack@cd"] = true
-				default:
-					cfg.UnusedKeys = append(cfg.UnusedKeys, "skill.3."+k)
-				}
-			}
+		}
+	default:
+		for k := range nums {
+			unused[fmt.Sprintf("skill.%d.%s", cfg.Slot, k)] = true
 		}
 	}
 
@@ -267,6 +307,11 @@ func decodeDminonRuntimeConfig(s *DminonSourceSpec) (*DminonRuntimeConfig, error
 	for k := range consumed {
 		cfg.ConsumedKeys = append(cfg.ConsumedKeys, k)
 	}
+	sort.Strings(cfg.ConsumedKeys)
+	for k := range unused {
+		cfg.UnusedKeys = append(cfg.UnusedKeys, k)
+	}
+	sort.Strings(cfg.UnusedKeys)
 
 	return cfg, nil
 }

@@ -184,6 +184,25 @@ func tockaRemainingGapsFromSpec(source *TockaSourceSpec, opName string, instance
 	if source == nil {
 		return nil
 	}
+	cfg, err := decodeTockaRuntimeConfig(source)
+	if err != nil {
+		return []mechanisms.Gap{{
+			ID: "tocka.config.decode", CharID: tockaCharID, Operator: opName,
+			Source: "skill", Status: "incomplete", Instance: instance,
+			Reason: fmt.Sprintf("冻河的配置解码失败：%v", err),
+		}}
+	}
 	var gaps []mechanisms.Gap
+	add := func(id, src, key, reason string) {
+		gaps = append(gaps, mechanisms.Gap{
+			ID: id, CharID: tockaCharID, Operator: opName,
+			Source: src, SourceID: src + ":tocka", Key: key,
+			Status: "unidentified", Instance: instance, Reason: reason,
+		})
+	}
+	for _, key := range cfg.UnusedKeys {
+		add("tocka.unknown_key."+key, "skill", key,
+			"冻河的该黑板键没有运行期消费者；未消费即具名登记，不作静默忽略")
+	}
 	return gaps
 }

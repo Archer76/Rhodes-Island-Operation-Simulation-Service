@@ -1815,6 +1815,12 @@ func (dminonHandler) Tick(ops []*operator, enemies []*enemy, dt, t float64, spec
 func (dminonHandler) MaxTarget(o *operator) (int, bool) {
 	return 99, true
 }
+func (dminonHandler) TargetRange(o *operator) ([][2]int, bool) {
+	if o.skillActive && o.spec.DminonSource != nil && len(o.spec.DminonSource.SkillRangeAbsCells) > 0 {
+		return o.spec.DminonSource.SkillRangeAbsCells, true
+	}
+	return nil, false
+}
 func (dminonHandler) DodgeVs(o *operator, damageType string) (float64, bool) {
 	return 0.50, true
 }
@@ -2296,10 +2302,31 @@ func (tockaHandler) OnHitEnemy(op *operator, target *enemy, dealt, t float64, en
 		if rRadius <= 0 {
 			rRadius = 1.5
 		}
+		dmgType := op.damageType()
+		if dmgType == "" {
+			dmgType = "PHYSICAL"
+		}
+		atkNow := op.atk()
+		scaleNow := op.atkScale()
 		for _, e := range enemies {
-			if e != nil && e.alive() {
-				dist := num.Hypot(e.position[0]-target.position[0], e.position[1]-target.position[1])
-				if dist <= rRadius {
+			if e == nil || !e.alive() || e.offMap || e.leaked {
+				continue
+			}
+			dist := num.Hypot(e.position[0]-target.position[0], e.position[1]-target.position[1])
+			if dist <= rRadius {
+				if e != target {
+					splashDmg := resolveDamage(atkNow, dmgType, scaleNow, e.def(), e.res(), e.dodgeVs(dmgType))
+					dealtSplash := e.take(splashDmg, op)
+					if verdict != nil {
+						verdict.DamageDealt += dealtSplash
+						if !e.alive() {
+							verdict.Events = append(verdict.Events, Event{
+								T: t, Kind: "kill", Who: e.spec.Name + " (雪的印痕)",
+							})
+						}
+					}
+				}
+				if e.alive() {
 					op.tockaRuntime.ApplyT2Weaken(e)
 				}
 			}

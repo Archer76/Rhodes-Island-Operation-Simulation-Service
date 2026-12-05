@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"sort"
 )
 
 // TockaRuntimeConfig 将冻河的所有机制黑板键映射为强类型配置。
@@ -75,56 +76,98 @@ func decodeTockaRuntimeConfig(s *TockaSourceSpec) (*TockaRuntimeConfig, error) {
 	}
 
 	consumed := make(map[string]bool)
+	unused := make(map[string]bool)
 
-	// 1. 解析第一天赋 (Group 0)
+	// 1. 解析天赋 (Group 0 / Group 1)
 	for _, t := range s.Talents {
-		if t.Group == 0 {
-			var cand struct {
-				Blackboard json.RawMessage `json:"blackboard"`
-			}
-			if err := json.Unmarshal(t.Raw, &cand); err == nil {
-				nums, _, _ := parseRawBlackboard(cand.Blackboard)
-				cfg.T1Unlocked = true
-				for k, v := range nums {
-					switch k {
-					case "sp":
-						cfg.T1SP = v
-						consumed["talent.0.sp"] = true
-					case "heal_scale":
-						cfg.T1HealScale = v
-						consumed["talent.0.heal_scale"] = true
-					}
+		var cand struct {
+			Blackboard json.RawMessage `json:"blackboard"`
+		}
+		if err := json.Unmarshal(t.Raw, &cand); err != nil {
+			return nil, fmt.Errorf("tocka config: failed to unmarshal talent group %d: %w", t.Group, err)
+		}
+		nums, _, err := parseRawBlackboard(cand.Blackboard)
+		if err != nil {
+			return nil, fmt.Errorf("tocka config: failed to parse talent group %d blackboard: %w", t.Group, err)
+		}
+		switch t.Group {
+		case 0:
+			cfg.T1Unlocked = true
+			for k, v := range nums {
+				switch k {
+				case "sp":
+					cfg.T1SP = v
+					consumed["talent.0.sp"] = true
+				case "heal_scale":
+					cfg.T1HealScale = v
+					consumed["talent.0.heal_scale"] = true
+				default:
+					unused["talent.0."+k] = true
 				}
 			}
-		} else if t.Group == 1 {
-			// 2. 解析第二天赋 (Group 1)
-			var cand struct {
-				Blackboard json.RawMessage `json:"blackboard"`
-			}
-			if err := json.Unmarshal(t.Raw, &cand); err == nil {
-				nums, _, _ := parseRawBlackboard(cand.Blackboard)
-				cfg.T2Unlocked = true
-				for k, v := range nums {
-					switch k {
-					case "attack@t2_buff_duration":
-						cfg.T2BuffDuration = v
-						consumed["talent.1.attack@t2_buff_duration"] = true
-					case "attack@t2_magic_atk_scale":
-						cfg.T2MagicAtkScale = v
-						consumed["talent.1.attack@t2_magic_atk_scale"] = true
-					case "attack@projectile_range":
-						cfg.T2ProjectileRange = v
-						consumed["talent.1.attack@projectile_range"] = true
-					case "attack@t2_atk":
-						cfg.T2Atk = v
-						consumed["talent.1.attack@t2_atk"] = true
-					}
+		case 1:
+			cfg.T2Unlocked = true
+			for k, v := range nums {
+				switch k {
+				case "attack@t2_buff_duration":
+					cfg.T2BuffDuration = v
+					consumed["talent.1.attack@t2_buff_duration"] = true
+				case "attack@t2_magic_atk_scale":
+					cfg.T2MagicAtkScale = v
+					consumed["talent.1.attack@t2_magic_atk_scale"] = true
+				case "attack@projectile_range":
+					cfg.T2ProjectileRange = v
+					consumed["talent.1.attack@projectile_range"] = true
+				case "attack@t2_atk":
+					cfg.T2Atk = v
+					consumed["talent.1.attack@t2_atk"] = true
+				default:
+					unused["talent.1."+k] = true
 				}
+			}
+		default:
+			for k := range nums {
+				unused[fmt.Sprintf("talent.%d.%s", t.Group, k)] = true
 			}
 		}
 	}
 
+	// 2. 模组载荷审计（当前版本冻河无模组；若未来注入模组黑板键则具名登记）
+	for i, candRaw := range s.ModuleCandidates {
+		var modCand struct {
+			Blackboard json.RawMessage `json:"blackboard"`
+		}
+		if err := json.Unmarshal(candRaw, &modCand); err != nil {
+			return nil, fmt.Errorf("tocka config: failed to unmarshal module candidate %d: %w", i, err)
+		}
+		nums, _, err := parseRawBlackboard(modCand.Blackboard)
+		if err != nil {
+			return nil, fmt.Errorf("tocka config: failed to parse module candidate %d blackboard: %w", i, err)
+		}
+		for k := range nums {
+			unused[fmt.Sprintf("module.cand.%d.%s", i, k)] = true
+		}
+	}
+	if len(s.TraitOverride) > 0 {
+		var to struct {
+			Blackboard json.RawMessage `json:"blackboard"`
+		}
+		if err := json.Unmarshal(s.TraitOverride, &to); err != nil {
+			return nil, fmt.Errorf("tocka config: failed to unmarshal trait override: %w", err)
+		}
+		nums, _, err := parseRawBlackboard(to.Blackboard)
+		if err != nil {
+			return nil, fmt.Errorf("tocka config: failed to parse trait override blackboard: %w", err)
+		}
+		for k := range nums {
+			unused["module.trait."+k] = true
+		}
+	}
+
 	// 3. 解析当前技能等级
+	if len(s.OperatorSkill.Raw) == 0 {
+		return nil, fmt.Errorf("tocka config: operator skill raw is empty")
+	}
 	var sLvl struct {
 		SPData struct {
 			SPType string `json:"spType"`
@@ -134,17 +177,23 @@ func decodeTockaRuntimeConfig(s *TockaSourceSpec) (*TockaRuntimeConfig, error) {
 		Duration   float64         `json:"duration"`
 		Blackboard json.RawMessage `json:"blackboard"`
 	}
-	if err := json.Unmarshal(s.OperatorSkill.Raw, &sLvl); err == nil {
-		cfg.SPType = sLvl.SPData.SPType
-		cfg.SPCost = sLvl.SPData.SPCost
-		cfg.InitSP = sLvl.SPData.InitSP
-		cfg.Duration = sLvl.Duration
+	if err := json.Unmarshal(s.OperatorSkill.Raw, &sLvl); err != nil {
+		return nil, fmt.Errorf("tocka config: failed to unmarshal skill raw: %w", err)
+	}
+	cfg.SPType = sLvl.SPData.SPType
+	cfg.SPCost = sLvl.SPData.SPCost
+	cfg.InitSP = sLvl.SPData.InitSP
+	cfg.Duration = sLvl.Duration
 
-		nums, _, _ := parseRawBlackboard(sLvl.Blackboard)
-		prefix := fmt.Sprintf("skill.%d.", s.Slot)
+	nums, _, err := parseRawBlackboard(sLvl.Blackboard)
+	if err != nil {
+		return nil, fmt.Errorf("tocka config: failed to parse skill blackboard: %w", err)
+	}
+	prefix := fmt.Sprintf("skill.%d.", s.Slot)
+	switch s.Slot {
+	case 1:
 		for k, v := range nums {
 			switch k {
-			// S1
 			case "shield_atk_scale":
 				cfg.S1ShieldAtkScale = v
 				consumed[prefix+"shield_atk_scale"] = true
@@ -155,26 +204,34 @@ func decodeTockaRuntimeConfig(s *TockaSourceSpec) (*TockaRuntimeConfig, error) {
 				cfg.S1Stun = v
 				consumed[prefix+"stun"] = true
 			case "max_target":
-				if s.Slot == 1 {
-					cfg.S1MaxTarget = int(v)
-				} else if s.Slot == 2 {
-					cfg.S2MaxTarget = int(v)
-				}
+				cfg.S1MaxTarget = int(v)
 				consumed[prefix+"max_target"] = true
-
-			// S2
+			default:
+				unused[prefix+k] = true
+			}
+		}
+	case 2:
+		for k, v := range nums {
+			switch k {
 			case "attack_speed":
-				if s.Slot == 2 {
-					cfg.S2AttackSpeed = v
-				} else if s.Slot == 3 {
-					cfg.S3AttackSpeed = v
-				}
+				cfg.S2AttackSpeed = v
 				consumed[prefix+"attack_speed"] = true
 			case "buff_duration":
 				cfg.S2BuffDuration = v
 				consumed[prefix+"buff_duration"] = true
-
-			// S3
+			case "max_target":
+				cfg.S2MaxTarget = int(v)
+				consumed[prefix+"max_target"] = true
+			default:
+				unused[prefix+k] = true
+			}
+		}
+	case 3:
+		for k, v := range nums {
+			switch k {
+			case "attack_speed":
+				cfg.S3AttackSpeed = v
+				consumed[prefix+"attack_speed"] = true
 			case "attack@max_target":
 				cfg.S3AttackMaxTarget = int(v)
 				consumed[prefix+"attack@max_target"] = true
@@ -196,13 +253,24 @@ func decodeTockaRuntimeConfig(s *TockaSourceSpec) (*TockaRuntimeConfig, error) {
 			case "bonus_sp":
 				cfg.S3BonusSP = v
 				consumed[prefix+"bonus_sp"] = true
+			default:
+				unused[prefix+k] = true
 			}
+		}
+	default:
+		for k := range nums {
+			unused[prefix+k] = true
 		}
 	}
 
 	for k := range consumed {
 		cfg.ConsumedKeys = append(cfg.ConsumedKeys, k)
 	}
+	sort.Strings(cfg.ConsumedKeys)
+	for k := range unused {
+		cfg.UnusedKeys = append(cfg.UnusedKeys, k)
+	}
+	sort.Strings(cfg.UnusedKeys)
 
 	return cfg, nil
 }

@@ -3124,11 +3124,14 @@ func operatorsAttackMode(ops []*operator, enemies []*enemy, dt, t float64, spec 
 				}
 			}
 		}
-		// 国度（char_4246_dminon）技能三「无人之国度」：同时攻击“国度”上所有敌人
+		// 国度（char_4246_dminon）技能三「无人之国度」：同时攻击“国度”上所有地面敌人
 		if op.spec.CharID == dminonCharID && op.dminonRuntime != nil && op.skillActive && op.dminonRuntime.Config.Slot == 3 {
 			targets = nil
 			for _, e := range enemies {
-				if e == nil || !e.alive() || e.offMap || e.leaked {
+				if e == nil || !e.alive() || e.spec.IsFlying || e.offMap || e.leaked {
+					continue
+				}
+				if !enemySelectableByOperator(e, selAbility) {
 					continue
 				}
 				ecell := [2]int{int(math.RoundToEven(e.position[0])), int(math.RoundToEven(e.position[1]))}
@@ -4466,7 +4469,7 @@ func resolveEnemyAttackHits(
 			}
 		}
 
-		// 国度（char_4246_dminon）技能三「无人之国度」受击响应
+		// 国度（char_4246_dminon）技能三「无人之国度」受击响应：扩散国度并对伤害来源及周围四格造成 AoE 物理伤害
 		if e != nil && e.alive() && !e.spec.IsFlying {
 			for _, other := range ops {
 				if other != nil && other.spec.CharID == dminonCharID && other.dminonRuntime != nil && other.alive() {
@@ -4474,20 +4477,35 @@ func resolveEnemyAttackHits(
 					opCell := [2]int{int(math.RoundToEven(op.cell[0])), int(math.RoundToEven(op.cell[1]))}
 					if dminonRt.SkillActive && dminonRt.Config.Slot == 3 && dminonRt.IsOnRealm(opCell) {
 						ecell := [2]int{int(math.RoundToEven(e.position[0])), int(math.RoundToEven(e.position[1]))}
-						if _, ok := dminonRt.TryS3Counter(ecell); ok {
-							counterDmg := other.atk() * dminonRt.Config.S3AoeAtkScale
-							def := e.def()
-							actualCounterDmg := math.Max(counterDmg*0.05, counterDmg-def)
-							dealtCounter := e.take(actualCounterDmg, other)
-							dminonRt.TotalCounterDamage += dealtCounter
-							if verdict != nil {
-								verdict.DamageDealt += dealtCounter
-								if !e.alive() {
-									verdict.Kills++
-									verdict.Events = append(verdict.Events, Event{
-										T: t, Kind: "kill", Who: e.spec.Name + " (无人之国度反击)",
-									})
+						if diffCells, ok := dminonRt.TryS3Counter(ecell); ok {
+							aoeCells := make(map[[2]int]bool, len(diffCells)+1)
+							aoeCells[ecell] = true
+							for _, c := range diffCells {
+								aoeCells[c] = true
+							}
+							counterAtk := other.atk()
+							counterScale := dminonRt.Config.S3AoeAtkScale
+							for _, targetE := range enemies {
+								if targetE == nil || !targetE.alive() || targetE.spec.IsFlying || targetE.offMap || targetE.leaked {
+									continue
 								}
+								tcell := [2]int{int(math.RoundToEven(targetE.position[0])), int(math.RoundToEven(targetE.position[1]))}
+								if !aoeCells[tcell] {
+									continue
+								}
+								actualCounterDmg := resolveDamage(counterAtk, "PHYSICAL", counterScale, targetE.def(), targetE.res(), targetE.dodgeVs("PHYSICAL"))
+								dealtCounter := targetE.take(actualCounterDmg, other)
+								dminonRt.TotalCounterDamage += dealtCounter
+								if verdict != nil {
+									verdict.DamageDealt += dealtCounter
+									if !targetE.alive() {
+										verdict.Events = append(verdict.Events, Event{
+											T: t, Kind: "kill", Who: targetE.spec.Name + " (无人之国度反击)",
+										})
+									}
+								}
+							}
+							if verdict != nil {
 								verdict.Events = append(verdict.Events, Event{
 									T: t, Kind: "dminon_s3_counter", Who: other.spec.Name,
 								})

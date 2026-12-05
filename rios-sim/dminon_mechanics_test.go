@@ -776,3 +776,199 @@ func TestDminonProductionS3AndRetreatEndToEnd(t *testing.T) {
 		t.Fatalf("expected positive DamageDealt, got %f", v.DamageDealt)
 	}
 }
+
+// TestDminonProductionRemainingGapsZero 验证生产 BuildSpecFull 在全练度/全模组/全技能下均为 0 缺口。
+func TestDminonProductionRemainingGapsZero(t *testing.T) {
+	chdirRepoRootForData(t)
+	cases := []struct {
+		name        string
+		elite       int
+		level       int
+		potential   int
+		skill       int
+		mastery     int
+		moduleID    string
+		moduleLevel int
+	}{
+		{"E0_S1_NoMod", 0, 50, 1, 1, 0, "", 0},
+		{"E1_S2_NoMod", 1, 80, 1, 2, 0, "", 0},
+		{"E2_S1_NoMod", 2, 90, 1, 1, 3, "", 0},
+		{"E2_S2_ModX1", 2, 90, 1, 2, 3, dminonXModuleID, 1},
+		{"E2_S2_ModX2", 2, 90, 5, 2, 3, dminonXModuleID, 2},
+		{"E2_S3_ModX3", 2, 90, 6, 3, 3, dminonXModuleID, 3},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			masteryJSON := "{}"
+			if tc.mastery > 0 {
+				masteryJSON = `{"skchr_dminon_` + string(rune('0'+tc.skill)) + `":` + string(rune('0'+tc.mastery)) + `}`
+			}
+			modPart := ""
+			if tc.moduleID != "" && tc.moduleLevel > 0 {
+				modPart = `,"module":"` + tc.moduleID + `","moduleLevel":` + string(rune('0'+tc.moduleLevel))
+			}
+			rosterContent := `[{"name":"国度","charId":"char_4246_dminon","elite":` +
+				string(rune('0'+tc.elite)) + `,"level":` + jsonNumberInt(tc.level) +
+				`,"potential":` + string(rune('0'+tc.potential)) +
+				`,"mainSkillLvl":7,"mastery":` + masteryJSON + modPart + `}]`
+			roster := writeTempRoster(t, rosterContent)
+			plan := json.RawMessage(`{"stage":"main_01-07","deploys":[{"operator":"国度","position":[5,3],"direction":"Left","skill":` + string(rune('0'+tc.skill)) + `}]}`)
+			built, err := BuildSpecFull("main_01-07", "", BuildSpecQuery{
+				Plan:        plan,
+				Roster:      json.RawMessage(`"` + strings.ReplaceAll(roster, `\`, `\\`) + `"`),
+				AllowSkills: true,
+			})
+			if err != nil {
+				t.Fatalf("BuildSpecFull %s failed: %v", tc.name, err)
+			}
+			blob, err := json.Marshal(built.Spec)
+			if err != nil {
+				t.Fatalf("marshal Spec failed: %v", err)
+			}
+			var spec Spec
+			if err := json.Unmarshal(blob, &spec); err != nil {
+				t.Fatalf("unmarshal Spec failed: %v", err)
+			}
+			if len(spec.Operators) != 1 || spec.Operators[0].DminonSource == nil {
+				t.Fatalf("missing DminonSource in built spec")
+			}
+			gaps := dminonRemainingGapsFromSpec(spec.Operators[0].DminonSource, spec.Operators[0].Name, 0)
+			if len(gaps) != 0 {
+				t.Fatalf("expected 0 remaining gaps for %s, got %+v", tc.name, gaps)
+			}
+		})
+	}
+}
+
+// TestDminonRemainingGapsGate 验证 dminonRemainingGapsFromSpec 在解码失败或存在未知黑板键时具名报错。
+func TestDminonRemainingGapsGate(t *testing.T) {
+	// 1. 非法技能 JSON -> dminon.config.decode
+	badSpec := &DminonSourceSpec{
+		ConsumerImplemented: true,
+		Slot:                3,
+		OperatorSkill:       DminonSourceLevel{ID: "skchr_dminon_3", Level: 10, Raw: json.RawMessage(`{invalid}`)},
+	}
+	gaps := dminonRemainingGapsFromSpec(badSpec, "国度", 0)
+	if len(gaps) != 1 || gaps[0].ID != "dminon.config.decode" {
+		t.Fatalf("expected dminon.config.decode gap, got %+v", gaps)
+	}
+
+	// 2. 注入未知黑板键（技能 + 天赋 + 模组候选 + 特性覆写）-> dminon.unknown_key.*
+	st := &OperatorStats{CharID: dminonCharID, Elite: 2, Level: 90, Potential: 6, Module: dminonXModuleID, ModuleLevel: 3}
+	spec, err := buildDminonSourceSpec(st, 3, 10)
+	if err != nil {
+		t.Fatalf("buildDminonSourceSpec failed: %v", err)
+	}
+	spec.OperatorSkill.Raw = json.RawMessage(`{"spData":{"spType":"INCREASE_WITH_TIME","spCost":45,"initSp":30,"maxChargeTime":1},"duration":36,"blackboard":[{"key":"atk","value":1.0},{"key":"future_skill_key","value":1}]}`)
+	spec.Talents = append(spec.Talents, DminonTalentSource{
+		Group: 0,
+		Raw:   json.RawMessage(`{"blackboard":[{"key":"attack_speed","value":-15},{"key":"future_talent_key","value":2}]}`),
+	})
+	spec.ModuleCandidates = append(spec.ModuleCandidates, json.RawMessage(`{"talentIndex":0,"blackboard":[{"key":"future_mod_cand_key","value":3}]}`))
+	spec.TraitOverride = json.RawMessage(`{"blackboard":[{"key":"future_trait_key","value":4}]}`)
+
+	gaps = dminonRemainingGapsFromSpec(spec, "国度", 0)
+	wantIDs := map[string]bool{
+		"dminon.unknown_key.skill.3.future_skill_key":      false,
+		"dminon.unknown_key.talent.0.future_talent_key":    false,
+		"dminon.unknown_key.module.trait.future_trait_key": false,
+	}
+	foundModCand := false
+	for _, g := range gaps {
+		if _, ok := wantIDs[g.ID]; ok {
+			wantIDs[g.ID] = true
+		}
+		if strings.HasSuffix(g.ID, ".future_mod_cand_key") {
+			foundModCand = true
+		}
+	}
+	for id, seen := range wantIDs {
+		if !seen {
+			t.Fatalf("missing expected gap %q in %+v", id, gaps)
+		}
+	}
+	if !foundModCand {
+		t.Fatalf("missing expected module candidate gap in %+v", gaps)
+	}
+}
+
+// TestDminonS2S3TargetRangeExpansion 验证国度 S2 (y-3) 与 S3 (y-10) 开技期间 targetRange() 正确扩展，关技后恢复常态范围。
+func TestDminonS2S3TargetRangeExpansion(t *testing.T) {
+	for _, slot := range []int{2, 3} {
+		spec := dminonBuildSpecForSkill(t, slot, 10.0)
+		opSpec := spec.Operators[0]
+		if opSpec.DminonSource == nil || len(opSpec.DminonSource.SkillRangeAbsCells) <= len(opSpec.Range) {
+			t.Fatalf("slot %d expected expanded SkillRangeAbsCells > base len(%d), got %d",
+				slot, len(opSpec.Range), len(opSpec.DminonSource.SkillRangeAbsCells))
+		}
+		op := &operator{spec: opSpec, hp: opSpec.MaxHP}
+		if len(op.targetRange()) != len(opSpec.Range) {
+			t.Fatalf("slot %d inactive targetRange expected %d, got %d", slot, len(opSpec.Range), len(op.targetRange()))
+		}
+		op.skillActive = true
+		if len(op.targetRange()) != len(opSpec.DminonSource.SkillRangeAbsCells) {
+			t.Fatalf("slot %d active targetRange expected %d, got %d",
+				slot, len(opSpec.DminonSource.SkillRangeAbsCells), len(op.targetRange()))
+		}
+	}
+}
+
+// TestDminonS3CounterAoEAndFlyingFilter 验证 S3 反击对扩散周围四格造成 AoE 物理伤害且不重复计击杀，且 S3 普攻不打飞行单位。
+func TestDminonS3CounterAoEAndFlyingFilter(t *testing.T) {
+	spec := dminonBuildSpecForSkill(t, 3, 25.0)
+	spec.CostInit = 99
+	spec.Operators[0].Skill.AutoTrigger = true // initSP=30, spCost=45 -> t=15s 开技
+	// 在 (5,3) 部署国度，S3 范围 y-10 覆盖 (4,3)；敌方近战在 (4,3) 攻击国度，另一名脆皮地面敌人在相邻格 (4,4) 吃反击 AoE 致死，
+	// 另有一名飞行单位悬停在 (4,3) 上空不应被 S3 普攻或反击命中。
+	spec.Spawns = []SpawnSpec{
+		{
+			EnemyID: "attacker_ground", Name: "近战攻击者", Time: 15.5, HP: 50000, ATK: 100, DEF: 0, RES: 0,
+			Weight: 1, MoveSpeed: 0, AttackRange: 1.5, Interval: 1.0, ApplyWay: "RANGED", DamageType: "PHYSICAL",
+			Legs:            []LegSpec{{Kind: "static", Points: [][2]float64{{4, 3}}}},
+			CountVisibility: &CountVisibility{Hidden: false, Camouflage: false},
+		},
+		{
+			EnemyID: "bystander_ground", Name: "邻格旁观者", Time: 15.5, HP: 500, ATK: 0, DEF: 0, RES: 0,
+			Weight: 1, MoveSpeed: 0,
+			Legs:            []LegSpec{{Kind: "static", Points: [][2]float64{{4, 4}}}},
+			CountVisibility: &CountVisibility{Hidden: false, Camouflage: false},
+		},
+		{
+			EnemyID: "flyer_over_realm", Name: "国度上空飞行怪", Time: 15.5, HP: 1000, ATK: 0, DEF: 0, RES: 0,
+			Weight: 1, MoveSpeed: 0, IsFlying: true,
+			Legs:            []LegSpec{{Kind: "static", Points: [][2]float64{{4, 3}}}},
+			CountVisibility: &CountVisibility{Hidden: false, Camouflage: false},
+		},
+	}
+	v, err := runSimContext(context.Background(), &spec)
+	if err != nil {
+		t.Fatalf("runSimContext failed: %v", err)
+	}
+	counterEvents := 0
+	bystanderKilled := false
+	flyerKilled := false
+	for _, ev := range v.Events {
+		if ev.Kind == "dminon_s3_counter" {
+			counterEvents++
+		}
+		if ev.Kind == "kill" && strings.Contains(ev.Who, "邻格旁观者") {
+			bystanderKilled = true
+		}
+		if ev.Kind == "kill" && strings.Contains(ev.Who, "国度上空飞行怪") {
+			flyerKilled = true
+		}
+	}
+	if counterEvents == 0 {
+		t.Fatalf("expected at least 1 dminon_s3_counter event")
+	}
+	if !bystanderKilled {
+		t.Fatalf("expected bystander_ground in adjacent spread cell (4,4) to be killed by S3 AoE counter")
+	}
+	if flyerKilled {
+		t.Fatalf("flying enemy over realm must not be hit or killed by Dminon S3")
+	}
+	// 只有 bystander_ground 死了（attacker_ground HP=50000 存活，flyer 存活），验证 Kills 精确为 1（无双倍计杀）
+	if v.Kills != 1 {
+		t.Fatalf("expected exact Kills=1 (no double count), got %d", v.Kills)
+	}
+}
