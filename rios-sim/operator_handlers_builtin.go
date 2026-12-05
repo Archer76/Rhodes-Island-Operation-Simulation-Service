@@ -39,13 +39,27 @@ type entelechiaHandler struct{}
 func (entelechiaHandler) CharID() string { return "char_4010_etlchi" }
 func (entelechiaHandler) BuildSource(out *OperatorOut, st *OperatorStats, row DeployRow, skillLevel int) error {
 	src, err := buildEntelechiaSourceSpec(st, row.Skill, skillLevel)
+	if err != nil {
+		return err
+	}
+	if src != nil {
+		if err := attachEntelechiaSkillRange(src, row.Direction, row.Position); err != nil {
+			return fmt.Errorf("%s（%s）的技能范围：%v", row.Operator, row.Entry.CharID, err)
+		}
+	}
 	out.EntelechiaSource = src
-	return err
+	return nil
+}
+func (entelechiaHandler) TargetRange(o *operator) ([][2]int, bool) {
+	if o.skillActive && o.spec.EntelechiaSource != nil && len(o.spec.EntelechiaSource.SkillRangeAbsCells) > 0 {
+		return o.spec.EntelechiaSource.SkillRangeAbsCells, true
+	}
+	return nil, false
 }
 func (entelechiaHandler) RemainingGaps(op OperatorSpec, instance int) []mechanisms.Gap {
 	if op.EntelechiaSource != nil && op.EntelechiaSource.ConsumerImplemented {
 		gaps := entelechiaRemainingGapsFromSpec(op.EntelechiaSource, op.Name, instance, op.Skill != nil)
-		if op.ExactModuleTalent == nil {
+		if op.EntelechiaSource.HasExactModuleTalent && op.ExactModuleTalent == nil {
 			gaps = append(gaps, mechanisms.Gap{
 				ID: "runtime.entelechia.exact_module_talent", Status: "unimplemented", Source: "operator_spec",
 				CharID: op.CharID, Operator: op.Name, Key: "exact_module_talent", Instance: instance,
@@ -59,7 +73,7 @@ func (entelechiaHandler) RemainingGaps(op OperatorSpec, instance int) []mechanis
 func (entelechiaHandler) RemainingGapsForSpec(spec *Spec, op OperatorSpec, instance int) []mechanisms.Gap {
 	if op.EntelechiaSource != nil && op.EntelechiaSource.ConsumerImplemented {
 		gaps := entelechiaRemainingGapsFromSpec(op.EntelechiaSource, op.Name, instance, operatorSkillCanActivate(spec, op, instance))
-		if op.ExactModuleTalent == nil {
+		if op.EntelechiaSource.HasExactModuleTalent && op.ExactModuleTalent == nil {
 			gaps = append(gaps, mechanisms.Gap{
 				ID: "runtime.entelechia.exact_module_talent", Status: "unimplemented", Source: "operator_spec",
 				CharID: op.CharID, Operator: op.Name, Key: "exact_module_talent", Instance: instance,
@@ -71,10 +85,37 @@ func (entelechiaHandler) RemainingGapsForSpec(spec *Spec, op OperatorSpec, insta
 	return nil
 }
 func (entelechiaHandler) Tick(ops []*operator, enemies []*enemy, dt, t float64, spec *Spec, verdict *Verdict) {
-	entelechiaTick(ops, dt, t, verdict)
+	entelechiaTickAll(ops, enemies, dt, t, spec, verdict)
 }
 func (entelechiaHandler) MaxTarget(o *operator) (int, bool) {
 	return 99, true
+}
+func (entelechiaHandler) AtkScale(o *operator) (float64, bool) {
+	if o.entelechiaRuntime != nil && o.entelechiaRuntime.Slot == 1 && o.entelechiaRuntime.S1EmpoweredSwing && o.entelechiaRuntime.S1AtkScale > 0 {
+		return o.entelechiaRuntime.S1AtkScale, true
+	}
+	return 0, false
+}
+func (entelechiaHandler) HitCount(o *operator) (int, bool) {
+	if o.entelechiaRuntime != nil && o.entelechiaRuntime.Slot == 1 && o.entelechiaRuntime.S1EmpoweredSwing {
+		return 2, true
+	}
+	return 0, false
+}
+func (entelechiaHandler) OnSkillActivate(op *operator, t float64, passive bool, verdict *Verdict) {
+	if op.entelechiaRuntime != nil {
+		op.entelechiaRuntime.OnSkillActivate(op, t, passive, verdict)
+	}
+}
+func (entelechiaHandler) OnSkillDeactivate(op *operator) {
+	if op.entelechiaRuntime != nil {
+		op.entelechiaRuntime.OnSkillDeactivate(op)
+	}
+}
+func (entelechiaHandler) OnExit(op *operator, t float64, verdict *Verdict) {
+	if op.entelechiaRuntime != nil {
+		op.entelechiaRuntime.OnExit()
+	}
 }
 
 type sakikoHandler struct{}
@@ -2276,6 +2317,7 @@ func (entelechiaHandler) OnDeploy(op *operator, spec *Spec, t float64, verdict *
 	if store, err := newEntelechiaStealStore(op); err == nil {
 		op.entelechiaSteal = store
 	}
+	op.entelechiaRuntime = newEntelechiaRuntime(op)
 	op.entelechiaDOTTargets = make(map[*enemy]float64)
 	op.entelechiaPulseTimer = 0
 	op.entelechiaLowHPTrigger = false

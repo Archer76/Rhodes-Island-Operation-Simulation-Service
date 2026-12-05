@@ -96,42 +96,58 @@ func TestEntelechiaProductionSourceAssemblyAndSkillGaps(t *testing.T) {
 			built3.Spec.Placeholders, spec3.Operators[0].Placeholders)
 	}
 
-	// 2. Mod 1 具名拒判
-	_, spec1 := buildEntelechiaProdSpecForTest(t, [2]int{3, 2}, "Right", 2, false, 1, 1, nil, 10.0)
-	if spec1.Operators[0].EntelechiaSource == nil || spec1.Operators[0].EntelechiaSource.ConsumerImplemented {
-		t.Fatalf("Mod 1 should not mark ConsumerImplemented=true: %+v", spec1.Operators[0].EntelechiaSource)
+	// 2. Mod 1 基础萃血（无精确模组天赋升级，ConsumerImplemented=true 且 0 缺口放行）
+	built1, spec1 := buildEntelechiaProdSpecForTest(t, [2]int{3, 2}, "Right", 2, false, 1, 1, nil, 10.0)
+	e1 := spec1.Operators[0].EntelechiaSource
+	if e1 == nil || !e1.ConsumerImplemented || e1.HasExactModuleTalent {
+		t.Fatalf("Mod 1 expected ConsumerImplemented=true & HasExactModuleTalent=false, got %+v", e1)
 	}
-	if _, err := runSimContext(context.Background(), &spec1); err == nil {
-		t.Fatal("expected Mod 1 to fail runSim with IncompleteError")
+	if e1.Talent1StealHP != 75 || e1.Talent1StealHPMax != 1350 || e1.Talent1DOTValue != 200 || e1.Talent1DOTDuration != 5 || e1.Talent1RecoveryRatio != 0 {
+		t.Fatalf("Mod 1 Pot 1 base talent mismatch: %+v", e1)
+	}
+	if len(built1.Spec.Placeholders) != 0 || len(spec1.Operators[0].Placeholders) != 0 {
+		t.Fatalf("Mod 1 expected 0 placeholders, got spec=%+v op=%+v", built1.Spec.Placeholders, spec1.Operators[0].Placeholders)
+	}
+	if _, err := runSimContext(context.Background(), &spec1); err != nil {
+		t.Fatalf("expected Mod 1 to run with 0 gaps, got %v", err)
 	}
 
-	// 3. S1(AUTO自动触发)、S2(auto_skill=true)、S3(SkillUses) 均具名 Gap 拒判
+	// 3. S1(AUTO自动触发)、S2(auto_skill=true)、S3(SkillUses) 均已收口，0 缺口跑通
 	for _, tc := range []struct {
 		slot       int
 		auto       bool
 		skillTimes []float64
-		wantGapID  string
 	}{
-		{slot: 1, auto: false, wantGapID: "entelechia.skill1.unimplemented"},
-		{slot: 2, auto: true, wantGapID: "entelechia.skill2.unimplemented"},
-		{slot: 3, auto: false, skillTimes: []float64{4.0}, wantGapID: "entelechia.skill3.unimplemented"},
+		{slot: 1, auto: false},
+		{slot: 2, auto: true},
+		{slot: 3, auto: false, skillTimes: []float64{4.0}},
 	} {
-		_, s := buildEntelechiaProdSpecForTest(t, [2]int{3, 2}, "Right", tc.slot, tc.auto, 3, 1, tc.skillTimes, 10.0)
-		_, err := runSimContext(context.Background(), &s)
-		var inc *mechanisms.IncompleteError
-		if !errors.As(err, &inc) {
-			t.Fatalf("slot %d expected IncompleteError, got %v", tc.slot, err)
+		builtS, s := buildEntelechiaProdSpecForTest(t, [2]int{3, 2}, "Right", tc.slot, tc.auto, 3, 1, tc.skillTimes, 10.0)
+		if len(builtS.Spec.Placeholders) != 0 || len(s.Operators[0].Placeholders) != 0 {
+			t.Fatalf("slot %d expected 0 placeholders, got spec=%+v op=%+v", tc.slot, builtS.Spec.Placeholders, s.Operators[0].Placeholders)
 		}
-		found := false
-		for _, g := range inc.Placeholders {
-			if g.ID == tc.wantGapID {
-				found = true
-				break
-			}
+		if _, err := runSimContext(context.Background(), &s); err != nil {
+			t.Fatalf("slot %d expected clean runSim, got %v", tc.slot, err)
 		}
-		if !found {
-			t.Fatalf("slot %d expected gap %s, got %+v", tc.slot, tc.wantGapID, inc.Placeholders)
+	}
+
+	// 4. 负对照：若 SkillBlackboard 注入未登记黑板键，仍须具名 IncompleteError 拒判
+	_, specUnknown := buildEntelechiaProdSpecForTest(t, [2]int{3, 2}, "Right", 3, false, 3, 1, []float64{4.0}, 10.0)
+	specUnknown.Operators[0].EntelechiaSource.SkillBlackboard["mystery_key"] = 42
+	_, errUnknown := runSimContext(context.Background(), &specUnknown)
+	var inc *mechanisms.IncompleteError
+	if !errors.As(errUnknown, &inc) {
+		t.Fatalf("unknown skill blackboard key expected IncompleteError, got %v", errUnknown)
+	}
+	foundUnknown := false
+	for _, g := range inc.Placeholders {
+		if g.ID == "entelechia.skill3.unknown_key.mystery_key" {
+			foundUnknown = true
+			break
 		}
+	}
+	if !foundUnknown {
+		t.Fatalf("expected entelechia.skill3.unknown_key.mystery_key, got %+v", inc.Placeholders)
 	}
 }
 

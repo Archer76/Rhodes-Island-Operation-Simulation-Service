@@ -56,38 +56,16 @@ func TestEntelechiaRemainingTraitProductionAndRawPreservation(t *testing.T) {
 		}
 		spec := deploymentPrimitiveSpec(1)
 		spec.Operators = []OperatorSpec{op}
-		if ml < 2 {
-			for _, id := range []string{"trait.reaper.group_attack", "trait.reaper.recovery_lifecycle"} {
-				n := 0
-				for _, g := range specMechanismGaps(spec) {
-					if g.ID == id {
-						n++
-						if g.Instance != 7 {
-							t.Fatal("deployment source identity changed")
-						}
-					}
-				}
-				if n != 1 {
-					t.Fatal("production source duplicated", id, n)
-				}
+		// All module levels (0..3) with EntelechiaSource ConsumerImplemented=true release consumed reaper trait gaps,
+		// while retaining raw refusal when EntelechiaSource is omitted.
+		for _, g := range specMechanismGaps(spec) {
+			if g.ID == "trait.reaper.group_attack" || g.ID == "trait.reaper.recovery_lifecycle" {
+				t.Fatalf("consumed reaper trait gap should be released for mod %d: %+v", ml, g)
 			}
-			// Keeping only the generic value gap cannot suppress named missing mechanisms.
-			value := requireSemanticGap(t, op.Placeholders, "trait.blackboard.value", "trait:0")
-			op.Placeholders = []mechanisms.Gap{value}
-			op.EntelechiaSource = nil
-			spec.Operators = []OperatorSpec{op}
-		} else {
-			// Mod 2/3 with EntelechiaSource ConsumerImplemented=true releases consumed reaper trait gaps,
-			// while retaining raw refusal when EntelechiaSource is omitted.
-			for _, g := range specMechanismGaps(spec) {
-				if g.ID == "trait.reaper.group_attack" || g.ID == "trait.reaper.recovery_lifecycle" {
-					t.Fatalf("consumed reaper trait gap should be released for mod %d: %+v", ml, g)
-				}
-			}
-			op.Placeholders = nil
-			op.EntelechiaSource = nil
-			spec.Operators = []OperatorSpec{op}
 		}
+		op.Placeholders = nil
+		op.EntelechiaSource = nil
+		spec.Operators = []OperatorSpec{op}
 		for _, id := range []string{"trait.reaper.group_attack", "trait.reaper.recovery_lifecycle"} {
 			g := requireSemanticGap(t, specMechanismGaps(spec), id, "trait:0")
 			if g.Instance != 0 {

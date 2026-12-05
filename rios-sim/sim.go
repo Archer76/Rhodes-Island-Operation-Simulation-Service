@@ -615,6 +615,7 @@ type operator struct {
 
 	// ---- 隐德来希（char_4010_etlchi）机制状态
 	entelechiaSteal        *entelechiaStealStore
+	entelechiaRuntime      *EntelechiaRuntime
 	entelechiaDOTTargets   map[*enemy]float64
 	entelechiaPulseTimer   float64
 	entelechiaLowHPTrigger bool
@@ -3081,6 +3082,10 @@ func operatorsAttackMode(ops []*operator, enemies []*enemy, dt, t float64, spec 
 			op.attackTimer = 0
 			continue
 		}
+		if op.spec.CharID == entelechiaCharID && op.skillActive && op.entelechiaRuntime != nil && op.entelechiaRuntime.Slot == 2 {
+			op.attackTimer = 0
+			continue
+		}
 		targetPool := enemies
 		if op.spec.CharID == chen3CharID && op.chen3State != nil && op.skillActive && op.chen3State.Config.Slot == 3 {
 			ground := make([]*enemy, 0, len(enemies))
@@ -3209,7 +3214,7 @@ func operatorsAttackMode(ops []*operator, enemies []*enemy, dt, t float64, spec 
 				strings.Join(names(inRangeOf(op, enemies)), "|"),
 				strings.Join(namesOp(heals), "|"))
 		}
-		if len(targets) == 0 && len(heals) == 0 {
+		if len(targets) == 0 && len(heals) == 0 && !entelechiaHasAliveCandles(op) {
 			// 黍技能三「离离枯荣」：PRTS 备注「无攻击目标时普通攻击可直接
 			// 进行治疗」。旧实现在这里直接 continue，等于没有目标就不出手。
 			if op.spec.CharID == shuCharID && op.shuState != nil && op.skillActive &&
@@ -3272,6 +3277,11 @@ func operatorsAttackMode(ops []*operator, enemies []*enemy, dt, t float64, spec 
 		// 阿斯卡纶技能一「追袭」：每次出手前若有充能则消耗一层，本次攻击倍率改为 atk_scale 且连续攻击两次。
 		if op.spec.CharID == asclnCharID && op.asclnRuntime != nil && op.asclnRuntime.Config != nil && op.asclnRuntime.Config.Slot == 1 {
 			op.asclnRuntime.TryConsumeS1Attack(op, t, verdict)
+			scaleNow = op.atkScale()
+		}
+		// 隐德来希技能一「玫影觅迹」：技力满时本次攻击倍率改为 atk_scale 且连续攻击两次。
+		if op.spec.CharID == entelechiaCharID && op.entelechiaRuntime != nil && op.entelechiaRuntime.Slot == 1 {
+			op.entelechiaRuntime.TryConsumeS1Attack(op, t, verdict)
 			scaleNow = op.atkScale()
 		}
 		// 黍技能一「化被草木」：下一次攻击为周围血量不足一半的一名友方
@@ -3554,8 +3564,8 @@ func operatorsAttackMode(ops []*operator, enemies []*enemy, dt, t float64, spec 
 				}
 				_ = usedType
 				targetInvincible := target.invincible || (target.sim != nil && target.sim.time != nil && *target.sim.time < target.invincibleUntil)
-				if op.spec.CharID == "char_4010_etlchi" && op.entelechiaSteal != nil && !targetInvincible && dmg > 0 {
-					_, _ = op.entelechiaSteal.beforeDamage(t, target, entelechiaStealEligible, true)
+				if op.spec.CharID == "char_4010_etlchi" && !targetInvincible && dmg > 0 {
+					entelechiaStealBeforeDamage(op, target, t)
 				}
 				dealt := target.take(dmg, op)
 				//: 逻各斯天赋二：**打中**之后把减益挂上去（作用于之后的伤害）。
@@ -3567,13 +3577,7 @@ func operatorsAttackMode(ops []*operator, enemies []*enemy, dt, t float64, spec 
 					}
 					if op.spec.CharID == "char_4010_etlchi" {
 						entelechiaHits++
-						if op.entelechiaDOTTargets != nil {
-							dotDur := 5.0
-							if op.spec.EntelechiaSource != nil && op.spec.EntelechiaSource.Talent1DOTDuration > 0 {
-								dotDur = op.spec.EntelechiaSource.Talent1DOTDuration
-							}
-							op.entelechiaDOTTargets[target] = t + dotDur
-						}
+						entelechiaApplyDOT(op, target, t)
 					}
 				}
 				if traceOn {
@@ -3629,17 +3633,13 @@ func operatorsAttackMode(ops []*operator, enemies []*enemy, dt, t float64, spec 
 		if op.spec.CharID == asclnCharID && op.asclnRuntime != nil {
 			op.asclnRuntime.S1EmpoweredSwing = false
 		}
+		// 隐德来希技能三「灵与欲的惜别」：挥镰同步攻击所有存活心烛
+		if op.spec.CharID == entelechiaCharID && op.skillActive && op.entelechiaRuntime != nil && op.entelechiaRuntime.Slot == 3 {
+			entelechiaHits += entelechiaAttackS3Candles(op, power, scale, t, verdict)
+		}
 		// 收割者特性（隐德来希）：每击中一名敌人回复 50 点生命值，上限为自身阻挡数
 		if op.spec.CharID == "char_4010_etlchi" && entelechiaHits > 0 {
-			maxTargets := math.Min(float64(entelechiaHits), float64(op.spec.BlockCnt))
-			if maxTargets < 1 {
-				maxTargets = 1
-			}
-			traitHeal := 50.0
-			if op.spec.EntelechiaSource != nil && op.spec.EntelechiaSource.TraitValue > 0 {
-				traitHeal = op.spec.EntelechiaSource.TraitValue
-			}
-			op.heal(maxTargets * traitHeal)
+			entelechiaApplyReaperTraitHeal(op, entelechiaHits)
 		}
 		// 黍技能三「离离枯荣」：攻击**同时**治疗范围内的我方干员。
 		// 治疗量 = 攻击力（与守护者「治疗量相当于攻击力」同一口径）。
@@ -3663,7 +3663,12 @@ func operatorsAttackMode(ops []*operator, enemies []*enemy, dt, t float64, spec 
 			}
 		}
 		// 出手回报：攻击回复的技力与弹药消耗（原版 3187-3205，在整次出手之后）
-		spOnAttack(op)
+		entelechiaS1Swing := op.spec.CharID == entelechiaCharID && op.entelechiaRuntime != nil && op.entelechiaRuntime.S1EmpoweredSwing
+		if entelechiaS1Swing {
+			op.entelechiaRuntime.S1EmpoweredSwing = false
+		} else {
+			spOnAttack(op)
+		}
 		if op.skillActive && op.ammoLeft > 0 &&
 			((op.spec.Skill != nil && op.spec.Skill.Ammo > 0) ||
 				(op.spec.CharID == typhonCharID && op.typhonRuntime != nil && op.typhonRuntime.Config.Slot == 3)) {
@@ -5292,19 +5297,22 @@ func (o *operator) hurt(dealt float64) {
 			o.wisdelWard.HP = 0
 		}
 	}
-	// 隐德来希第二天赋·充盈：生命低于 25% 时一次性回复最大生命比例，并在此后获得减伤
+	// 隐德来希第二天赋·重盈：生命低于 25% 时一次性回复最大生命比例，并在此后获得减伤（E2 解锁）
 	if o.spec.CharID == "char_4010_etlchi" && !o.entelechiaLowHPTrigger && o.alive() {
 		hpThreshold := 0.25
 		healRatio := 0.5
+		unlocked := true
 		if o.spec.EntelechiaSource != nil {
-			if o.spec.EntelechiaSource.Talent2HPRatio > 0 {
-				hpThreshold = o.spec.EntelechiaSource.Talent2HPRatio
-			}
-			if o.spec.EntelechiaSource.Talent2HealRatio > 0 {
+			if o.spec.EntelechiaSource.Talent2HealRatio <= 0 {
+				unlocked = false
+			} else {
+				if o.spec.EntelechiaSource.Talent2HPRatio > 0 {
+					hpThreshold = o.spec.EntelechiaSource.Talent2HPRatio
+				}
 				healRatio = o.spec.EntelechiaSource.Talent2HealRatio
 			}
 		}
-		if o.hp/o.maxHP() <= hpThreshold {
+		if unlocked && o.hp/o.maxHP() <= hpThreshold {
 			o.entelechiaLowHPTrigger = true
 			o.heal(o.maxHP() * healRatio)
 		}

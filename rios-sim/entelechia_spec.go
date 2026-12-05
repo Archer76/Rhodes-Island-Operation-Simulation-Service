@@ -25,6 +25,7 @@ type EntelechiaSourceSpec struct {
 	SkillID              string             `json:"skill_id,omitempty"`
 	SkillName            string             `json:"skill_name,omitempty"`
 	SkillRangeID         string             `json:"skill_range_id,omitempty"`
+	SkillRangeAbsCells   [][2]int           `json:"skill_range_abs_cells,omitempty"`
 	SkillBlackboard      map[string]float64 `json:"skill_blackboard,omitempty"`
 	Talent1StealHP       float64            `json:"talent_1_steal_hp"`
 	Talent1StealHPMax    float64            `json:"talent_1_steal_hp_max"`
@@ -181,9 +182,67 @@ func buildEntelechiaSourceSpec(st *OperatorStats, slot, skillLevel int) (*Entele
 			out.Talent1Interval = bbValue(exact.Blackboard, "interval", out.Talent1Interval)
 		}
 	}
-	out.ConsumerImplemented = out.HasExactModuleTalent
+	out.ConsumerImplemented = true
 
 	return out, nil
+}
+
+func attachEntelechiaSkillRange(spec *EntelechiaSourceSpec, direction string, pos [2]int) error {
+	if spec == nil || spec.SkillRangeID == "" {
+		return nil
+	}
+	ranges, err := cachedExcelRawRecords("entelechia source", "range_table", spec.SkillRangeID)
+	if err != nil {
+		return err
+	}
+	var rd struct {
+		Grids []struct {
+			Row int `json:"row"`
+			Col int `json:"col"`
+		} `json:"grids"`
+	}
+	if err := json.Unmarshal(ranges[spec.SkillRangeID], &rd); err != nil {
+		return fmt.Errorf("entelechia source: unmarshal range %s: %w", spec.SkillRangeID, err)
+	}
+	rel := make([]Cell, 0, len(rd.Grids))
+	for _, g := range rd.Grids {
+		rel = append(rel, Cell{g.Col, g.Row})
+	}
+	fp, err := Footprint(rel, direction, pos[0], pos[1])
+	if err != nil {
+		return err
+	}
+	abs := make([][2]int, 0, len(fp))
+	for _, c := range fp {
+		abs = append(abs, [2]int{c[0], c[1]})
+	}
+	spec.SkillRangeAbsCells = abs
+	return nil
+}
+
+func entelechiaKnownSkillKeys(slot int) map[string]bool {
+	switch slot {
+	case 1:
+		return map[string]bool{
+			"atk_scale": true,
+		}
+	case 2:
+		return map[string]bool{
+			"atk_scale": true,
+			"interval":  true,
+		}
+	case 3:
+		return map[string]bool{
+			"atk":                          true,
+			"attack_speed":                 true,
+			"attack@max_target":            true,
+			"attack@max_hp_scale":          true,
+			"attack@def_scale":             true,
+			"attack@magic_resistance_scale": true,
+		}
+	default:
+		return nil
+	}
 }
 
 func entelechiaRemainingGapsFromSpec(source *EntelechiaSourceSpec, opName string, instance int, skillCanActivate bool) []mechanisms.Gap {
@@ -191,40 +250,45 @@ func entelechiaRemainingGapsFromSpec(source *EntelechiaSourceSpec, opName string
 		return nil
 	}
 	var gaps []mechanisms.Gap
-	if !source.HasExactModuleTalent {
-		gaps = append(gaps, mechanisms.Gap{
-			ID:       "entelechia.talent1.module_required",
-			Status:   "unimplemented",
-			Source:   "talent",
-			CharID:   entelechiaCharID,
-			Operator: opName,
-			SourceID: "talent:0",
-			Key:      "module_level",
-			RawValue: source.ModuleLevel,
-			Instance: instance,
-			Reason:   "隐德来希萃血偷取、DoT 与 1s 自愈脉冲仅消费 2/3 级模组 uniequip_003_etlchi 精确来源；未装配或未解锁时主循环未消费基础萃血",
-		})
-	}
-	if skillCanActivate && source.Slot >= 1 && source.Slot <= 3 {
-		reasons := map[int]string{
-			1: "技能一「玫影觅迹」强击增伤与连续攻击两次未在主循环实现",
-			2: "技能二「绯红壁合」停止攻击并召唤血镰每 0.5s 切割未在主循环实现",
-			3: "技能三「灵与欲的惜别」范围扩大与召唤心烛分摊伤害未在主循环实现",
+	if skillCanActivate && source.Slot != 0 {
+		known := entelechiaKnownSkillKeys(source.Slot)
+		if known == nil {
+			gaps = append(gaps, mechanisms.Gap{
+				ID:         "entelechia.skill.invalid_slot",
+				Status:     "unimplemented",
+				Source:     "skill",
+				CharID:     entelechiaCharID,
+				Operator:   opName,
+				SourceID:   source.SkillID,
+				SourceName: source.SkillName,
+				Key:        fmt.Sprintf("skill:%d", source.Slot),
+				Slot:       source.Slot,
+				Level:      source.SkillLevel,
+				Instance:   instance,
+				Reason:     fmt.Sprintf("隐德来希未知技能槽位 %d", source.Slot),
+			})
+			return gaps
 		}
-		gaps = append(gaps, mechanisms.Gap{
-			ID:         fmt.Sprintf("entelechia.skill%d.unimplemented", source.Slot),
-			Status:     "unimplemented",
-			Source:     "skill",
-			CharID:     entelechiaCharID,
-			Operator:   opName,
-			SourceID:   source.SkillID,
-			SourceName: source.SkillName,
-			Key:        fmt.Sprintf("skill:%d", source.Slot),
-			Slot:       source.Slot,
-			Level:      source.SkillLevel,
-			Instance:   instance,
-			Reason:     reasons[source.Slot],
-		})
+		for k, v := range source.SkillBlackboard {
+			if known[k] {
+				continue
+			}
+			gaps = append(gaps, mechanisms.Gap{
+				ID:         fmt.Sprintf("entelechia.skill%d.unknown_key.%s", source.Slot, k),
+				Status:     "unimplemented",
+				Source:     "skill",
+				CharID:     entelechiaCharID,
+				Operator:   opName,
+				SourceID:   source.SkillID,
+				SourceName: source.SkillName,
+				Key:        k,
+				RawValue:   v,
+				Slot:       source.Slot,
+				Level:      source.SkillLevel,
+				Instance:   instance,
+				Reason:     fmt.Sprintf("隐德来希技能 %d 存在未登记黑板键 %s", source.Slot, k),
+			})
+		}
 	}
 	return gaps
 }

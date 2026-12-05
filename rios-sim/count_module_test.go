@@ -104,6 +104,13 @@ func TestCountModuleProductionExactContextAndRemainingGaps(t *testing.T) {
 				if len(op.Placeholders) != 0 {
 					t.Fatalf("sakiko ml=1 expected 0 placeholders, got %+v", op.Placeholders)
 				}
+			} else if ml == 1 && id.char == "char_4010_etlchi" {
+				if op.EntelechiaSource == nil || !op.EntelechiaSource.ConsumerImplemented || op.EntelechiaSource.HasExactModuleTalent {
+					t.Fatalf("entelechia ml=1 expected ConsumerImplemented=true without Mod2/3 upgrades, got %+v", op.EntelechiaSource)
+				}
+				if len(op.Placeholders) != 0 {
+					t.Fatalf("entelechia ml=1 expected 0 placeholders, got %+v", op.Placeholders)
+				}
 			} else if ml == 1 {
 				requireSemanticGap(t, op.Placeholders, "module.conditional_attack_speed", id.module)
 				spec := deploymentPrimitiveSpec(1)
@@ -114,7 +121,7 @@ func TestCountModuleProductionExactContextAndRemainingGaps(t *testing.T) {
 					t.Fatal("partial source/unknown enemy bypassed")
 				}
 			} else {
-				// Production mod 2/3 populates *SourceSpec (ConsumerImplemented=true);
+				// Production mod 2/3 (and Entelechia mod 1) populates *SourceSpec (ConsumerImplemented=true);
 				// omitting count visibility or stripping *SourceSpec still triggers IncompleteError.
 				rawOp := op
 				rawOp.SakikoSource = nil
