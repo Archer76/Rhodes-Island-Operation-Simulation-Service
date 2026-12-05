@@ -124,8 +124,10 @@ func skillTickMode(ops []*operator, dt, t float64, spec *Spec, cost *float64, ve
 			continue
 		}
 		if op.skillActive {
-			// 持续时间倒计时（无限持续减不完；提丰 S2 二次开启等运行时动态无限持续亦不倒计时）
-			if !sk.Infinite && !math.IsInf(op.skillTimer, 1) {
+			// 持续时间倒计时（无限持续减不完；提丰 S2 二次开启等运行时动态无限持续亦不倒计时；
+			// 维什戴尔 S1 为攻击回复强击，duration=0 需持有一击直至下次出手后关闭）
+			isWisdelS1 := op.spec.CharID == wisdelCharID && op.wisdelState != nil && op.wisdelState.Config.Slot == 1
+			if !sk.Infinite && !math.IsInf(op.skillTimer, 1) && !isWisdelS1 {
 				ended := false
 				if frameMode {
 					op.skillTimer = op.skillClock.StepTime(op.skillTimer, -1)
@@ -141,7 +143,9 @@ func skillTickMode(ops []*operator, dt, t float64, spec *Spec, cost *float64, ve
 				}
 			}
 			// 弹药类：打光就结束
-			if (sk.Ammo > 0 || (op.spec.CharID == typhonCharID && op.typhonRuntime != nil && op.typhonRuntime.Config.Slot == 3)) && op.ammoLeft <= 0 {
+			if (sk.Ammo > 0 ||
+				(op.spec.CharID == typhonCharID && op.typhonRuntime != nil && op.typhonRuntime.Config.Slot == 3) ||
+				(op.spec.CharID == wisdelCharID && op.wisdelState != nil && op.wisdelState.Config.Slot == 3)) && op.ammoLeft <= 0 {
 				deactivate(op)
 				continue
 			}
@@ -293,6 +297,9 @@ func deactivate(op *operator) {
 	if op.mcnistRuntime != nil && (op.mcnistRuntime.Config.Slot == 1 || op.mcnistRuntime.Config.Slot == 2) {
 		op.mcnistRuntime.AmmoRemaining = 0
 		op.mcnistRuntime.S1Firing = false
+	}
+	if op.wisdelState != nil {
+		op.wisdelState.EndSkill()
 	}
 	// 生命上限还原（原版 `revert_max_hp_bonus`，unit.py:956）：上限回到基准，
 	// 当前血量按新上限夹一次——**不是**把涨上去那部分再扣掉。

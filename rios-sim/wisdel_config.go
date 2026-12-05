@@ -3,13 +3,19 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"sort"
 )
 
 type wisdelRuntimeConfig struct {
-	Slot int
+	Elite      int
+	Level      int
+	Potential  int
+	Slot       int
+	HasTalent1 bool
+	HasTalent2 bool
 
 	// Trait & Module
-	AppendAtkScale   float64 // 0.5
+	AppendAtkScale    float64 // 0.5
 	EnableThirdAttack bool    // module Lv1+ provides 1.0
 
 	// Talent 1 (好礼)
@@ -41,6 +47,9 @@ type wisdelRuntimeConfig struct {
 	WardSluggish float64 // sluggish: 1.0
 	WardSpMin    float64 // sp_min: 0.0
 	WardSpMax    float64 // sp_max: 3.0
+
+	// Audit tracking
+	UnusedKeys []string
 }
 
 func wisdelStrictBB(raw json.RawMessage) (map[string]float64, error) {
@@ -78,12 +87,30 @@ func decodeWisdelRuntimeConfig(s *WisdelSourceSpec) (wisdelRuntimeConfig, error)
 	if s == nil {
 		return wisdelRuntimeConfig{}, fmt.Errorf("invalid wisdel source spec")
 	}
+	if s.Slot < 1 || s.Slot > 3 {
+		return wisdelRuntimeConfig{}, fmt.Errorf("invalid wisdel skill slot %d", s.Slot)
+	}
 	cfg := wisdelRuntimeConfig{
+		Elite:              s.Elite,
+		Level:              s.Level,
+		Potential:          s.Potential,
 		Slot:               s.Slot,
 		AppendAtkScale:     0.5,
-		TalentBombProb:     0.15,
 		TalentMainAtkScale: 1.0,
 		TalentBombRadius:   1.1,
+	}
+	unusedSeen := make(map[string]bool)
+	auditBB := func(bb map[string]float64, known ...string) {
+		used := make(map[string]bool, len(known))
+		for _, k := range known {
+			used[k] = true
+		}
+		for k := range bb {
+			if !used[k] && !unusedSeen[k] {
+				unusedSeen[k] = true
+				cfg.UnusedKeys = append(cfg.UnusedKeys, k)
+			}
+		}
 	}
 
 	// 1. Skill blackboard
@@ -103,6 +130,7 @@ func decodeWisdelRuntimeConfig(s *WisdelSourceSpec) (wisdelRuntimeConfig, error)
 			return cfg, fmt.Errorf("missing stun_duration in wisdel s1")
 		}
 		cfg.S1StunDuration = val
+		auditBB(bb, "append_atk_scale", "stun_duration")
 
 	case 2:
 		val, ok := bb["atk"]
@@ -120,6 +148,7 @@ func decodeWisdelRuntimeConfig(s *WisdelSourceSpec) (wisdelRuntimeConfig, error)
 			return cfg, fmt.Errorf("missing attack@atk_scale_ol in wisdel s2")
 		}
 		cfg.S2AtkScaleOl = val
+		auditBB(bb, "atk", "base_attack_time", "attack@atk_scale_ol")
 
 	case 3:
 		val, ok := bb["atk"]
@@ -155,15 +184,18 @@ func decodeWisdelRuntimeConfig(s *WisdelSourceSpec) (wisdelRuntimeConfig, error)
 		if spVal, ok := bb["sp"]; ok {
 			cfg.S3SpParam = spVal
 		}
+		auditBB(bb, "atk", "attack@atk_scale_3", "attack@prob", "attack@trigger_time", "base_attack_time", "max_cnt", "sp")
 	}
 
-	// 2. Talent 1 blackboard (from base talent)
+	// 2. Talent blackboards
 	for _, t := range s.Talents {
-		if t.Group == 0 {
-			tbb, err := wisdelStrictBB(t.Raw)
-			if err != nil {
-				return cfg, err
-			}
+		tbb, err := wisdelStrictBB(t.Raw)
+		if err != nil {
+			return cfg, err
+		}
+		switch t.Group {
+		case 0:
+			cfg.HasTalent1 = true
 			if v, ok := tbb["attack@main_atk_scale"]; ok {
 				cfg.TalentMainAtkScale = v
 			}
@@ -179,6 +211,12 @@ func decodeWisdelRuntimeConfig(s *WisdelSourceSpec) (wisdelRuntimeConfig, error)
 			if v, ok := tbb["attack@range_radius"]; ok {
 				cfg.TalentBombRadius = v
 			}
+			auditBB(tbb, "attack@main_atk_scale", "attack@bomb_atk_scale", "attack@prob", "attack@stun", "attack@range_radius")
+		case 1:
+			cfg.HasTalent2 = true
+			auditBB(tbb)
+		default:
+			auditBB(tbb)
 		}
 	}
 
@@ -200,29 +238,36 @@ func decodeWisdelRuntimeConfig(s *WisdelSourceSpec) (wisdelRuntimeConfig, error)
 		if v, ok := mbb["attack@bomb_atk_scale"]; ok {
 			cfg.TalentBombAtkScale = v
 		}
+		if v, ok := mbb["attack@prob"]; ok {
+			cfg.TalentBombProb = v
+		}
 		if v, ok := mbb["attack@stun"]; ok {
 			cfg.TalentBombStun = v
 		}
 		if v, ok := mbb["attack@range_radius"]; ok {
 			cfg.TalentBombRadius = v
 		}
+		auditBB(mbb, "attack@enable_third_attack", "attack@append_atk_scale", "attack@main_atk_scale", "attack@bomb_atk_scale", "attack@prob", "attack@stun", "attack@range_radius")
 	}
 
 	// 4. Token Skill (魂灵之影)
 	if s.TokenSkill != nil && len(s.TokenSkill.Raw) > 0 {
 		tokbb, err := wisdelStrictBB(s.TokenSkill.Raw)
-		if err == nil {
-			if v, ok := tokbb["sluggish"]; ok {
-				cfg.WardSluggish = v
-			}
-			if v, ok := tokbb["sp_min"]; ok {
-				cfg.WardSpMin = v
-			}
-			if v, ok := tokbb["sp_max"]; ok {
-				cfg.WardSpMax = v
-			}
+		if err != nil {
+			return cfg, err
 		}
+		if v, ok := tokbb["sluggish"]; ok {
+			cfg.WardSluggish = v
+		}
+		if v, ok := tokbb["sp_min"]; ok {
+			cfg.WardSpMin = v
+		}
+		if v, ok := tokbb["sp_max"]; ok {
+			cfg.WardSpMax = v
+		}
+		auditBB(tokbb, "sluggish", "sp_min", "sp_max")
 	}
 
+	sort.Strings(cfg.UnusedKeys)
 	return cfg, nil
 }

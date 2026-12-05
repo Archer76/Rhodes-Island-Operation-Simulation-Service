@@ -606,6 +606,8 @@ type operator struct {
 	sbell2Runtime *Sbell2Runtime
 	// ---- 机械师（char_4230_mcnist）机制状态
 	mcnistRuntime *McnistRuntime
+	// ---- 维什戴尔（char_1035_wisdel）机制状态
+	wisdelState *wisdelCombatState
 
 	// ---- 引擎级概率事件（V-2 裁定后由期望值改精确抽样） ----
 	//
@@ -2964,6 +2966,11 @@ func operatorsAttackMode(ops []*operator, enemies []*enemy, dt, t float64, spec 
 		}
 		op.attackTimer = 0
 		op.attackClock.Reset()
+		// 维什戴尔（char_1035_wisdel）：投掷手余震、残影爆破、S1/S2 过载与 S3 弹药消耗
+		if op.spec.CharID == wisdelCharID && op.wisdelState != nil {
+			wisdelExecuteAttack(op, targets, enemies, t, verdict)
+			continue
+		}
 		// 阿斯卡纶技能一「追袭」：每次出手前若有充能则消耗一层，本次攻击倍率改为 atk_scale 且连续攻击两次。
 		if op.spec.CharID == asclnCharID && op.asclnRuntime != nil && op.asclnRuntime.Config != nil && op.asclnRuntime.Config.Slot == 1 {
 			op.asclnRuntime.TryConsumeS1Attack(op, t, verdict)
@@ -3599,6 +3606,9 @@ func pickTargets(op *operator, enemies []*enemy, n int, t float64) []*enemy {
 		if e.hp <= 0 || e.leaked || e.offMap {
 			continue
 		}
+		if op.spec.CharID == wisdelCharID && e.spec.IsFlying {
+			continue
+		}
 		cell := [2]int{int(math.RoundToEven(e.position[0])), int(math.RoundToEven(e.position[1]))}
 		if !inCells(op.targetRange(), cell) {
 			continue
@@ -4173,6 +4183,10 @@ func enemiesAttackMode(ops []*operator, enemies []*enemy, dt, t float64, spec *S
 	}
 }
 
+func (o *operator) hasCamouflage() bool {
+	return o != nil && o.spec.CharID == wisdelCharID && o.wisdelState != nil && o.wisdelState.HasCamouflage()
+}
+
 // enemyTarget 敌人该打谁（`_enemy_target`，sim.py 2851）。
 //
 // ① 挡住自己的干员最优先；② 否则射程内**最后部署**的那一个（不是最近的）。
@@ -4186,7 +4200,7 @@ func enemyTarget(e *enemy, ops []*operator, ranged bool) *operator {
 	}
 	var picked *operator
 	for _, op := range ops { // 列表顺序 = 部署顺序，越靠后越晚
-		if !op.alive() {
+		if !op.alive() || op.hasCamouflage() {
 			continue
 		}
 		if num.Hypot(e.position[0]-op.cell[0], e.position[1]-op.cell[1]) <=
@@ -4424,6 +4438,11 @@ func (o *operator) retreat() {
 	o.retreated = true
 	o.blocking = nil
 	o.hp = 0
+	if o.wisdelState != nil {
+		o.wisdelState.EndSkill()
+		o.wisdelState.Wards = nil
+		clear(o.wisdelState.MarkedEnemies)
+	}
 }
 
 // onFieldCount 数**此刻占着部署位**的干员个数。
