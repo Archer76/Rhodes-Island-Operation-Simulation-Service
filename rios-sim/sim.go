@@ -609,6 +609,8 @@ type operator struct {
 	mcnistRuntime *McnistRuntime
 	// ---- 赤刃明霄陈（char_1050_chen3）机制状态
 	chen3State *chen3CombatState
+	// ---- 望（char_2027_wang）机制状态
+	wangState *wangBattleState
 	// ---- 维什戴尔（char_1035_wisdel）机制状态
 	wisdelState *wisdelCombatState
 
@@ -2974,6 +2976,10 @@ func operatorsAttackMode(ops []*operator, enemies []*enemy, dt, t float64, spec 
 		if op.spec.CharID == chen3CharID && op.chen3State != nil && op.skillActive && op.chen3State.Config.Slot == 2 {
 			continue
 		}
+		// 望（char_2027_wang）技能三「天下劫」开启期间停止普通攻击
+		if op.spec.CharID == wangCharID && op.wangState != nil && !op.wangState.Skill.canOrdinaryAttack() {
+			continue
+		}
 		interval, err := op.intervalForEnemies(enemies)
 		if err != nil {
 			return err
@@ -4673,6 +4679,9 @@ func (o *operator) retreat() {
 	if o.spec.CharID == chen3CharID && o.chen3State != nil {
 		o.chen3State.CleanupOnExit()
 	}
+	if o.spec.CharID == wangCharID && o.wangState != nil {
+		o.wangState.CleanupOnExit()
+	}
 	if o.wisdelState != nil {
 		o.wisdelState.EndSkill()
 		o.wisdelState.Wards = nil
@@ -5128,6 +5137,9 @@ func (o *operator) hurt(dealt float64) {
 	}
 	//: 同上：撤退过的人**不许被记成阵亡**（`retreat()` 把 `hp` 清零了）。
 	if !o.alive() && !o.retreated && !o.deathLogged && o.sim != nil {
+		if o.spec.CharID == wangCharID && o.wangState != nil {
+			o.wangState.CleanupOnExit()
+		}
 		o.deathLogged = true
 		// 措辞照原版日志那一行：`阵亡（承受 N 伤害）`。
 		o.sim.verdict.Events = append(o.sim.verdict.Events, Event{

@@ -114,11 +114,67 @@ func (sakikoHandler) Tick(ops []*operator, enemies []*enemy, dt, t float64, spec
 
 type wangHandler struct{}
 
-func (wangHandler) CharID() string { return "char_2027_wang" }
+func (wangHandler) CharID() string { return wangCharID }
 func (wangHandler) BuildSource(out *OperatorOut, st *OperatorStats, row DeployRow, skillLevel int) error {
 	src, err := buildWangSourceSpec(st, row.Skill, skillLevel)
+	if err != nil {
+		return err
+	}
+	if src != nil && src.Slot == 3 {
+		if err := attachWangSkillRange(src, row.Direction, row.Position); err != nil {
+			return fmt.Errorf("%s（%s）的技能范围：%v", row.Operator, row.Entry.CharID, err)
+		}
+	}
 	out.WangSource = src
-	return err
+	return nil
+}
+func (wangHandler) RemainingGaps(op OperatorSpec, instance int) []mechanisms.Gap {
+	if op.WangSource != nil && op.WangSource.ConsumerImplemented {
+		return wangRemainingGapsFromSpec(op.WangSource, op.Name, instance)
+	}
+	return nil
+}
+func (wangHandler) TargetRange(o *operator) ([][2]int, bool) {
+	if o.wangState != nil && o.wangState.Skill.Inventory.SkillThree && o.spec.WangSource != nil && len(o.spec.WangSource.SkillRangeAbsCells) > 0 {
+		return o.spec.WangSource.SkillRangeAbsCells, true
+	}
+	return nil, false
+}
+func (wangHandler) OnDeploy(op *operator, spec *Spec, t float64, verdict *Verdict) error {
+	if op.spec.WangSource == nil {
+		return fmt.Errorf("wang deploy: WangSource is nil")
+	}
+	cfg, err := decodeWangRuntimeConfig(op.spec.WangSource)
+	if err != nil {
+		return fmt.Errorf("wang deploy decode config: %w", err)
+	}
+	owner := fmt.Sprintf("%s#%p", op.spec.Name, op)
+	st, err := newWangBattleState(owner, cfg)
+	if err != nil {
+		return fmt.Errorf("wang deploy state: %w", err)
+	}
+	op.wangState = st
+	op.sp = st.Skill.SP
+	op.skillActive = false
+	op.ammoLeft = 0
+	return nil
+}
+func (wangHandler) Tick(ops []*operator, enemies []*enemy, dt, t float64, spec *Spec, verdict *Verdict) {
+	wangSimTick(ops, enemies, dt, t, spec, verdict)
+}
+func (wangHandler) OnSkillActivate(op *operator, t float64, passive bool, verdict *Verdict) {
+	if op.wangState == nil {
+		return
+	}
+	if op.wangState.Skill.Config.Slot == 3 && !op.wangState.Skill.Inventory.SkillThree {
+		_ = op.wangState.ActivateSkill(op, t, verdict)
+	}
+}
+func (wangHandler) OnSkillDeactivate(op *operator) {
+	if op.wangState == nil {
+		return
+	}
+	op.wangState.StopSkill(op)
 }
 
 type chen3Handler struct{}

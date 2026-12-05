@@ -23,7 +23,7 @@ func TestWangSourceTrainingSlotsAndRawEvidence(t *testing.T) {
 						if selected == 0 {
 							selected = 1
 						}
-						if spec.ConsumerImplemented || spec.Slot != selected || len(spec.Evidence) != 14 {
+						if !spec.ConsumerImplemented || spec.Slot != selected || len(spec.Evidence) != 14 {
 							t.Fatalf("source context/evidence: %+v", spec)
 						}
 						wantCnt := float64(4 + elite)
@@ -208,7 +208,7 @@ func TestWangSourceRulingsAndUnclaimedMechanisms(t *testing.T) {
 	if err := json.Unmarshal(blob, &op); err != nil {
 		t.Fatal(err)
 	}
-	if op.WangSource == nil || op.WangSource.ConsumerImplemented {
+	if op.WangSource == nil || !op.WangSource.ConsumerImplemented {
 		t.Fatal("wire evidence lost")
 	}
 	battle := deploymentPrimitiveSpec(1)

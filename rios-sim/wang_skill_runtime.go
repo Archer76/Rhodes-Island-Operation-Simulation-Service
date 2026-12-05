@@ -88,9 +88,15 @@ func (w *wangInventory) commitPlacementBatch(manual bool, extras int) error {
 		}
 		return nil
 	}
-	// First extra is the free talent stone; extras 2..4 consume ammo only.
-    total:=extras-1; if total<0 {total=0}
-    if manual && w.Count<=0 {return fmt.Errorf("wang inventory empty")}
+	// In active S3, every generated extra stone (1 base talent + up to 3 skill extras)
+	// consumes 1 ammo each (Ruling 16: 4 extras = 4 ammo; manual stone consumes inventory only).
+	total := extras
+	if manual && w.Count <= 0 {
+		return fmt.Errorf("wang inventory empty")
+	}
+	if manual && w.Ammo <= 0 {
+		return fmt.Errorf("wang ammo empty")
+	}
 	if total > w.Ammo {
 		return fmt.Errorf("wang batch exceeds ammo; partial generation order unresolved")
 	}

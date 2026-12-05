@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"sort"
 )
 
 // Exact source-to-runtime parameters. This does not claim a battle consumer.
@@ -15,6 +16,8 @@ type wangRuntimeConfig struct {
 	DamageScale, EffectDuration, SlowFactor                         float64
 	SPCost, InitialSP, SPIncrement                                  float64
 	Replenish, Ammo                                                 int
+	SkillRangeID                                                    string
+	UnusedKeys                                                      []string
 }
 
 func wangStrictBB(raw json.RawMessage) (map[string]float64, error) {
@@ -87,12 +90,26 @@ func decodeWangRuntimeConfig(s *WangSourceSpec) (wangRuntimeConfig, error) {
 		out.DeployMaximum++
 		out.InventoryMaximum++
 	}
+	unusedSeen := map[string]bool{}
+	auditBB := func(bb map[string]float64, known ...string) {
+		used := make(map[string]bool, len(known))
+		for _, k := range known {
+			used[k] = true
+		}
+		for k := range bb {
+			if !used[k] && !unusedSeen[k] {
+				unusedSeen[k] = true
+				out.UnusedKeys = append(out.UnusedKeys, k)
+			}
+		}
+	}
 	for _, t := range s.Talents {
 		bb, err := wangStrictBB(t.Raw)
 		if err != nil {
 			return out, err
 		}
-		if t.Group == 0 {
+		switch t.Group {
+		case 0:
 			cnt, err := wangRequired(bb, "cnt")
 			if err != nil {
 				return out, err
@@ -103,8 +120,15 @@ func decodeWangRuntimeConfig(s *WangSourceSpec) (wangRuntimeConfig, error) {
 			}
 			out.InitialInventory = int(cnt)
 			out.ExtraMaximum = int(extra)
-		}
-		if t.Group == 1 {
+			known := []string{"cnt", "attack@max_spawn_cnt"}
+			if v, ok := bb["max_cnt"]; ok && v == 0 {
+				known = append(known, "max_cnt")
+			}
+			if v, ok := bb["interval"]; ok && v == 0 {
+				known = append(known, "interval")
+			}
+			auditBB(bb, known...)
+		case 1:
 			out.PerDamage, err = wangRequired(bb, "attack@per_atk_scale")
 			if err != nil {
 				return out, err
@@ -120,6 +144,9 @@ func decodeWangRuntimeConfig(s *WangSourceSpec) (wangRuntimeConfig, error) {
 			if max != 3 {
 				return out, fmt.Errorf("unsupported wang talent stack cap %g", max)
 			}
+			auditBB(bb, "attack@per_atk_scale", "attack@per_magic_resist_penetrate_fixed", "attack@max_trigger_cnt")
+		default:
+			auditBB(bb)
 		}
 	}
 	if s.Module != nil {
@@ -153,6 +180,10 @@ func decodeWangRuntimeConfig(s *WangSourceSpec) (wangRuntimeConfig, error) {
 			if v, ok := bb["attack@per_magic_resist_penetrate_fixed"]; ok {
 				out.PerResistPenetration = v
 			}
+			if v, ok := bb["attack@max_trigger_cnt"]; ok && v != 3 {
+				return out, fmt.Errorf("unsupported wang module talent stack cap %g", v)
+			}
+			auditBB(bb, "attack@per_atk_scale", "attack@per_magic_resist_penetrate_fixed", "attack@max_trigger_cnt")
 		}
 	}
 	bb, err := wangStrictBB(s.TokenSkill.Raw)
@@ -166,6 +197,9 @@ func decodeWangRuntimeConfig(s *WangSourceSpec) (wangRuntimeConfig, error) {
 	switch s.Slot {
 	case 1:
 		out.EffectDuration, err = wangRequired(bb, "sluggish")
+		if err == nil {
+			auditBB(bb, "atk_scale", "sluggish")
+		}
 	case 2:
 		out.EffectDuration, err = wangRequired(bb, "duration")
 		v, e := wangRequired(bb, "move_speed")
@@ -173,6 +207,11 @@ func decodeWangRuntimeConfig(s *WangSourceSpec) (wangRuntimeConfig, error) {
 			return out, e
 		}
 		out.SlowFactor = 1 + v
+		if err == nil {
+			auditBB(bb, "atk_scale", "duration", "move_speed", "tile_count", "display_move_speed")
+		}
+	case 3:
+		auditBB(bb, "atk_scale")
 	}
 	if err != nil {
 		return out, err
@@ -186,15 +225,22 @@ func decodeWangRuntimeConfig(s *WangSourceSpec) (wangRuntimeConfig, error) {
 		return out, err
 	}
 	out.Replenish = int(n)
-	if s.Slot == 3 {
+	switch s.Slot {
+	case 1:
+		auditBB(owner, "cnt", "attack@atk_scale", "attack@sluggish")
+	case 2:
+		auditBB(owner, "cnt", "attack@atk_scale", "attack@move_speed", "attack@duration", "display_move_speed")
+	case 3:
 		ammo, e := wangRequired(owner, "trigger_time")
 		if e != nil {
 			return out, e
 		}
 		out.Ammo = int(ammo)
+		auditBB(owner, "cnt", "trigger_time", "atk_scale", "ammo_discard_limit_count")
 	}
 	var skill struct {
-		SP struct {
+		RangeID string `json:"rangeId"`
+		SP      struct {
 			Cost      float64 `json:"spCost"`
 			Init      float64 `json:"initSp"`
 			Increment float64 `json:"increment"`
@@ -203,11 +249,13 @@ func decodeWangRuntimeConfig(s *WangSourceSpec) (wangRuntimeConfig, error) {
 	if err = json.Unmarshal(s.OperatorSkill.Raw, &skill); err != nil {
 		return out, err
 	}
+	out.SkillRangeID = skill.RangeID
 	out.SPCost = skill.SP.Cost
 	out.InitialSP = skill.SP.Init
 	out.SPIncrement = skill.SP.Increment
 	if out.InitialInventory <= 0 || out.InventoryMaximum < out.InitialInventory || out.DeployCost < 0 || out.DeployCooldown < 0 || out.DamageScale <= 0 || out.SPCost <= 0 {
 		return out, fmt.Errorf("invalid wang runtime parameters")
 	}
+	sort.Strings(out.UnusedKeys)
 	return out, nil
 }
