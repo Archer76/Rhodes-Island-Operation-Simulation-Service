@@ -121,7 +121,7 @@ func loadPlanTwoForms(raw json.RawMessage, path string) (*PlayPlan, error) {
 		if err := json.Unmarshal(inline, &obj); err != nil {
 			return nil, fmt.Errorf("内联 plan 不是对象：%v", err)
 		}
-		pl, err := ParsePlan(obj)
+		pl, err := ParsePlanShape(obj)
 		if err != nil {
 			return nil, err
 		}
@@ -133,7 +133,7 @@ func loadPlanTwoForms(raw json.RawMessage, path string) (*PlayPlan, error) {
 	if p == "" {
 		return nil, nil
 	}
-	pl, err := ReadPlan(p)
+	pl, err := ReadPlanShape(p)
 	if err != nil {
 		return nil, err
 	}
@@ -240,6 +240,9 @@ type FullSpec struct {
 	//: ⚠ 与同族的 `deploys`／`skill_uses` 一样**不带 `omitempty`**：
 	//: 没有撤退请求时它必须是 `[]`，不是缺键（缺键会让键集账把它记成「没造」）。
 	Retreats []RetreatSpec `json:"retreats"`
+
+	EntityDeploys []EntityDeploySpec `json:"entity_deploys,omitempty"`
+	SkillStops    []SkillStopSpec    `json:"skill_stops,omitempty"`
 
 	Unsupported  []string         `json:"unsupported"`
 	Placeholders []mechanisms.Gap `json:"mechanism_placeholders,omitempty"`
@@ -523,6 +526,10 @@ func BuildSpecFull(level, path string, q BuildSpecQuery) (BuildSpecOut, error) {
 		out.Scanned["retreats"] = len(out.Spec.Retreats)
 		out.Scanned["deploys"] = len(deployRows)
 		out.Scanned["skill_uses"] = len(out.Spec.SkillUses)
+		out.Spec.EntityDeploys = BuildEntityDeploys(plan, deployRows)
+		out.Spec.SkillStops = BuildSkillStops(plan)
+		out.Scanned["entity_deploys"] = len(out.Spec.EntityDeploys)
+		out.Scanned["skill_stops"] = len(out.Spec.SkillStops)
 	}
 
 	// ---- 两道门：highland_cells（有干员带高台溅射才送）----

@@ -224,6 +224,15 @@ func readPosition(raw json.RawMessage) ([2]int, error) {
 
 // ReadPlan 直读一份打法文件。
 func ReadPlan(path string) (PlayPlan, error) {
+	plan, err := ReadPlanShape(path)
+	if err != nil {
+		return plan, err
+	}
+	return plan, plan.Validate()
+}
+
+// ReadPlanShape reads a plan file and validates structure without rejecting runtime-gated action fields.
+func ReadPlanShape(path string) (PlayPlan, error) {
 	var plan PlayPlan
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -238,7 +247,7 @@ func ReadPlan(path string) (PlayPlan, error) {
 	if err := json.Unmarshal(data, &obj); err != nil {
 		return plan, fmt.Errorf("打法文件的顶层必须是一个对象：%v", err)
 	}
-	return ParsePlan(obj)
+	return ParsePlanShape(obj)
 }
 
 // ParsePlan is the production entry: parse shape, then reject unconsumed actions.

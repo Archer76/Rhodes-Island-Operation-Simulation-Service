@@ -56,6 +56,45 @@ func BuildSkillUses(plan PlayPlan) []SpecSkillUse {
 	return out
 }
 
+// BuildEntityDeploys converts plan.EntityDeploys into EntityDeploySpec entries,
+// resolving each owner name to the planned operator's CharID.
+func BuildEntityDeploys(plan PlayPlan, rows []DeployRow) []EntityDeploySpec {
+	if len(plan.EntityDeploys) == 0 {
+		return nil
+	}
+	charByOp := make(map[string]string, len(rows))
+	for _, r := range rows {
+		if _, ok := charByOp[r.Operator]; !ok {
+			charByOp[r.Operator] = r.Entry.CharID
+		}
+	}
+	out := make([]EntityDeploySpec, 0, len(plan.EntityDeploys))
+	for _, d := range plan.EntityDeploys {
+		out = append(out, EntityDeploySpec{
+			Time:        d.Time,
+			Owner:       d.Owner,
+			OwnerCharID: charByOp[d.Owner],
+			Position:    d.Position,
+		})
+	}
+	return out
+}
+
+// BuildSkillStops converts plan.SkillStops into SkillStopSpec entries.
+func BuildSkillStops(plan PlayPlan) []SkillStopSpec {
+	if len(plan.SkillStops) == 0 {
+		return nil
+	}
+	out := make([]SkillStopSpec, 0, len(plan.SkillStops))
+	for _, s := range plan.SkillStops {
+		out = append(out, SkillStopSpec{
+			Time:     s.Time,
+			Operator: s.Operator,
+		})
+	}
+	return out
+}
+
 // DeployRow resolves one deployment's loadout, cost, request intent and plan identity.
 //
 // 为什么单独抽出来（第二十四批 `operators` 要用）：`build_spec` 里 `deploys` 与

@@ -516,6 +516,12 @@ type operator struct {
 	//: `OperatorUnit` 对象，明识形态的"标记退场"记的是对象身份；Go 侧一名
 	//: 干员复用同一个结构体，用这个号代替——"撤了再下同一个人"因此不算同一个。
 	deploySeq int
+	// M-X1 通用召唤物/装置归属与离场清理字段
+	isSummon      bool
+	owner         *operator
+	deploySlots   int
+	exitHookFired bool
+	onExit        func(op *operator, t float64, verdict *Verdict)
 	//: 「圣山的祝福」的免死**这一局用过没有**（原版 `blessing_used`，
 	//: unit.py:492：一次部署只免一回）。
 	blessingUsed bool
@@ -1148,6 +1154,10 @@ func runSimContext(cancelCtx context.Context, spec *Spec) (*Verdict, error) {
 	//: 计划里的撤退顺序不保证按时间写，而下面那个循环只吃队首。
 	retreats := append([]RetreatSpec(nil), spec.Retreats...)
 	sort.SliceStable(retreats, func(i, j int) bool { return retreats[i].Time < retreats[j].Time })
+	entityDeploys := append([]EntityDeploySpec(nil), spec.EntityDeploys...)
+	sort.SliceStable(entityDeploys, func(i, j int) bool { return entityDeploys[i].Time < entityDeploys[j].Time })
+	skillStops := append([]SkillStopSpec(nil), spec.SkillStops...)
+	sort.SliceStable(skillStops, func(i, j int) bool { return skillStops[i].Time < skillStops[j].Time })
 
 	var ops []*operator
 	var enemies []*enemy
@@ -1177,7 +1187,7 @@ func runSimContext(cancelCtx context.Context, spec *Spec) (*Verdict, error) {
 	successfulDeploys := 0
 	// 机制看到的世界：**读**用只读视图，**写**一律走效果请求，由主循环施加
 	// （帧内顺序的权威只有一处）。空机制时这一层不产生任何行为——`Empty()` 直接跳。
-	ctx := &simCtx{spec: spec, objs: &objs, enemies: &enemies, mechanisms: mechanisms,
+	ctx := &simCtx{spec: spec, objs: &objs, ops: &ops, onField: onField, enemies: &enemies, mechanisms: mechanisms,
 		time: &t, frame: &frameNo, verdict: verdict, cost: &cost,
 		//: 召唤物的下标发号从**出怪表之后**开始。见 `simCtx.nextEnemyIndex`。
 		nextEnemyIndex: len(spec.Spawns)}
@@ -1260,7 +1270,7 @@ func runSimContext(cancelCtx context.Context, spec *Spec) (*Verdict, error) {
 			// ⚠ **召唤物也占位**，而 Go 侧现在**没有友方召唤物**（令那一族整个没建模）
 			// ⇒ 这一条现在只数干员，缺口已登记在 `docs/retreat-audit.md` §2.5。
 			if spec.DeployLimit > 0 {
-				if onFieldCount(onField) >= spec.DeployLimit {
+				if onFieldCountWithOps(onField, ops) >= spec.DeployLimit {
 					verdict.DeployRejected = append(verdict.DeployRejected,
 						[3]any{t, op.spec.Name,
 							fmt.Sprintf("部署位已满（同时上限 %d）", spec.DeployLimit)})
@@ -1291,6 +1301,8 @@ func runSimContext(cancelCtx context.Context, spec *Spec) (*Verdict, error) {
 			op.blocking = nil
 			op.attackTimer = 0
 			op.damageTaken = 0
+			op.exitHookFired = false
+			op.onExit = nil
 			// 「医者丰碑」的增益是**跟着这一次部署**的：撤了再下等于换了一个人，
 			// 上一局吃到的那份不跟过来（原版每次部署都是全新的 OperatorUnit，
 			// 那几个字段自然从零起）。
@@ -1469,6 +1481,26 @@ func runSimContext(cancelCtx context.Context, spec *Spec) (*Verdict, error) {
 
 		deploys = pending
 
+		// ---- 1a. 召唤物/装置部署（紧随常规干员部署） ----
+		if len(entityDeploys) > 0 {
+			edCtx := &EntityDeployContext{
+				Spec:    spec,
+				T:       t,
+				Frame:   frameNo,
+				Cost:    &cost,
+				Ops:     &ops,
+				Enemies: &enemies,
+				OnField: onField,
+				Verdict: verdict,
+				Sim:     ctx,
+				nextSeq: ctx.nextDeploySeq,
+			}
+			entityDeploys, err = processEntityDeploys(edCtx, entityDeploys)
+			if err != nil {
+				return nil, err
+			}
+		}
+
 		// ---- 1b. 手动开技能的请求（原版 2006-2009，紧随部署之后）
 		//
 		// 与原版同一套判据：**按格子找人**，找不到就什么也不发生。这里只记请求，
@@ -1499,7 +1531,7 @@ func runSimContext(cancelCtx context.Context, spec *Spec) (*Verdict, error) {
 			//: 取第一个会取到**第一次那条部署的对象**——它多半已经撤过／死过，于是这条
 			//: 撤退请求会被下面第 797 行判成「已经不在场」而**静默不撤**，真正在场的
 			//: 那一个留在场上。所以**在场的优先**。
-			op := opOnFieldByName(onField, objs, r.Operator)
+			op := findRetreatTarget(onField, objs, ops, r.Operator)
 			if op == nil {
 				//: 找不到人（名字写错／这一关没这人）**什么也不发生**——
 				//: 撤退请求不是命令，与 `SkillUseSpec` 同一口径；但要记一笔，
@@ -1521,7 +1553,7 @@ func runSimContext(cancelCtx context.Context, spec *Spec) (*Verdict, error) {
 				ctx.Trace("RETREAT-SKIP t=%.4f op=%s 已不在场", t, op.spec.Name)
 				continue
 			}
-			if onField[op.spec.CharID] != op {
+			if !op.isSummon && onField[op.spec.CharID] != op {
 				//: 还没部署到场上（请求排在部署之前）：**具名记一笔**，不是静默。
 				verdict.DeployRejected = append(verdict.DeployRejected,
 					[3]any{t, r.Operator, "撤退请求：这个人此刻还没部署"})
@@ -1844,6 +1876,9 @@ func runSimContext(cancelCtx context.Context, spec *Spec) (*Verdict, error) {
 		//
 		// 位置是定的：刚攒满技力的那一帧就得算数，晚一帧会让每次开技都慢一个 dt。
 		skillTickFrame(ops, t, spec, &cost, verdict)
+		if len(skillStops) > 0 {
+			skillStops = processSkillStops(ops, objs, onField, frameNo, t, verdict, skillStops)
+		}
 
 		// ---- 5.4 全场光环（原版 2831-2832）
 		//
@@ -1913,7 +1948,11 @@ func runSimContext(cancelCtx context.Context, spec *Spec) (*Verdict, error) {
 		for _, op := range ops {
 			if op.leftAt < 0 && (op.retreated || op.hp <= 0) {
 				op.leftAt = t
-				lastLeft[op.spec.CharID] = int64(frameNo)
+				if !op.isSummon {
+					lastLeft[op.spec.CharID] = int64(frameNo)
+				}
+				op.removeSummonFromOnField()
+				op.runExitCleanup(t, verdict)
 			}
 		}
 		if life <= 0 {
@@ -1969,7 +2008,7 @@ func runSimContext(cancelCtx context.Context, spec *Spec) (*Verdict, error) {
 		}
 	}
 	for _, o := range ops {
-		if !o.alive() && !o.retreated {
+		if !o.isSummon && !o.alive() && !o.retreated {
 			verdict.OperatorDeaths++
 		}
 	}
@@ -1993,6 +2032,8 @@ type simCtx struct {
 	countError error
 	spec       *Spec
 	objs       *[]*operator
+	ops        *[]*operator
+	onField    map[string]*operator
 	enemies    *[]*enemy
 	mechanisms *mech.Set
 	time       *float64
@@ -3006,6 +3047,9 @@ func operatorsAttackMode(ops []*operator, enemies []*enemy, dt, t float64, spec 
 		interval, err := op.intervalForEnemies(enemies)
 		if err != nil {
 			return err
+		}
+		if op.isSummon && interval <= 0 {
+			continue
 		}
 		if op.skillActive {
 			interval, err = quantizedSkillInterval(interval)
@@ -4700,7 +4744,12 @@ func (e *enemy) take(amount float64, src *operator) float64 {
 //     免得将来有人写一个不判 `alive` 的消费者，在「撤退后还剩一截血」上咬一口。
 func (o *operator) retreat() {
 	o.retreated = true
-	o.blocking = nil
+	if o.isSummon {
+		o.clearBlockingTargets()
+		o.removeSummonFromOnField()
+	} else {
+		o.blocking = nil
+	}
 	o.hp = 0
 	if o.spec.CharID == chen3CharID && o.chen3State != nil {
 		o.chen3State.CleanupOnExit()
@@ -4719,23 +4768,22 @@ func (o *operator) retreat() {
 	if o.lingState != nil {
 		o.lingState.CleanupOnExit()
 	}
+	var tm float64
+	var v *Verdict
+	if o.sim != nil {
+		if o.sim.time != nil {
+			tm = *o.sim.time
+		}
+		v = o.sim.verdict
+	}
+	o.runExitCleanup(tm, v)
 }
 
-// onFieldCount 数**此刻占着部署位**的干员个数。
-//
-// 判据是 `alive()`（`hp > 0 && !retreated`，见它的定义）——阵亡与已撤退的**不占位**，
-// 所以「满位时先撤一个再上一个」照样成立。`onField` 按 `char_id` 记着**最近一次部署**
-// 的那个对象（含已阵亡的），所以这里必须逐个数活着的，不能拿 `len(onField)` 当答案
-// （那会把死人与撤走的人也算成占位）。
-//
-// ⚠ 博士 2026-09-29 点名的**召唤物也占部署位**（令的那一族）：Go 侧现在没有友方
-// 召唤物，所以这里数不到它们——缺口登记在 `docs/retreat-audit.md` §2.5。
+// onFieldCount 数**此刻占着部署位**的在场单位权重之和（常规干员默认 1，召唤物按 deploySlots 计算）。
 func onFieldCount(onField map[string]*operator) int {
 	n := 0
 	for _, o := range onField {
-		if o.alive() {
-			n++
-		}
+		n += operatorDeploySlots(o)
 	}
 	return n
 }
@@ -5188,6 +5236,15 @@ func (o *operator) hurt(dealt float64) {
 		if o.spec.CharID == wangCharID && o.wangState != nil {
 			o.wangState.CleanupOnExit()
 		}
+		if o.isSummon {
+			o.clearBlockingTargets()
+			o.removeSummonFromOnField()
+		}
+		var tm float64
+		if o.sim.time != nil {
+			tm = *o.sim.time
+		}
+		o.runExitCleanup(tm, o.sim.verdict)
 		o.deathLogged = true
 		// 措辞照原版日志那一行：`阵亡（承受 N 伤害）`。
 		o.sim.verdict.Events = append(o.sim.verdict.Events, Event{

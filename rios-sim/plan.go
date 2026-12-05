@@ -36,5 +36,11 @@ type (
 // ReadPlan 读一份打法文件。转发到 core。
 func ReadPlan(path string) (PlayPlan, error) { return core.ReadPlan(path) }
 
+// ReadPlanShape 读一份打法文件并仅做结构校验（不拒绝运行时新动作字段）。转发到 core。
+func ReadPlanShape(path string) (PlayPlan, error) { return core.ReadPlanShape(path) }
+
 // ParsePlan 解析一份打法的 JSON 对象。转发到 core。
 func ParsePlan(obj map[string]json.RawMessage) (PlayPlan, error) { return core.ParsePlan(obj) }
+
+// ParsePlanShape 解析一份打法的 JSON 对象并仅做结构校验。转发到 core。
+func ParsePlanShape(obj map[string]json.RawMessage) (PlayPlan, error) { return core.ParsePlanShape(obj) }

@@ -86,6 +86,11 @@ type Spec struct {
 	//: 与同族的 `deploys` 一样**不带 `omitempty`**：没有请求时是 `[]`，不是缺键。
 	Retreats []RetreatSpec `json:"retreats"`
 
+	// 召唤物/装置运行时部署请求（Go 单方面扩协议，见 `specgo.go::specKeysGoOnly`）。
+	EntityDeploys []EntityDeploySpec `json:"entity_deploys,omitempty"`
+	// 主动关闭开启中技能的请求（Go 单方面扩协议，见 `specgo.go::specKeysGoOnly`）。
+	SkillStops []SkillStopSpec `json:"skill_stops,omitempty"`
+
 	//: 这一局用到了最小版本没覆盖的机制时，Python 侧在这里逐条写明。
 	//: 非空即拒跑——见文件头。
 	Unsupported  []string         `json:"unsupported,omitempty"`
@@ -527,6 +532,25 @@ type SkillUseSpec struct {
 // 而且按格子会在「同一格换过人」时撤错人。
 // （2026-09-25 独立复核 F8 更正：本注释原来引的 `unit.py` 的 `_retreat(name)` **不存在**。）
 type RetreatSpec struct {
+	Time     float64 `json:"time"`
+	Operator string  `json:"operator"`
+}
+
+// EntityDeploySpec 描述一条召唤物或装置的运行时部署请求（M-X1）。
+type EntityDeploySpec struct {
+	Time        float64       `json:"time"`
+	Owner       string        `json:"owner"`
+	OwnerCharID string        `json:"owner_char_id,omitempty"`
+	Position    [2]int        `json:"position"`
+	Direction   string        `json:"direction,omitempty"`
+	TokenKey    string        `json:"token_key,omitempty"`
+	Cost        int           `json:"cost,omitempty"`
+	DeploySlots int           `json:"deploy_slots,omitempty"`
+	Template    *OperatorSpec `json:"template,omitempty"`
+}
+
+// SkillStopSpec 描述一条主动关闭开启中技能的请求（M-X1）。
+type SkillStopSpec struct {
 	Time     float64 `json:"time"`
 	Operator string  `json:"operator"`
 }

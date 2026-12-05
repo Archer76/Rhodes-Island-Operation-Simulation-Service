@@ -129,6 +129,19 @@ type BaseAttackTimeModifier interface {
 	ModifyBaseAttackTime(o *operator, base float64) float64
 }
 
+// EntityDeployer 在处理 EntityDeploys 请求时由归属干员的可选处理器拦截执行。
+// 返回 handled=true 表示已由干员专属逻辑接管处理；返回 handled=false 且 err==nil 时回退至通用召唤物部署框架。
+type EntityDeployer interface {
+	OperatorHandler
+	OnEntityDeploy(ctx *EntityDeployContext, owner *operator, req EntityDeploySpec) (handled bool, err error)
+}
+
+// ExitHook 在干员或召唤物离场（撤退或阵亡）时触发一次专属离场清理逻辑。
+type ExitHook interface {
+	OperatorHandler
+	OnExit(op *operator, t float64, verdict *Verdict)
+}
+
 var (
 	operatorHandlers = map[string]OperatorHandler{}
 	operatorTickers  []Ticker
