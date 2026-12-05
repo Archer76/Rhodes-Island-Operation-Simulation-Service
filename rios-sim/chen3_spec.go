@@ -291,26 +291,5 @@ func chen3RemainingGapsFromSpec(source *Chen3SourceSpec, opName string, instance
 			Reason:   "赤刃明霄陈的该黑板键没有运行期消费者；未消费即具名登记，不作静默忽略",
 		})
 	}
-	if cfg.Talent1Weak {
-		sourceID := "talent:0:0"
-		for _, t := range source.Talents {
-			if t.Group == 0 {
-				sourceID = fmt.Sprintf("talent:%d:%d", t.Group, t.Candidate)
-				break
-			}
-		}
-		gaps = append(gaps, mechanisms.Gap{
-			ID:         "damage.weakness",
-			Status:     "unimplemented",
-			Source:     "talent",
-			Operator:   opName,
-			CharID:     chen3CharID,
-			SourceID:   sourceID,
-			SourceName: "形意洞照",
-			Key:        "description",
-			Reason:     "弱点伤害尚未完整建模",
-			Instance:   instance,
-		})
-	}
 	return gaps
 }

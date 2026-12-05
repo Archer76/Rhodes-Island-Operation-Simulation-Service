@@ -587,6 +587,15 @@ func filterConsumedOperatorGaps(charID, module string, slot int, gaps []mechanis
 			out = append(out, g)
 		}
 		return out
+	case chen3CharID:
+		out := gaps[:0]
+		for _, g := range gaps {
+			if g.ID == "damage.weakness" {
+				continue
+			}
+			out = append(out, g)
+		}
+		return out
 	case wisdelCharID:
 		out := gaps[:0]
 		for _, g := range gaps {

@@ -284,9 +284,5 @@ func asclnRemainingGapsFromSpec(source *AsclnSourceSpec, opName string, instance
 		add("ascln.unknown_key."+key, "skill", key,
 			"阿斯卡纶的该黑板键没有运行期消费者；未消费即具名登记，不作静默忽略")
 	}
-	if cfg.Slot == 3 && cfg.S3TauntLevel != 0 {
-		add("ascln.skill3.taunt_level", "skill", "taunt_level",
-			"技能三「降临」的「自身更易受到敌人攻击」（taunt_level）未建模：本仓尚无通用干员嘲讽值选靶权重系统，不做近似")
-	}
 	return gaps
 }

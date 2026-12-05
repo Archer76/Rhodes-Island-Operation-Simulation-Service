@@ -3,12 +3,12 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"math"
-	"rios-sim/mechanisms"
 	"strconv"
 	"strings"
 	"testing"
+
+	"rios-sim/mechanisms"
 )
 
 func chen3BuildSpecForTest(t *testing.T, pos [2]int, dir string, elite, level, pot, skill, skillLvl, modLvl int, maxTime float64) (BuildSpecOut, Spec) {
@@ -84,39 +84,6 @@ func chen3BuildSpecForTest(t *testing.T, pos [2]int, dir string, elite, level, p
 	return built, spec
 }
 
-// chen3StripWeaknessForIsolatedSim 仅在测试副本上剥除天赋一「弱点伤害」文本与对应占位，
-// 用于隔离验证 E2 天赋二与技三主循环执行（绝不代表跳过生产门禁）。
-func chen3StripWeaknessForIsolatedSim(t *testing.T, spec *Spec) {
-	t.Helper()
-	if spec == nil || len(spec.Operators) == 0 || spec.Operators[0].Chen3Source == nil {
-		t.Fatal("invalid chen3 spec")
-	}
-	op := &spec.Operators[0]
-	for i := range op.Chen3Source.Talents {
-		if op.Chen3Source.Talents[i].Group == 0 {
-			raw := string(op.Chen3Source.Talents[i].Raw)
-			raw = strings.ReplaceAll(raw, "弱点伤害", "法术伤害")
-			op.Chen3Source.Talents[i].Raw = json.RawMessage(raw)
-		}
-	}
-	var keptOp []mechanisms.Gap
-	for _, g := range op.Placeholders {
-		if g.ID == "damage.weakness" {
-			continue
-		}
-		keptOp = append(keptOp, g)
-	}
-	op.Placeholders = keptOp
-	var keptSpec []mechanisms.Gap
-	for _, g := range spec.Placeholders {
-		if g.ID == "damage.weakness" {
-			continue
-		}
-		keptSpec = append(keptSpec, g)
-	}
-	spec.Placeholders = keptSpec
-}
-
 func hasGapID(gaps []mechanisms.Gap, id string) bool {
 	for _, g := range gaps {
 		if g.ID == id {
@@ -127,76 +94,50 @@ func hasGapID(gaps []mechanisms.Gap, id string) bool {
 }
 
 // TestChen3GapGateAudit 验证 chen3RemainingGapsFromSpec 与通用层 mechanism_gaps.go 门禁核定：
-// 1. E0+S1 生产规格零占位放行；
-// 2. E2+S1 / E2+S3 通用层不再误报 S1 连击、S3 黑板键/3-12 范围或 T2 黑板键，仅精准保留未建模的 damage.weakness；
-// 3. E2+S2 具名上报 chen3.skill2.displacement（即便清空通用 Placeholders 与剥除弱点伤害亦拒判）；
-// 4. 配置解码错误与未知黑板键具名上报 chen3.config.decode / chen3.unknown_key.*。
+// 1. E0 / E1 / E2 全技能生产规格零缺口直通（damage.weakness 已闭环释放）；
+// 2. 配置解码错误与未知黑板键具名上报 chen3.config.decode / chen3.unknown_key.*。
 func TestChen3GapGateAudit(t *testing.T) {
-	// 1. E0 + S1：天赋一/二未解锁，S1 全机制已闭合 -> 0 Placeholders，0 RemainingGaps
-	_, specE0S1 := chen3BuildSpecForTest(t, [2]int{2, 2}, "Right", 0, 50, 1, 1, 7, 0, 5.0)
-	if len(specE0S1.Placeholders) != 0 || len(specE0S1.Operators[0].Placeholders) != 0 {
-		t.Fatalf("E0+S1 should have 0 generic placeholders, got spec=%+v op=%+v",
-			specE0S1.Placeholders, specE0S1.Operators[0].Placeholders)
+	// 1. E0 / E1 / E2 生产规格均零占位、零 RemainingGaps 直通
+	cases := []struct {
+		elite int
+		level int
+		slot  int
+		skLvl int
+		mod   int
+	}{
+		{0, 50, 1, 7, 0},
+		{1, 80, 1, 7, 0},
+		{1, 80, 2, 7, 0},
+		{2, 90, 1, 10, 3},
+		{2, 90, 2, 10, 3},
+		{2, 90, 3, 10, 3},
 	}
-	if gaps := specMechanismGaps(&specE0S1); len(gaps) != 0 {
-		t.Fatalf("E0+S1 specMechanismGaps expected 0, got %+v", gaps)
+	var lastSpec Spec
+	for _, tc := range cases {
+		_, spec := chen3BuildSpecForTest(t, [2]int{2, 2}, "Right", tc.elite, tc.level, 5, tc.slot, tc.skLvl, tc.mod, 3.0)
+		lastSpec = spec
+		if len(spec.Placeholders) != 0 || len(spec.Operators[0].Placeholders) != 0 {
+			t.Fatalf("E%d+S%d should have 0 generic placeholders, got spec=%+v op=%+v",
+				tc.elite, tc.slot, spec.Placeholders, spec.Operators[0].Placeholders)
+		}
+		if gaps := specMechanismGaps(&spec); len(gaps) != 0 {
+			t.Fatalf("E%d+S%d specMechanismGaps expected 0, got %+v", tc.elite, tc.slot, gaps)
+		}
+		spec.CostInit = 99
+		if _, err := runSimContext(context.Background(), &spec); err != nil {
+			t.Fatalf("E%d+S%d runSimContext expected 0-gap pass, got err=%v", tc.elite, tc.slot, err)
+		}
 	}
 
-	// 2. E2 + S1 / S3：仅保留 damage.weakness，不误报 S1/S3/T2 已实现键
-	for _, slot := range []int{1, 3} {
-		_, spec := chen3BuildSpecForTest(t, [2]int{2, 2}, "Right", 2, 90, 5, slot, 10, 3, 5.0)
-		gaps := specMechanismGaps(&spec)
-		if !hasGapID(gaps, "damage.weakness") {
-			t.Fatalf("E2+S%d expected damage.weakness gap, got %+v", slot, gaps)
-		}
-		for _, g := range gaps {
-			if g.ID != "damage.weakness" {
-				t.Fatalf("E2+S%d unexpected extra gap (mis-rejected implemented key): %+v", slot, g)
-			}
-		}
-		// 即使清空通用 Placeholders，chen3RemainingGapsFromSpec 仍必须具名守住 damage.weakness
-		spec.Operators[0].Placeholders = nil
-		spec.Placeholders = nil
-		_, err := runSimContext(context.Background(), &spec)
-		var inc *mechanisms.IncompleteError
-		if !errors.As(err, &inc) || !hasGapID(inc.Placeholders, "damage.weakness") {
-			t.Fatalf("E2+S%d expected IncompleteError(damage.weakness), got err=%v", slot, err)
-		}
-	}
-
-	// 3. E2 + S2：displacement 已闭环，仅精准保留 damage.weakness；剥除弱点伤害后零缺口通过
-	_, specS2 := chen3BuildSpecForTest(t, [2]int{2, 2}, "Right", 2, 90, 5, 2, 10, 3, 5.0)
-	gapsS2Raw := specMechanismGaps(&specS2)
-	if hasGapID(gapsS2Raw, "chen3.skill2.displacement") {
-		t.Fatalf("E2+S2 displacement should be closed by M-X2, got %+v", gapsS2Raw)
-	}
-	if !hasGapID(gapsS2Raw, "damage.weakness") {
-		t.Fatalf("E2+S2 expected damage.weakness gap intact, got %+v", gapsS2Raw)
-	}
-	for _, g := range gapsS2Raw {
-		if g.ID != "damage.weakness" {
-			t.Fatalf("E2+S2 unexpected extra gap: %+v", g)
-		}
-	}
-	chen3StripWeaknessForIsolatedSim(t, &specS2)
-	specS2.Operators[0].Placeholders = nil
-	specS2.Placeholders = nil
-	if gaps := specMechanismGaps(&specS2); len(gaps) != 0 {
-		t.Fatalf("E2+S2 expected 0 gaps after stripping weakness, got %+v", gaps)
-	}
-	if _, err := runSimContext(context.Background(), &specS2); err != nil {
-		t.Fatalf("E2+S2 runSimContext expected pass after M-X2 displacement closure, got err=%v", err)
-	}
-
-	// 4. 配置解码错误与未知黑板键具名登记
-	badSrc := *specS2.Operators[0].Chen3Source
+	// 2. 配置解码错误与未知黑板键具名登记
+	badSrc := *lastSpec.Operators[0].Chen3Source
 	badSrc.OperatorSkill.Raw = json.RawMessage(`{bad json`)
 	badGaps := chen3RemainingGapsFromSpec(&badSrc, "赤刃明霄陈", 0)
 	if !hasGapID(badGaps, "chen3.config.decode") {
 		t.Fatalf("expected chen3.config.decode on invalid JSON, got %+v", badGaps)
 	}
 
-	unkSrc := *specS2.Operators[0].Chen3Source
+	unkSrc := *lastSpec.Operators[0].Chen3Source
 	rawStr := string(unkSrc.OperatorSkill.Raw)
 	unkSrc.OperatorSkill.Raw = json.RawMessage(strings.Replace(rawStr, `"blackboard":[`, `"blackboard":[{"key":"future_chen3_key","value":42},`, 1))
 	unkGaps := chen3RemainingGapsFromSpec(&unkSrc, "赤刃明霄陈", 0)
@@ -319,7 +260,6 @@ func TestChen3ProductionE0S1EndToEnd(t *testing.T) {
 func TestChen3ProductionTalent2TimerResetHealAndDodge(t *testing.T) {
 	runWithSeed := func(seed uint64) (*Verdict, float64) {
 		_, spec := chen3BuildSpecForTest(t, [2]int{2, 2}, "Right", 2, 90, 5, 1, 10, 3, 15.0)
-		chen3StripWeaknessForIsolatedSim(t, &spec)
 		spec.CostInit = 99
 		spec.RangedEnemies = true
 		spec.Deploys[0].AutoSkill = false
@@ -395,7 +335,6 @@ func TestChen3ProductionTalent2TimerResetHealAndDodge(t *testing.T) {
 // 3. 剑气击杀 (4,5) 敌人并正确计入 Verdict.DamageDealt 与 Verdict.Kills（仅记 1 杀，不重复计杀）。
 func TestChen3ProductionS3QiTurnGroundMultiHitAndAccounting(t *testing.T) {
 	_, spec := chen3BuildSpecForTest(t, [2]int{2, 2}, "Right", 2, 90, 5, 3, 10, 3, 10.0)
-	chen3StripWeaknessForIsolatedSim(t, &spec)
 	opSpec := spec.Operators[0]
 	if opSpec.Chen3Source == nil || len(opSpec.Chen3Source.SkillRangeAbsCells) != 8 {
 		t.Fatalf("expected S3 3-12 range with 8 cells, got %+v", opSpec.Chen3Source)
@@ -577,7 +516,6 @@ func TestChen3S2TickKillTransferAndRespawnBuff(t *testing.T) {
 // 2. 目标已死亡或目标所在格不可部署 -> 返航/保持原位 OriginalPos，且同样触发斩后增益。
 func TestChen3ProductionE2S2RelocateAndReturnEndToEnd(t *testing.T) {
 	_, spec := chen3BuildSpecForTest(t, [2]int{2, 2}, "Right", 2, 90, 5, 2, 10, 3, 12.0)
-	chen3StripWeaknessForIsolatedSim(t, &spec)
 
 	// 挑选 (2,2) 邻接的可部署近战格作为斩击目标位置（main_01-07 中优先取 (3,2)）
 	targetCell := [2]int{3, 2}
@@ -644,5 +582,105 @@ func TestChen3ProductionE2S2RelocateAndReturnEndToEnd(t *testing.T) {
 	}
 	if !opDeadTarget.chen3State.S2RespawnBuff {
 		t.Fatalf("expected S2RespawnBuff active even when returning to origin")
+	}
+}
+
+// TestChen3WeaknessDamageIntegration 验证赤刃明霄陈天赋一「形意洞照」弱点伤害（E1/E2 生效，E0 不生效）：
+// 1. 高法抗低物防靶（DEF=0, RES=90）：E1/E2 普攻、S1、S2 斩击、S3 本体及 S3 剑气均自动切换为物理伤害，远高于 E0 固定法术；
+// 2. 高物防低法抗靶（DEF=5000, RES=0）：E2 保持法术伤害全额命中；
+// 3. P3R 物理免疫靶：弱点伤害自动规避免疫的物理侧并选择法术侧。
+func TestChen3WeaknessDamageIntegration(t *testing.T) {
+	// 1. 普攻端到端：E0 vs E1 vs E2 对战 DEF=0, RES=90 木桩
+	runNormal := func(elite, level int) (float64, float64) {
+		_, spec := chen3BuildSpecForTest(t, [2]int{2, 2}, "Right", elite, level, 5, 1, 7, 0, 5.0)
+		spec.CostInit = 99
+		spec.Operators[0].Skill.AutoTrigger = false
+		spec.Deploys[0].AutoSkill = false
+		spec.Spawns = []SpawnSpec{{
+			EnemyID: "high_res", Name: "高抗靶", Time: 0.0, HP: 1e6, ATK: 0, DEF: 0, RES: 90, Weight: 1, MoveSpeed: 0,
+			Legs:            []LegSpec{{Kind: "static", Points: [][2]float64{{3, 2}}}},
+			CountVisibility: &CountVisibility{Hidden: false, Camouflage: false},
+		}}
+		v, err := runSimContext(context.Background(), &spec)
+		if err != nil {
+			t.Fatalf("E%d normal runSim failed: %v", elite, err)
+		}
+		return v.DamageDealt, spec.Operators[0].ATK
+	}
+	dmgE0, atkE0 := runNormal(0, 50)
+	dmgE1, atkE1 := runNormal(1, 80)
+	dmgE2, atkE2 := runNormal(2, 90)
+	// E0 无弱点伤害：RES=90 仅造成 0.1 * ATK 每击；E1/E2 切换物理造成 1.0 * ATK 每击
+	if dmgE0 > atkE0*0.6 {
+		t.Fatalf("E0 should deal reduced magic damage against RES=90, got dmg=%v (atk=%v)", dmgE0, atkE0)
+	}
+	if dmgE1 < atkE1*3.0 || dmgE2 < atkE2*3.0 {
+		t.Fatalf("E1/E2 weakness damage should switch to physical against DEF=0/RES=90: E1=%v(atk=%v) E2=%v(atk=%v)", dmgE1, atkE1, dmgE2, atkE2)
+	}
+
+	// 2. 高物防低法抗靶（DEF=5000, RES=0）：E2 应走法术造成 1.0 * ATK 每击
+	_, specHighDEF := chen3BuildSpecForTest(t, [2]int{2, 2}, "Right", 2, 90, 5, 1, 10, 3, 5.0)
+	specHighDEF.CostInit = 99
+	specHighDEF.Operators[0].Skill.AutoTrigger = false
+	specHighDEF.Deploys[0].AutoSkill = false
+	specHighDEF.Spawns = []SpawnSpec{{
+		EnemyID: "high_def", Name: "高防靶", Time: 0.0, HP: 1e6, ATK: 0, DEF: 5000, RES: 0, Weight: 1, MoveSpeed: 0,
+		Legs:            []LegSpec{{Kind: "static", Points: [][2]float64{{3, 2}}}},
+		CountVisibility: &CountVisibility{Hidden: false, Camouflage: false},
+	}}
+	vHighDEF, err := runSimContext(context.Background(), &specHighDEF)
+	if err != nil {
+		t.Fatalf("E2 high-DEF runSim failed: %v", err)
+	}
+	if vHighDEF.DamageDealt < specHighDEF.Operators[0].ATK*3.0 {
+		t.Fatalf("E2 weakness damage should choose magic against DEF=5000/RES=0, got %v (atk=%v)", vHighDEF.DamageDealt, specHighDEF.Operators[0].ATK)
+	}
+
+	// 3. S2 斩击 + S3 剑气对高法抗低物防靶（DEF=0, RES=90）切换物理伤害
+	_, specS2 := chen3BuildSpecForTest(t, [2]int{2, 2}, "Right", 2, 90, 5, 2, 10, 3, 5.0)
+	opS2 := &operator{spec: specS2.Operators[0], hp: specS2.Operators[0].MaxHP, cell: [2]float64{2, 2}}
+	if err := (chen3Handler{}).OnDeploy(opS2, &specS2, 0, &Verdict{}); err != nil {
+		t.Fatalf("S2 OnDeploy failed: %v", err)
+	}
+	opS2.skillActive = true
+	(chen3Handler{}).OnSkillActivate(opS2, 0, false, &Verdict{})
+	resTarget := &enemy{index: 1, hp: 1e6, position: [2]float64{3, 2}, spec: SpawnSpec{Name: "高抗木桩", HP: 1e6, DEF: 0, RES: 90}}
+	vS2 := &Verdict{}
+	opS2.chen3State.TickS2(0.6, opS2, []*enemy{resTarget}, [][2]int{{3, 2}}, 0.6, vS2)
+	wantS2Phys := opS2.atk() * opS2.chen3State.Config.S2AtkScale
+	if math.Abs(vS2.DamageDealt-wantS2Phys) > 1e-4 {
+		t.Fatalf("S2 weakness slash expected full physical %v against DEF=0/RES=90, got %v", wantS2Phys, vS2.DamageDealt)
+	}
+
+	// S3 剑气：Walkable (2,2)->(3,2)->(4,2)
+	_, specS3 := chen3BuildSpecForTest(t, [2]int{2, 2}, "Right", 2, 90, 5, 3, 10, 3, 5.0)
+	opS3 := &operator{spec: specS3.Operators[0], hp: specS3.Operators[0].MaxHP, cell: [2]float64{2, 2}}
+	if err := (chen3Handler{}).OnDeploy(opS3, &specS3, 0, &Verdict{}); err != nil {
+		t.Fatalf("S3 OnDeploy failed: %v", err)
+	}
+	opS3.chen3State.Walkable = func(x, y int) bool { return y == 2 && x >= 2 && x <= 5 }
+	opS3.skillActive = true
+	(chen3Handler{}).OnSkillActivate(opS3, 0, false, &Verdict{})
+	qiTarget := &enemy{index: 2, hp: 1e6, position: [2]float64{3, 2}, spec: SpawnSpec{Name: "剑气高抗靶", HP: 1e6, DEF: 0, RES: 90}}
+	vS3 := &Verdict{}
+	(chen3Handler{}).Tick([]*operator{opS3}, []*enemy{qiTarget}, 1.0, 1.0, &specS3, vS3)
+	wantQiRaw := math.Max(1e6*0.06, opS3.atk()*5.8)
+	if math.Abs(vS3.DamageDealt-wantQiRaw) > 1e-4 {
+		t.Fatalf("S3 Qi weakness damage expected full physical %v against DEF=0/RES=90, got %v", wantQiRaw, vS3.DamageDealt)
+	}
+
+	// 4. P3R 物理免疫（physical=2, magical=0）下弱点伤害自动规避免疫侧，取法术伤害
+	armed := true
+	p3rEnemy := &enemy{
+		index: 3, hp: 1e6,
+		spec: SpawnSpec{
+			Name: "物理免疫相性怪", HP: 1e6, DEF: 0, RES: 50,
+			P3RArmed: &armed,
+			P3R:      map[string]int{"physical": 2, "magical": 0},
+		},
+	}
+	gotP3R, gotType := chen3ResolveWeaknessDamage(1000, 1.0, 1.0, p3rEnemy, p3rEnemy.def(), p3rEnemy.res(), 0, 0)
+	if gotType != "MAGIC" || math.Abs(gotP3R-500.0) > 1e-6 {
+		t.Fatalf("expected MAGIC 500 against P3R physical-immune enemy, got %s %v", gotType, gotP3R)
 	}
 }

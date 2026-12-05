@@ -30,6 +30,7 @@ type AsclnRuntimeConfig struct {
 	Slot            int      `json:"slot"`
 	SkillLevel      int      `json:"skill_level"`
 	BaseAttackTime  float64  `json:"base_attack_time"`
+	BaseTauntLevel  float64  `json:"base_taunt_level"`
 	SPType          string   `json:"sp_type"`
 	SPCost          int      `json:"sp_cost"`
 	InitSP          int      `json:"init_sp"`
@@ -85,13 +86,14 @@ func decodeAsclnRuntimeConfig(s *AsclnSourceSpec) (*AsclnRuntimeConfig, error) {
 
 	consumed := make(map[string]bool)
 
-	// 0. 从 character 原始证据提取基础攻击间隔
+	// 0. 从 character 原始证据提取基础攻击间隔与基础嘲讽等级
 	if rawChar, ok := s.Evidence["character"]; ok && len(rawChar) > 0 {
 		var charData struct {
 			Phases []struct {
 				AttributesKeyFrames []struct {
 					Data struct {
 						BaseAttackTime float64 `json:"baseAttackTime"`
+						TauntLevel     float64 `json:"tauntLevel"`
 					} `json:"data"`
 				} `json:"attributesKeyFrames"`
 			} `json:"phases"`
@@ -99,8 +101,11 @@ func decodeAsclnRuntimeConfig(s *AsclnSourceSpec) (*AsclnRuntimeConfig, error) {
 		if err := json.Unmarshal(rawChar, &charData); err == nil {
 			if s.Elite >= 0 && s.Elite < len(charData.Phases) {
 				kfs := charData.Phases[s.Elite].AttributesKeyFrames
-				if len(kfs) > 0 && kfs[len(kfs)-1].Data.BaseAttackTime > 0 {
-					cfg.BaseAttackTime = kfs[len(kfs)-1].Data.BaseAttackTime
+				if len(kfs) > 0 {
+					if kfs[len(kfs)-1].Data.BaseAttackTime > 0 {
+						cfg.BaseAttackTime = kfs[len(kfs)-1].Data.BaseAttackTime
+					}
+					cfg.BaseTauntLevel = kfs[len(kfs)-1].Data.TauntLevel
 				}
 			}
 		}

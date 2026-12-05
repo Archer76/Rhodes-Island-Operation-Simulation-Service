@@ -133,6 +133,53 @@ func (st *UlpiaBattleState) ulpiaTalent2Bonus() (hpBonus float64, atkBonus float
 	return hpBonus, atkBonus
 }
 
+// ulpiaRefreshAbyssalAura 依据场上存活乌尔比安的第二天赋层数，刷新其他【深海猎人】干员的生命上限与攻击力光环。
+func ulpiaRefreshAbyssalAura(ops []*operator) {
+	for _, op := range ops {
+		if op == nil {
+			continue
+		}
+		op.ulpiaAuraMaxHP = 0
+		op.ulpiaAuraAtk = 0
+	}
+	for _, op := range ops {
+		if op == nil || op.spec.CharID != ulpiaCharID || op.ulpiaState == nil || !op.alive() {
+			continue
+		}
+		st := op.ulpiaState
+		cfg := st.Config
+		if cfg == nil || !cfg.Talent2Enabled || st.KillStack <= 0 {
+			continue
+		}
+		stacks := st.KillStack
+		if cfg.Talent2AbyssalMaxStack > 0 && stacks > cfg.Talent2AbyssalMaxStack {
+			stacks = cfg.Talent2AbyssalMaxStack
+		}
+		hpBonus := float64(stacks) * cfg.Talent2AbyssalMaxHP
+		atkBonus := float64(stacks) * cfg.Talent2AbyssalAtk
+		if hpBonus == 0 && atkBonus == 0 {
+			continue
+		}
+		for _, ally := range ops {
+			if ally == nil || !ally.alive() || ally == op || ally.isSummon {
+				continue
+			}
+			if ally.spec.GroupID != "abyssal" {
+				continue
+			}
+			ally.ulpiaAuraMaxHP = math.Max(ally.ulpiaAuraMaxHP, hpBonus)
+			ally.ulpiaAuraAtk = math.Max(ally.ulpiaAuraAtk, atkBonus)
+		}
+	}
+	for _, op := range ops {
+		if op != nil && op.alive() {
+			if maxHP := op.maxHP(); op.hp > maxHP {
+				op.hp = maxHP
+			}
+		}
+	}
+}
+
 // ulpiaBlockCntBonus 返回乌尔比安当前的阻挡数加成（技能二 + 模组Y 满层）。
 func (o *operator) ulpiaBlockCntBonus() int {
 	if o == nil || o.ulpiaState == nil {

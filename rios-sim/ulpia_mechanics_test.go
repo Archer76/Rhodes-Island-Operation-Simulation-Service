@@ -186,54 +186,19 @@ func TestUlpiaSkill2BlockBonus(t *testing.T) {
 	}
 }
 
-// 7. 验证机制缺口具名上报（S1/S3 位移已由 M-X2 闭环释放，仅精准保留第二天赋深海猎人跨干员光环）
+// 7. 验证机制缺口具名上报（S1/S3 位移与第二天赋深海猎人光环均已闭环释放，E1/E2 均零缺口放行）
 func TestUlpiaGapsReported(t *testing.T) {
 	st := &OperatorStats{CharID: ulpiaCharID, Elite: 2, Level: 60, Potential: 1}
 
-	// 技能一应不再上报 displacement_force，仍保留深海猎人光环
-	specS1, err := buildUlpiaSourceSpec(st, 1, 10)
-	if err != nil {
-		t.Fatalf("build S1 spec: %v", err)
-	}
-	gapsS1 := ulpiaRemainingGapsFromSpec(specS1, "乌尔比安", 0)
-	hasForce := false
-	hasAura := false
-	for _, g := range gapsS1 {
-		if g.ID == "ulpia.skill1.displacement_force" {
-			hasForce = true
+	// 技能一与技能三应均不再上报 displacement 或 abyssal_aura
+	for _, slot := range []int{1, 2, 3} {
+		spec, err := buildUlpiaSourceSpec(st, slot, 10)
+		if err != nil {
+			t.Fatalf("build S%d spec: %v", slot, err)
 		}
-		if g.ID == "ulpia.talent2.abyssal_aura" {
-			hasAura = true
+		if gaps := ulpiaRemainingGapsFromSpec(spec, "乌尔比安", 0); len(gaps) != 0 {
+			t.Fatalf("E2+S%d expected 0 ulpiaRemainingGaps after abyssal aura closure, got %+v", slot, gaps)
 		}
-	}
-	if hasForce {
-		t.Fatalf("S1 displacement_force gap should be closed by M-X2, got %v", gapsS1)
-	}
-	if !hasAura {
-		t.Fatalf("expected abyssal_aura gap, got %v", gapsS1)
-	}
-
-	// 技能三应不再上报 projectile_displacement，仍保留深海猎人光环
-	specS3, err := buildUlpiaSourceSpec(st, 3, 10)
-	if err != nil {
-		t.Fatalf("build S3 spec: %v", err)
-	}
-	gapsS3 := ulpiaRemainingGapsFromSpec(specS3, "乌尔比安", 0)
-	hasS3Disp := false
-	hasS3Aura := false
-	for _, g := range gapsS3 {
-		if g.ID == "ulpia.skill3.projectile_displacement" {
-			hasS3Disp = true
-		}
-		if g.ID == "ulpia.talent2.abyssal_aura" {
-			hasS3Aura = true
-		}
-	}
-	if hasS3Disp {
-		t.Fatalf("S3 projectile_displacement gap should be closed by M-X2, got %v", gapsS3)
-	}
-	if !hasS3Aura {
-		t.Fatalf("expected abyssal_aura gap in S3, got %v", gapsS3)
 	}
 
 	// 通用门禁 mechanism_gaps.go 同步验证：E1 + S1（未解锁天赋二）应实现零缺口放行

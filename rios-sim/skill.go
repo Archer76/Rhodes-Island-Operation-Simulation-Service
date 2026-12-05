@@ -323,6 +323,7 @@ func (o *operator) maxHP() float64 {
 	if o.shuMaxHpPct != 0 {
 		base *= 1 + o.shuMaxHpPct
 	}
+	base += o.ulpiaAuraMaxHP
 	if mh, ok := operatorHandlerFor(o.spec.CharID).(MaxHPModifier); ok {
 		base = mh.ModifyMaxHP(o, base)
 	}
@@ -423,7 +424,7 @@ func (o *operator) atk() float64 {
 	if p := o.profile(); p != nil {
 		base = p.ATK
 	}
-	res := base + o.spec.ATK*(o.auraAtkPct+o.shuAtkPct)
+	res := base + o.spec.ATK*(o.auraAtkPct+o.shuAtkPct) + o.ulpiaAuraAtk
 	if am, ok := operatorHandlerFor(o.spec.CharID).(ATKModifier); ok {
 		res = am.ModifyATK(o, res)
 	}
@@ -467,6 +468,18 @@ func (o *operator) res() float64 {
 		base = rm.ModifyRES(o, base)
 	}
 	return base
+}
+
+// tauntLevel 返回这名干员当前的嘲讽等级（默认为 0，含伏击客基础 -1 与技能/天赋加成）。
+func (o *operator) tauntLevel() float64 {
+	if o == nil {
+		return 0
+	}
+	tl := 0.0
+	if tm, ok := operatorHandlerFor(o.spec.CharID).(TauntLevelModifier); ok {
+		tl = tm.ModifyTauntLevel(o, tl)
+	}
+	return tl
 }
 
 // dodgeVs 是这名干员针对某个伤害类型的闪避比例（原版
