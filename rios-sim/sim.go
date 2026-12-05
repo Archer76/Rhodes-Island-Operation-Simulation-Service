@@ -643,6 +643,7 @@ type operator struct {
 	wisdelState *wisdelCombatState
 	// ---- 电弧（char_4195_radian）机制状态
 	radianState *RadianCombatState
+	radianToken *RadianTokenEntity
 	// ---- 令（char_2023_ling）机制状态
 	lingState *LingCombatState
 
@@ -4782,6 +4783,13 @@ func (o *operator) retreat() {
 	if o.radianState != nil {
 		o.radianState.CleanupOnExit(nil)
 	}
+	if o.isSummon && o.radianToken != nil {
+		o.radianToken.CurrentHp = 0
+		o.radianToken.BarrierHp = 0
+		if o.owner != nil && o.owner.radianState != nil {
+			o.owner.radianState.NotifyTokenRemoval(o.radianToken, nil)
+		}
+	}
 	if o.lingState != nil {
 		o.lingState.CleanupOnExit()
 	}
@@ -5138,6 +5146,9 @@ func (o *operator) take(amount float64) float64 {
 	if o.spec.CharID == radianCharID && o.radianState != nil {
 		amount = o.radianState.AbsorbOwnerDamage(amount)
 	}
+	if o.isSummon && o.radianToken != nil {
+		amount = absorbRadianTokenDamage(o.radianToken, amount)
+	}
 	dealt := math.Min(o.hp, amount)
 	o.hurt(dealt)
 	return dealt
@@ -5185,6 +5196,12 @@ func (o *operator) hurt(dealt float64) {
 			o.radianState.OwnerHp = o.hp
 		} else {
 			o.radianState.CleanupOnExit(nil)
+		}
+	}
+	if o.isSummon && o.radianToken != nil {
+		o.radianToken.CurrentHp = o.hp
+		if !o.alive() && o.owner != nil && o.owner.radianState != nil {
+			o.owner.radianState.NotifyTokenRemoval(o.radianToken, nil)
 		}
 	}
 	// 令（char_2023_ling）：阵亡时清理技能状态与在场召唤物实例

@@ -38,8 +38,11 @@ type RadianSourceSpec struct {
 	TokenKey            string                     `json:"token_key"`
 	TokenSkill          RadianSourceLevel          `json:"token_skill"`
 	RawSlot             json.RawMessage            `json:"raw_slot"`
-	Module              *RadianSourceLevel         `json:"module,omitempty"`
-	Evidence            map[string]json.RawMessage `json:"evidence"`
+	Module                *RadianSourceLevel         `json:"module,omitempty"`
+	MapKnown              bool                       `json:"map_known,omitempty"`
+	DeployableMeleeCells  [][2]int                   `json:"deployable_melee_cells,omitempty"`
+	DeployableRangedCells [][2]int                   `json:"deployable_ranged_cells,omitempty"`
+	Evidence              map[string]json.RawMessage `json:"evidence"`
 	UserRulings         map[string]string          `json:"user_rulings"`
 	Unresolved          []string                   `json:"unresolved"`
 }
@@ -238,28 +241,6 @@ func radianRemainingGapsFromSpec(source *RadianSourceSpec, opName string, instan
 	for _, key := range cfg.UnusedKeys {
 		add("radian.unknown_key."+key, "skill", source.OperatorSkill.ID, key, nil, "unidentified",
 			"电弧的该黑板键没有运行期消费者；未消费即具名登记，不作静默忽略")
-	}
-
-	t1SourceID := "talent:0:0"
-	for _, t := range source.Talents {
-		if t.Group == 0 {
-			t1SourceID = fmt.Sprintf("talent:%d:%d", t.Group, t.Candidate)
-			break
-		}
-	}
-	add("radian.talent1.token_deploy", "talent", t1SourceID, "cnt", cfg.InventoryMax, "unimplemented",
-		"第一天赋「卡带里的灵感」依赖通用召唤物框架（M-X1）在 PlayPlan 指定格位与朝向部署电弧召唤塔并承担独立生命、受击与阻挡实体；当前生产路径尚无 M-X1 召唤物落位入口，按零近似原则具名拒判")
-
-	switch cfg.Slot {
-	case 1:
-		add("radian.skill1.token_deploy", "skill", source.OperatorSkill.ID, "overrideTokenKey", cfg.TokenKey, "unimplemented",
-			"技能一「律动线」依赖通用召唤物框架（M-X1）在近战位部署戴乌（token_10051_radian_tower1）并承担独立阻挡、受击与屏障协同，当前生产路径尚无 M-X1 召唤物落位入口；按零近似原则具名拒判，绝不静默近似")
-	case 2:
-		add("radian.skill2.token_deploy", "skill", source.OperatorSkill.ID, "overrideTokenKey", cfg.TokenKey, "unimplemented",
-			"技能二「环形鳞地」依赖通用召唤物框架（M-X1）在近战位部署鳞地（token_10052_radian_tower2）并发射多发/延长飞行距离子弹，当前生产路径尚无 M-X1 召唤物落位入口；按零近似原则具名拒判，绝不静默近似")
-	case 3:
-		add("radian.skill3.token_deploy", "skill", source.OperatorSkill.ID, "overrideTokenKey", cfg.TokenKey, "unimplemented",
-			"技能三「手牵手」依赖通用召唤物框架（M-X1）在高台部署棱镜塔（token_10053_radian_tower3）并执行范围内塔间协同攻击，当前生产路径尚无 M-X1 召唤物落位入口；按零近似原则具名拒判，绝不静默近似")
 	}
 	return gaps
 }

@@ -75,6 +75,7 @@ func BuildEntityDeploys(plan PlayPlan, rows []DeployRow) []EntityDeploySpec {
 			Owner:       d.Owner,
 			OwnerCharID: charByOp[d.Owner],
 			Position:    d.Position,
+			Direction:   d.Direction,
 		})
 	}
 	return out
@@ -122,13 +123,32 @@ type DeployRow struct {
 	//: ★ 口径（博士 2026-09-24）：**`0` 不等于「不用技能」**——除了一二星干员是真的
 	//: 没有技能之外，0 都会选到**玩家的默认技能**；测试期间把 `0` 认定为 `1`。
 	//: 绑定发生在 `buildOperatorOut`（走 `OperatorSkillIDs` 把槽号映射成技能 id）。
-	Skill              int
-	Mastery            int
-	SkillLevel         int
-	WaitForCost          bool
-	AdjacentHighground   bool
-	WalkableCells        [][2]int
-	DeployableMeleeCells [][2]int
+	Skill                 int
+	Mastery               int
+	SkillLevel            int
+	WaitForCost           bool
+	AdjacentHighground    bool
+	WalkableCells         [][2]int
+	DeployableMeleeCells  [][2]int
+	DeployableRangedCells [][2]int
+	NonDeployGroundCells  [][2]int
+	MapKnown              bool
+}
+
+func stageNonDeployGroundCells(stage *Stage) [][2]int {
+	if stage == nil || stage.Map.Tiles == nil {
+		return nil
+	}
+	var out [][2]int
+	for y := 0; y < stage.Map.Height && y < len(stage.Map.Tiles); y++ {
+		for x := 0; x < stage.Map.Width && x < len(stage.Map.Tiles[y]); x++ {
+			t := stage.Map.Tiles[y][x]
+			if !t.DeployableMelee() && !t.DeployableRanged() && stage.Map.Walkable(x, y) {
+				out = append(out, [2]int{x, y})
+			}
+		}
+	}
+	return out
 }
 
 func stageWalkableCells(stage *Stage) [][2]int {
@@ -213,19 +233,32 @@ func buildDeployRowsWithInputs(plan PlayPlan, roster RosterRead, stage *Stage, i
 		}
 		var walkable [][2]int
 		var deployableMelee [][2]int
+		var deployableRanged [][2]int
+		var nonDeployGround [][2]int
+		var mapKnown bool
 		if e.CharID == sbell2CharID || e.CharID == chen3CharID || e.CharID == ulpiaCharID {
 			walkable = stageWalkableCells(stage)
 		}
-		if (e.CharID == chen3CharID || e.CharID == ulpiaCharID) && stage != nil && stage.Map.Tiles != nil {
+		if (e.CharID == chen3CharID || e.CharID == ulpiaCharID || e.CharID == radianCharID || e.CharID == wangCharID) && stage != nil && stage.Map.Tiles != nil {
 			deployableMelee = stage.Map.MeleeSpots()
+		}
+		if (e.CharID == radianCharID || e.CharID == wangCharID) && stage != nil && stage.Map.Tiles != nil {
+			mapKnown = true
+			deployableRanged = stage.Map.RangedSpots()
+		}
+		if e.CharID == wangCharID && stage != nil && stage.Map.Tiles != nil {
+			nonDeployGround = stageNonDeployGroundCells(stage)
 		}
 		rows = append(rows, DeployRow{
 			PlanIdx: i, Operator: d.Operator, Position: d.Position,
 			Direction: d.Direction, Entry: e, Cost: cost, At: at,
 			AutoSkill: d.AutoSkill, Skill: slot, Mastery: mastery, SkillLevel: skillLevel, WaitForCost: d.Time == nil,
-			AdjacentHighground:   stageHasAdjacentHighground(stage, d.Position[0], d.Position[1]),
-			WalkableCells:        walkable,
-			DeployableMeleeCells: deployableMelee,
+			AdjacentHighground:    stageHasAdjacentHighground(stage, d.Position[0], d.Position[1]),
+			WalkableCells:         walkable,
+			DeployableMeleeCells:  deployableMelee,
+			DeployableRangedCells: deployableRanged,
+			NonDeployGroundCells:  nonDeployGround,
+			MapKnown:              mapKnown,
 		})
 	}
 	// Preserve plan identity/order. Explicit deadlines are independent at runtime.

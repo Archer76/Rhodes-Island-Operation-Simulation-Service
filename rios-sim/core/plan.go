@@ -96,9 +96,10 @@ type SkillOrder struct {
 // EntityDeployOrder deploys an entity belonging to a planned operator.
 // Entity occupancy and owner readiness are runtime decisions, not static collisions.
 type EntityDeployOrder struct {
-	Owner    string  `json:"owner"`
-	Position [2]int  `json:"position"`
-	Time     float64 `json:"time"`
+	Owner     string  `json:"owner"`
+	Position  [2]int  `json:"position"`
+	Direction string  `json:"direction,omitempty"`
+	Time      float64 `json:"time"`
 }
 
 // SkillStopOrder requests an explicit skill stop, independently of skill starts.
@@ -523,7 +524,13 @@ func (p *PlayPlan) parseEntityActions(obj map[string]json.RawMessage) error {
 		if err != nil {
 			return fmt.Errorf("entity_deploys[%d]: %w", i, err)
 		}
-		p.EntityDeploys = append(p.EntityDeploys, EntityDeployOrder{Owner: owner, Position: position, Time: time})
+		var dir string
+		if rawDir, present := row["direction"]; present {
+			if strings.TrimSpace(string(rawDir)) == "null" || json.Unmarshal(rawDir, &dir) != nil || !directions[dir] {
+				return fmt.Errorf("entity_deploys[%d]: direction must be Right/Left/Up/Down", i)
+			}
+		}
+		p.EntityDeploys = append(p.EntityDeploys, EntityDeployOrder{Owner: owner, Position: position, Direction: dir, Time: time})
 	}
 	stops, err := strictActionRows(obj, "skill_stops")
 	if err != nil {

@@ -138,6 +138,42 @@ func (w *wangBattleState) DeployExtraStone(pos Cell) (uint64, error) {
 }
 
 func (w *wangBattleState) ActivateSkill(op *operator, t float64, verdict *Verdict) error {
+	if w.Skill.Config.Slot == 3 && !w.Skill.Inventory.SkillThree && w.Skill.SP >= w.Skill.Config.SPCost && w.Skill.Config.Ammo > 0 {
+		overflow := w.Skill.Inventory.Count + w.Skill.Config.Replenish - w.Skill.Inventory.Maximum
+		if overflow > 0 && op != nil && op.spec.WangSource != nil && op.spec.WangSource.MapKnown && len(op.spec.WangSource.SkillRangeAbsCells) > 0 {
+			var ops []*operator
+			var enemies []*enemy
+			if op.sim != nil {
+				if op.sim.ops != nil {
+					ops = *op.sim.ops
+				}
+				if op.sim.enemies != nil {
+					enemies = *op.sim.enemies
+				}
+			}
+			cands := wangS3OpeningCandidates(op.spec.WangSource, ops, enemies, &w.Combat.Deployment.Field)
+			scatter := wangSelectOpeningScatter(cands, overflow)
+			w.Skill.Inventory.Count = w.Skill.Inventory.Maximum
+			w.Skill.Inventory.Ammo = w.Skill.Config.Ammo
+			w.Skill.Inventory.SkillThree = true
+			w.Skill.SP -= w.Skill.Config.SPCost
+			w.Skill.Activations++
+			for _, sc := range scatter {
+				if _, err := w.Combat.Deployment.Field.add(w.Owner, sc, true, w.Skill.Config.Slot); err == nil && verdict != nil {
+					verdict.Events = append(verdict.Events, Event{T: t, Kind: "wang_s3_overflow", Who: op.spec.Name})
+				}
+			}
+			w.syncInventory()
+			op.sp = w.Skill.SP
+			op.spCharges++
+			op.skillActive = w.Skill.Inventory.SkillThree
+			op.ammoLeft = w.Skill.Inventory.Ammo
+			if verdict != nil {
+				verdict.Events = append(verdict.Events, Event{T: t, Kind: "skill", Who: op.spec.Name})
+			}
+			return nil
+		}
+	}
 	if err := w.Skill.activate(); err != nil {
 		return err
 	}
@@ -152,6 +188,287 @@ func (w *wangBattleState) ActivateSkill(op *operator, t float64, verdict *Verdic
 		}
 	}
 	return nil
+}
+
+func roleOccupiedAt(ops []*operator, pos [2]int) bool {
+	for _, o := range ops {
+		if o == nil || !o.alive() {
+			continue
+		}
+		if [2]int{int(math.RoundToEven(o.cell[0])), int(math.RoundToEven(o.cell[1]))} == pos {
+			return true
+		}
+	}
+	return false
+}
+
+func hasLiveEnemyAt(enemies []*enemy, pos [2]int, groundOnly bool) bool {
+	for _, e := range enemies {
+		if e == nil || !e.alive() || e.leaked || e.offMap {
+			continue
+		}
+		if groundOnly && e.spec.IsFlying {
+			continue
+		}
+		ex, ey := e.cell()
+		if ex == pos[0] && ey == pos[1] {
+			return true
+		}
+	}
+	return false
+}
+
+func hasWangStoneAt(field *wangStoneField, pos Cell) bool {
+	if field == nil {
+		return false
+	}
+	for _, s := range field.stones {
+		if s.Position == pos {
+			return true
+		}
+	}
+	return false
+}
+
+func countWangProjectiles(field *wangStoneField, owner string) int {
+	if field == nil {
+		return 0
+	}
+	n := 0
+	for _, s := range field.stones {
+		if s.Owner == owner && s.Projectile {
+			n++
+		}
+	}
+	return n
+}
+
+func dismissWangProjectileAt(ops []*operator, pos [2]int) {
+	c := Cell{pos[0], pos[1]}
+	for _, op := range ops {
+		if op == nil || !op.alive() || op.spec.CharID != wangCharID || op.wangState == nil {
+			continue
+		}
+		st := op.wangState
+		for _, s := range st.Combat.Deployment.Field.stones {
+			if s.Projectile && s.Position == c {
+				st.Combat.Deployment.Field.remove(s.ID)
+				st.Combat.Deployment.Field.refresh(st.Owner, st.Skill.Config.Slot)
+				break
+			}
+		}
+	}
+}
+
+func wangS3OpeningCandidates(src *WangSourceSpec, ops []*operator, enemies []*enemy, field *wangStoneField) []wangOpeningCandidate {
+	if src == nil || !src.MapKnown {
+		return nil
+	}
+	out := make([]wangOpeningCandidate, 0, len(src.SkillRangeAbsCells))
+	for _, cell := range src.SkillRangeAbsCells {
+		c := Cell{cell[0], cell[1]}
+		if roleOccupiedAt(ops, cell) || hasWangStoneAt(field, c) {
+			continue
+		}
+		nonDeployGround := inCells(src.NonDeployGroundCells, cell)
+		deployable := inCells(src.DeployableMeleeCells, cell) || inCells(src.DeployableRangedCells, cell)
+		if !nonDeployGround && !deployable {
+			continue
+		}
+		out = append(out, wangOpeningCandidate{
+			Cell:            c,
+			HasEnemy:        hasLiveEnemyAt(enemies, cell, false),
+			NonDeployGround: nonDeployGround,
+			Deployable:      deployable,
+		})
+	}
+	return out
+}
+
+func wangAdjacentLandingCandidates(src *WangSourceSpec, ops []*operator, enemies []*enemy, field *wangStoneField, origin Cell) []wangLandingCandidate {
+	if src == nil || !src.MapKnown {
+		return nil
+	}
+	dirs := [4]Cell{
+		{origin[0], origin[1] - 1},
+		{origin[0] + 1, origin[1]},
+		{origin[0], origin[1] + 1},
+		{origin[0] - 1, origin[1]},
+	}
+	out := make([]wangLandingCandidate, 0, 4)
+	for _, pos := range dirs {
+		xy := [2]int{pos[0], pos[1]}
+		cand := wangLandingCandidate{Cell: pos}
+		if roleOccupiedAt(ops, xy) || hasWangStoneAt(field, pos) {
+			out = append(out, cand)
+			continue
+		}
+		switch {
+		case inCells(src.NonDeployGroundCells, xy):
+			cand.Valid = true
+			cand.Terrain = 0
+		case inCells(src.DeployableMeleeCells, xy):
+			cand.Valid = true
+			cand.Terrain = 1
+		case inCells(src.DeployableRangedCells, xy):
+			cand.Valid = true
+			cand.Terrain = 2
+		default:
+			cand.Valid = false
+		}
+		if cand.Valid {
+			cand.GroundEnemy = hasLiveEnemyAt(enemies, xy, true)
+		}
+		out = append(out, cand)
+	}
+	return out
+}
+
+// DeployStoneBatch 处理来自 EntityDeploys 的望手动落子请求及天赋/技3 跟子联动落位。
+func (w *wangBattleState) DeployStoneBatch(ctx *EntityDeployContext, owner *operator, req EntityDeploySpec) (bool, error) {
+	if w == nil || owner == nil || ctx == nil {
+		return false, nil
+	}
+	who := "棋子"
+	if req.TokenKey != "" {
+		who = req.TokenKey
+	}
+	if req.TokenKey != "" && req.TokenKey != wangTokenID {
+		ctx.RecordRejection(who, fmt.Sprintf("望仅支持部署 %s，不支持 %s", wangTokenID, req.TokenKey))
+		return true, nil
+	}
+	if !ctx.CanOccupySlots(0) {
+		ctx.RecordRejection(who, "部署位校验未通过")
+		return true, nil
+	}
+	src := owner.spec.WangSource
+	var ops []*operator
+	if ctx.Ops != nil {
+		ops = *ctx.Ops
+	}
+	var enemies []*enemy
+	if ctx.Enemies != nil {
+		enemies = *ctx.Enemies
+	}
+	cell := wangDeploymentCell{
+		Position:           Cell{req.Position[0], req.Position[1]},
+		MapKnown:           src != nil && src.MapKnown,
+		Deployable:         src != nil && inCells(src.DeployableMeleeCells, req.Position),
+		OccupancyKnown:     ctx.Ops != nil && ctx.Enemies != nil,
+		GroundEnemy:        hasLiveEnemyAt(enemies, req.Position, true),
+		RoleOccupied:       roleOccupiedAt(ops, req.Position),
+		InOwnerActiveRange: inCells(owner.targetRange(), req.Position),
+	}
+	if !cell.MapKnown || !cell.OccupancyKnown {
+		ctx.RecordRejection(who, "望棋子落位缺少地图或占格信息")
+		return true, nil
+	}
+	if !cell.Deployable || cell.RoleOccupied {
+		ctx.RecordRejection(who, "目标格不可部署棋子或已被干员占用")
+		return true, nil
+	}
+	if cell.GroundEnemy && !(w.Skill.Inventory.SkillThree && cell.InOwnerActiveRange) {
+		ctx.RecordRejection(who, "当前禁止将棋子部署至地面敌人所在格")
+		return true, nil
+	}
+	if ctx.T < w.Combat.Deployment.NextDeploy {
+		ctx.RecordRejection(who, fmt.Sprintf("棋子部署冷却中（%.2fs）", w.Combat.Deployment.NextDeploy))
+		return true, nil
+	}
+	if w.Skill.Inventory.Count <= 0 {
+		ctx.RecordRejection(who, "棋子库存不足")
+		return true, nil
+	}
+	if w.Skill.Inventory.SkillThree && w.Skill.Inventory.Ammo <= 0 {
+		ctx.RecordRejection(who, "技3弹药耗尽")
+		return true, nil
+	}
+	needCost := int(math.Round(w.Skill.Config.DeployCost))
+	if ctx.AvailableCost() < w.Skill.Config.DeployCost {
+		ctx.RecordCostDenied(who, needCost)
+		return true, nil
+	}
+	deployed := 0
+	for _, s := range w.Combat.Deployment.Field.stones {
+		if s.Owner == w.Owner && !s.Projectile {
+			deployed++
+		}
+	}
+	if deployed >= w.Skill.Config.DeployMaximum {
+		ctx.RecordRejection(who, fmt.Sprintf("场上手动棋子已达同时上限（%d）", w.Skill.Config.DeployMaximum))
+		return true, nil
+	}
+	for _, s := range w.Combat.Deployment.Field.stones {
+		if s.Position == cell.Position && !s.Projectile {
+			ctx.RecordRejection(who, "目标格已有棋子")
+			return true, nil
+		}
+	}
+
+	// Copy field & inventory so any refusal leaves battle state untouched.
+	field := w.Combat.Deployment.Field
+	field.stones = append([]wangStone(nil), field.stones...)
+	for _, s := range field.stones {
+		if s.Position == cell.Position && s.Projectile {
+			field.remove(s.ID)
+			break
+		}
+	}
+	if _, err := field.add(w.Owner, cell.Position, false, w.Skill.Config.Slot); err != nil {
+		ctx.RecordRejection(who, err.Error())
+		return true, nil
+	}
+
+	inv := w.Skill.Inventory
+	wantExtras := 0
+	if src.Elite >= 1 && w.Skill.Config.ExtraMaximum > 0 {
+		wantExtras = 1
+	}
+	if inv.SkillThree {
+		wantExtras = 4
+	}
+	room := w.Skill.Config.ExtraMaximum - countWangProjectiles(&field, w.Owner)
+	if room < 0 {
+		room = 0
+	}
+	if wantExtras > room {
+		wantExtras = room
+	}
+	if inv.SkillThree && wantExtras > inv.Ammo {
+		wantExtras = inv.Ammo
+	}
+
+	extrasSpawned := 0
+	for i := 0; i < wantExtras; i++ {
+		cands := wangAdjacentLandingCandidates(src, ops, enemies, &field, cell.Position)
+		pos, ok := wangChooseExtraLanding(cell.Position, cands)
+		if !ok {
+			break
+		}
+		if _, err := field.add(w.Owner, pos, true, w.Skill.Config.Slot); err != nil {
+			break
+		}
+		extrasSpawned++
+	}
+
+	if err := inv.commitPlacementBatch(true, extrasSpawned); err != nil {
+		ctx.RecordRejection(who, err.Error())
+		return true, nil
+	}
+	if ctx.Cost != nil && w.Skill.Config.DeployCost > 0 {
+		*ctx.Cost = math.Max(0, *ctx.Cost-w.Skill.Config.DeployCost)
+	}
+	w.Combat.Deployment.Field = field
+	w.Combat.Deployment.NextDeploy = ctx.T + w.Skill.Config.DeployCooldown
+	w.Skill.Inventory = inv
+	w.syncInventory()
+	owner.skillActive = inv.SkillThree
+	owner.ammoLeft = inv.Ammo
+	owner.sp = w.Skill.SP
+	ctx.RecordEvent("entity_deploy", who)
+	trace("WANG-ENTITY-DEPLOY t=%.4f owner=%s cell=%d,%d extras=%d count=%d ammo=%d s3=%t",
+		ctx.T, owner.spec.Name, req.Position[0], req.Position[1], extrasSpawned, inv.Count, inv.Ammo, inv.SkillThree)
+	return true, nil
 }
 
 func (w *wangBattleState) StopSkill(op *operator) {
