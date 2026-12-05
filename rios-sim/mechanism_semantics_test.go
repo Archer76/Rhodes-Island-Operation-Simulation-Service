@@ -220,8 +220,8 @@ func TestMechanismSemanticSlotTokenProduction(t *testing.T) {
 
 func TestMechanismSemanticTalentProduction(t *testing.T) {
 	chdirRepoRootForData(t)
-	roster := writeTempRoster(t, `[{"name":"维什戴尔","charId":"char_1035_wisdel","elite":2,"level":1,"potential":1}]`)
-	plan := json.RawMessage(`{"stage":"main_01-07","deploys":[{"operator":"维什戴尔","position":[3,5],"direction":"Up","skill":1}]}`)
+	roster := writeTempRoster(t, `[{"name":"罗德岛隐秘队","charId":"char_4215_buddy","elite":0,"level":1,"potential":1}]`)
+	plan := json.RawMessage(`{"stage":"main_01-07","deploys":[{"operator":"罗德岛隐秘队","position":[3,2],"direction":"Up","skill":0}]}`)
 	built, err := BuildSpecFull("main_01-07", "", BuildSpecQuery{Plan: plan, Roster: json.RawMessage(`"` + strings.ReplaceAll(roster, `\`, `\\`) + `"`), AllowSkills: true})
 	if err != nil {
 		t.Fatal(err)
@@ -234,8 +234,8 @@ func TestMechanismSemanticTalentProduction(t *testing.T) {
 	if err := json.Unmarshal(blob, &spec); err != nil {
 		t.Fatal(err)
 	}
-	g := requireSemanticGap(t, spec.Operators[0].Placeholders, "talent.summon_entity", "talent:1:0")
-	if g.RawValue != "token_10035_wisdel_wward" || len(g.RawSource) == 0 || g.Instance != 0 {
+	g := requireSemanticGap(t, spec.Operators[0].Placeholders, "talent.summon_entity", "talent:0:0")
+	if g.RawValue != "token_10063_buddy_bddg" || len(g.RawSource) == 0 || g.Instance != 0 {
 		t.Fatalf("talent runtime provenance lost %+v", g)
 	}
 	v, err := runSim(&spec)

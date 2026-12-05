@@ -40,9 +40,11 @@ type McnistSourceSpec struct {
 	RawSlot             json.RawMessage            `json:"raw_slot"`
 	Module              *McnistSourceLevel         `json:"module,omitempty"`
 	ModuleCandidates    []json.RawMessage          `json:"module_candidates,omitempty"`
-	TokenKey            string                     `json:"token_key"`
-	TokenSkill          *McnistSourceLevel         `json:"token_skill,omitempty"`
-	Evidence            map[string]json.RawMessage `json:"evidence"`
+	TokenKey             string                     `json:"token_key"`
+	TokenSkill           *McnistSourceLevel         `json:"token_skill,omitempty"`
+	WalkableCells        [][2]int                   `json:"walkable_cells,omitempty"`
+	DeployableMeleeCells [][2]int                   `json:"deployable_melee_cells,omitempty"`
+	Evidence             map[string]json.RawMessage `json:"evidence"`
 	UserRulings         map[string]string          `json:"user_rulings"`
 	Unresolved          []string                   `json:"unresolved"`
 }
@@ -89,10 +91,6 @@ func mcnistRemainingGapsFromSpec(source *McnistSourceSpec, opName string, instan
 	for _, key := range cfg.UnusedKeys {
 		add("mcnist.unknown_key."+key, "skill", key, "unidentified",
 			"机械师的该黑板键没有运行期消费者；未消费即具名登记，不作静默忽略")
-	}
-	if cfg.Slot == 3 {
-		add("mcnist.skill3.token_deploy", "skill", "token_deploy", "unimplemented",
-			"技能三「工程学十字星」依赖结构性原理（token_10069_mcnist_mcgraf）在场冲锋、阻挡扩展与施加衰减虚弱光环，通用召唤物框架（M-X1）尚未支持玩家计划指定召唤物格位导致生产环境无部署入口；按零近似原则具名拒判，绝不静默空转")
 	}
 	return gaps
 }

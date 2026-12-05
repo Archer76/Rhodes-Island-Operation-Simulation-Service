@@ -14,11 +14,12 @@ type McnistRuntime struct {
 	OwnerBarrier McnistBarrierHolder
 
 	// 召唤物【结构性原理】状态
-	TokenOp       *operator
-	TokenBarrier  McnistBarrierHolder
-	TokenLifetime float64 // 剩余持续时间（秒）
-	TokenCooldown float64 // 独立再部署冷却（初始 0）
-	TokenDeployed bool
+	TokenOp        *operator
+	TokenDirection string
+	TokenBarrier   McnistBarrierHolder
+	TokenLifetime  float64 // 剩余持续时间（秒）
+	TokenCooldown  float64 // 独立再部署冷却（初始 0）
+	TokenDeployed  bool
 
 	// 技能弹药状态
 	AmmoRemaining int
@@ -142,6 +143,7 @@ func (r *McnistRuntime) ClearAll() {
 	r.OwnerBarrier = McnistBarrierHolder{}
 	r.TokenBarrier = McnistBarrierHolder{}
 	r.TokenDeployed = false
+	r.TokenDirection = ""
 	r.TokenOp = nil
 	r.AmmoRemaining = 0
 	r.S1Firing = false

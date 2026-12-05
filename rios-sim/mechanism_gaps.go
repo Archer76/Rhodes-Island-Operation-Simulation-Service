@@ -576,7 +576,119 @@ func operatorMechanismGapsWithInputs(r DeployRow, st *OperatorStats, talents []r
 		}
 		gaps = mechanisms.Merge(gaps, skillGaps)
 	}
+	gaps = filterConsumedOperatorGaps(r.Entry.CharID, gaps)
 	return gaps, nil
+}
+
+func filterConsumedOperatorGaps(charID string, gaps []mechanisms.Gap) []mechanisms.Gap {
+	if len(gaps) == 0 {
+		return gaps
+	}
+	switch charID {
+	case mcnistCharID:
+		out := gaps[:0]
+		for _, g := range gaps {
+			if mcnistConsumedGap(g) {
+				continue
+			}
+			out = append(out, g)
+		}
+		return out
+	case wisdelCharID:
+		out := gaps[:0]
+		for _, g := range gaps {
+			if wisdelConsumedGap(g) {
+				continue
+			}
+			out = append(out, g)
+		}
+		return out
+	default:
+		return gaps
+	}
+}
+
+func mcnistConsumedGap(g mechanisms.Gap) bool {
+	if g.CharID != mcnistCharID {
+		return false
+	}
+	switch g.ID {
+	case "talent.summon_entity":
+		return true
+	case "talent.blackboard.hp_ratio":
+		return true
+	case "skill.hit_count_override":
+		return g.SourceID == "skchr_mcnist_1"
+	}
+	switch g.SourceID {
+	case "skchr_mcnist_1":
+		switch g.ID {
+		case "skill.blackboard.attack@atk_scale",
+			"skill.blackboard.attack@times",
+			"skill.blackboard.attack@interval",
+			"skill.blackboard.attack@trigger_time",
+			"skill.blackboard.attack@projectile_delay_time",
+			"skill.blackboard.attack@projectile_range":
+			return true
+		}
+	case "skchr_mcnist_2":
+		switch g.ID {
+		case "skill.blackboard.hp_ratio",
+			"skill.blackboard.trigger_time",
+			"skill.blackboard.range_radius",
+			"skill.blackboard.not_combat":
+			return true
+		}
+	case "skchr_mcnist_3":
+		switch g.ID {
+		case "skill.blackboard.attack@atk_scale",
+			"skill.blackboard.projectile_range",
+			"skill.blackboard.attack@projectile_range",
+			"skill.blackboard.$attack@projectile_range":
+			return true
+		}
+	}
+	return false
+}
+
+func wisdelConsumedGap(g mechanisms.Gap) bool {
+	if g.CharID != wisdelCharID {
+		return false
+	}
+	switch g.ID {
+	case "trait.blackboard.attack@append_atk_scale",
+		"trait.blackboard.attack@enable_third_attack",
+		"talent.blackboard.attack@main_atk_scale",
+		"talent.blackboard.attack@bomb_atk_scale",
+		"talent.blackboard.attack@stun",
+		"talent.blackboard.attack@range_radius",
+		"talent.summon_entity",
+		"talent.camouflage":
+		return true
+	}
+	switch g.SourceID {
+	case "skchr_wisdel_1":
+		switch g.ID {
+		case "skill.blackboard.append_atk_scale",
+			"skill.blackboard.stun_duration":
+			return true
+		}
+	case "skchr_wisdel_2":
+		if g.ID == "skill.blackboard.attack@atk_scale_ol" {
+			return true
+		}
+	case "skchr_wisdel_3":
+		switch g.ID {
+		case "skill.summon_entity",
+			"skill.attack@prob",
+			"skill.sp",
+			"skill.blackboard.attack@atk_scale_3",
+			"skill.blackboard.attack@trigger_time",
+			"skill.blackboard.max_cnt":
+			return true
+		}
+	}
+	return false
 }
 
 func operatorSkillCanActivate(spec *Spec, op OperatorSpec, instance int) bool {

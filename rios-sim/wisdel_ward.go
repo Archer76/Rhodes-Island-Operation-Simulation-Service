@@ -6,20 +6,21 @@ import (
 )
 
 type wisdelWard struct {
-	ID        int
-	Owner     string
-	Pos       Cell
-	HP        float64
-	MaxHP     float64
-	ATK       float64
-	DEF       float64
-	RES       float64
-	SP        float64
-	MaxSP     float64
-	Sluggish  float64
-	SpMin     float64
-	SpMax     float64
-	Alive     bool
+	ID       int
+	Owner    string
+	Pos      Cell
+	HP       float64
+	MaxHP    float64
+	ATK      float64
+	DEF      float64
+	RES      float64
+	SP       float64
+	MaxSP    float64
+	Sluggish float64
+	SpMin    float64
+	SpMax    float64
+	Alive    bool
+	Op       *operator
 }
 
 func newWisdelWard(id int, owner string, pos Cell, atk, def, res, hp, sluggish, spMin, spMax float64) *wisdelWard {

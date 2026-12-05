@@ -641,6 +641,7 @@ type operator struct {
 	wangState *wangBattleState
 	// ---- 维什戴尔（char_1035_wisdel）机制状态
 	wisdelState *wisdelCombatState
+	wisdelWard  *wisdelWard
 	// ---- 电弧（char_4195_radian）机制状态
 	radianState *RadianCombatState
 	// ---- 令（char_2023_ling）机制状态
@@ -1397,18 +1398,6 @@ func runSimContext(cancelCtx context.Context, spec *Spec) (*Verdict, error) {
 					return nil, fmt.Errorf("sbell2 deploy decode config: %w", err)
 				}
 				op.sbell2Runtime = newSbell2Runtime(cfg)
-			}
-			// 机械师（char_4230_mcnist）部署初始化
-			if op.spec.CharID == mcnistCharID {
-				if op.spec.McnistSource == nil {
-					return nil, fmt.Errorf("mcnist deploy: McnistSource is nil")
-				}
-				cfg, err := decodeMcnistRuntimeConfig(op.spec.McnistSource)
-				if err != nil {
-					return nil, fmt.Errorf("mcnist deploy decode config: %w", err)
-				}
-				op.mcnistRuntime = newMcnistRuntime(cfg)
-				op.mcnistRuntime.InitOnDeploy(op)
 			}
 			// 引擎级概率事件的抽样器：**在部署时建**，不在首次抽签时建——
 			// 建得晚会让"什么时候第一次抽"影响序列起点，同一份规格就可能跑出
@@ -5123,7 +5112,12 @@ func (o *operator) take(amount float64) float64 {
 		}
 	}
 	// 机械师【生命方程】屏障吸收与超额防护
-	if o.sim != nil && o.sim.objs != nil {
+	if o.spec.CharID == mcnistTokenID && o.owner != nil && o.owner.mcnistRuntime != nil {
+		amount = o.owner.mcnistRuntime.AbsorbDamageWithBarrier(o, amount)
+		if o.owner.mcnistRuntime.Config.Slot == 2 && o.sim != nil && o.sim.enemies != nil {
+			o.owner.mcnistRuntime.CheckAndHandleS2BarrierBurst(false, o.owner, *o.sim.enemies)
+		}
+	} else if o.sim != nil && o.sim.objs != nil {
 		for _, other := range *o.sim.objs {
 			if other != nil && other.spec.CharID == mcnistCharID && other.mcnistRuntime != nil {
 				amount = other.mcnistRuntime.AbsorbDamageWithBarrier(o, amount)
@@ -5191,6 +5185,14 @@ func (o *operator) hurt(dealt float64) {
 	// 令（char_2023_ling）：阵亡时清理技能状态与在场召唤物实例
 	if o.spec.CharID == lingCharID && o.lingState != nil && !o.alive() {
 		o.lingState.CleanupOnExit()
+	}
+	// 维什戴尔魂灵之影：同步生命并在阵亡时解除迷彩与在场记录
+	if o.wisdelWard != nil {
+		o.wisdelWard.HP = o.hp
+		if !o.alive() {
+			o.wisdelWard.Alive = false
+			o.wisdelWard.HP = 0
+		}
 	}
 	// 隐德来希第二天赋·充盈：生命低于 25% 时一次性回复最大生命比例，并在此后获得减伤
 	if o.spec.CharID == "char_4010_etlchi" && !o.entelechiaLowHPTrigger && o.alive() {

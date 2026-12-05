@@ -129,6 +129,7 @@ type DeployRow struct {
 	AdjacentHighground   bool
 	WalkableCells        [][2]int
 	DeployableMeleeCells [][2]int
+	DeployableAllCells   [][2]int
 }
 
 func stageWalkableCells(stage *Stage) [][2]int {
@@ -213,11 +214,19 @@ func buildDeployRowsWithInputs(plan PlayPlan, roster RosterRead, stage *Stage, i
 		}
 		var walkable [][2]int
 		var deployableMelee [][2]int
-		if e.CharID == sbell2CharID || e.CharID == chen3CharID || e.CharID == ulpiaCharID {
+		var deployableAll [][2]int
+		if e.CharID == sbell2CharID || e.CharID == chen3CharID || e.CharID == ulpiaCharID || e.CharID == mcnistCharID {
 			walkable = stageWalkableCells(stage)
 		}
-		if (e.CharID == chen3CharID || e.CharID == ulpiaCharID) && stage != nil && stage.Map.Tiles != nil {
+		if (e.CharID == chen3CharID || e.CharID == ulpiaCharID || e.CharID == mcnistCharID) && stage != nil && stage.Map.Tiles != nil {
 			deployableMelee = stage.Map.MeleeSpots()
+		}
+		if e.CharID == wisdelCharID && stage != nil && stage.Map.Tiles != nil {
+			melee := stage.Map.MeleeSpots()
+			ranged := stage.Map.RangedSpots()
+			deployableAll = make([][2]int, 0, len(melee)+len(ranged))
+			deployableAll = append(deployableAll, melee...)
+			deployableAll = append(deployableAll, ranged...)
 		}
 		rows = append(rows, DeployRow{
 			PlanIdx: i, Operator: d.Operator, Position: d.Position,
@@ -226,6 +235,7 @@ func buildDeployRowsWithInputs(plan PlayPlan, roster RosterRead, stage *Stage, i
 			AdjacentHighground:   stageHasAdjacentHighground(stage, d.Position[0], d.Position[1]),
 			WalkableCells:        walkable,
 			DeployableMeleeCells: deployableMelee,
+			DeployableAllCells:   deployableAll,
 		})
 	}
 	// Preserve plan identity/order. Explicit deadlines are independent at runtime.

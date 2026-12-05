@@ -2,9 +2,7 @@ package main
 
 import (
 	"encoding/json"
-	"errors"
 	"math"
-	"rios-sim/mechanisms"
 	"strings"
 	"testing"
 )
@@ -631,8 +629,17 @@ func TestMcnistProductionSpecsAndS1AmmoPerRound(t *testing.T) {
 		t.Fatalf("production Mcnist S2 normal atkScale expected 1.0, got %.2f", op2.atkScale())
 	}
 
-	// 3. S3: 生产规格不重复加攻、普攻伤害类型为 MAGIC，且因缺失召唤物部署入口具名上报 Gap
+	// 3. S3: 生产规格不重复加攻、普攻伤害类型为 MAGIC，且 S3 零缺口直通
 	spec3 := buildMcnistProd(3)
+	if gaps := specMechanismGaps(&spec3); len(gaps) != 0 {
+		t.Fatalf("production Mcnist S3 expected 0 gaps, got %+v", gaps)
+	}
+	if gaps := specMechanismGaps(&spec1); len(gaps) != 0 {
+		t.Fatalf("production Mcnist S1 expected 0 gaps, got %+v", gaps)
+	}
+	if gaps := specMechanismGaps(&spec2); len(gaps) != 0 {
+		t.Fatalf("production Mcnist S2 expected 0 gaps, got %+v", gaps)
+	}
 	opSpec3 := spec3.Operators[0]
 	cfg3, _ := decodeMcnistRuntimeConfig(opSpec3.McnistSource)
 	op3 := &operator{
@@ -649,22 +656,138 @@ func TestMcnistProductionSpecsAndS1AmmoPerRound(t *testing.T) {
 	if gotType := op3.damageType(); gotType != "MAGIC" {
 		t.Fatalf("production Mcnist S3 damageType expected MAGIC, got %s", gotType)
 	}
+}
 
-	spec3.Operators[0].Placeholders = nil
-	spec3.Placeholders = nil
-	_, runErr := runSim(&spec3)
-	var inc *mechanisms.IncompleteError
-	if !errors.As(runErr, &inc) {
-		t.Fatalf("Mcnist S3 without token deployment must fail with IncompleteError, got %v", runErr)
+// TestMcnistS3EntityDeployAndLivingSummonEndToEnd 验证机械师接入 M-X1 后的生产级端到端闭环：
+// 1) EntityDeploys 手动部署「结构性原理」（deploySlots=0，不占部署上限，扣 10 DP），拦截重复部署与非法高台格；
+// 2) 活体召唤物在主循环中正常阻挡敌人、攻击、与生命方程屏障/超额防护联动；
+// 3) S3 零缺口直通（无论是否预先 EntityDeploys），开启时触发冲锋物伤 + 虚弱光环，并在主人撤退时清理召唤物与阻挡；
+// 4) 召唤物满 30s 生命周期自动离场并进入 40s 再部署冷却。
+func TestMcnistS3EntityDeployAndLivingSummonEndToEnd(t *testing.T) {
+	chdirRepoRootForData(t)
+	roster := writeTempRoster(t, `[{"name":"机械师","charId":"char_4230_mcnist","elite":2,"level":90,"potential":5,"mainSkillLvl":7,"mastery":{"skchr_mcnist_3":3}}]`)
+
+	buildProd := func(planJSON string) Spec {
+		built, err := BuildSpecFull("main_01-07", "", BuildSpecQuery{
+			Plan:        json.RawMessage(planJSON),
+			Roster:      json.RawMessage(`"` + strings.ReplaceAll(roster, `\`, `\\`) + `"`),
+			AllowSkills: true,
+		})
+		if err != nil {
+			t.Fatalf("BuildSpecFull failed: %v", err)
+		}
+		blob, err := json.Marshal(built.Spec)
+		if err != nil {
+			t.Fatalf("marshal Spec: %v", err)
+		}
+		var spec Spec
+		if err := json.Unmarshal(blob, &spec); err != nil {
+			t.Fatalf("unmarshal Spec: %v", err)
+		}
+		if gaps := specMechanismGaps(&spec); len(gaps) != 0 {
+			t.Fatalf("expected 0 gaps for Mcnist S3 spec, got %+v", gaps)
+		}
+		spec.CostInit = 99
+		for i := range spec.Spawns {
+			if spec.Spawns[i].CountVisibility == nil {
+				spec.Spawns[i].CountVisibility = &CountVisibility{Hidden: false, Camouflage: false}
+			}
+		}
+		return spec
 	}
-	foundTokenGap := false
-	for _, g := range inc.Placeholders {
-		if g.ID == "mcnist.skill3.token_deploy" && g.CharID == mcnistCharID {
-			foundTokenGap = true
+
+	// Case A: EntityDeploys 手动部署活体召唤物 + DeployLimit=1（不占部署位） + 重复/高台拒收 + S3 冲锋 + 主人撤退清理
+	planManual := `{
+		"stage": "main_01-07",
+		"deploys": [{"operator": "机械师", "position": [3, 5], "direction": "Right", "skill": 3, "time": 0}],
+		"entity_deploys": [
+			{"owner": "机械师", "position": [4, 5], "time": 1.0},
+			{"owner": "机械师", "position": [5, 5], "time": 1.5},
+			{"owner": "机械师", "position": [3, 2], "time": 2.0}
+		],
+		"retreats": [{"operator": "机械师", "time": 12.0}]
+	}`
+	specA := buildProd(planManual)
+	specA.DeployLimit = 1
+	specA.MaxTime = 22.0
+	specA.CostTime = 0
+	// 让机械师 t=0 就可立即手动开技或等自然回费；这里放到 t=5.0 自动开 S3（InitSP=25, SPCost=35 -> 10s 后自动开，或设置 InitSP=35 t=3.0 开）
+	opA := specA.Operators[0]
+	skA := *opA.Skill
+	skA.InitSP = 35
+	skA.AutoTrigger = true
+	opA.Skill = &skA
+	specA.Operators = []OperatorSpec{opA}
+	// 放一只厚血怪在 (7,5) 走到终点 (0,5)，检查召唤物冲锋命中、阻挡拦截，以及主人 t=12 撤退后召唤物退场使漏怪发生
+	specA.Spawns = []SpawnSpec{
+		{
+			EnemyID: "mcnist_dummy", Name: "重装试靶", Time: 0.5, HP: 500000, ATK: 200, DEF: 0, RES: 0, Weight: 1, MoveSpeed: 2.0, Interval: 2.0, LifeCost: 1,
+			Legs:            []LegSpec{{Kind: "walk", Points: [][2]float64{{7, 5}, {0, 5}}, Length: 7.0}},
+			CountVisibility: &CountVisibility{Hidden: false, Camouflage: false},
+		},
+	}
+
+	vA, err := runSim(&specA)
+	if err != nil {
+		t.Fatalf("runSim Case A failed: %v", err)
+	}
+	if len(eventsOf(vA, "entity_deploy", "结构性原理")) != 1 {
+		t.Fatalf("expected exactly 1 entity_deploy for 结构性原理, got events=%+v", vA.Events)
+	}
+	if len(eventsOf(vA, "entity_exit", "结构性原理")) != 1 {
+		t.Fatalf("expected 1 entity_exit for 结构性原理 on owner retreat, got events=%+v", vA.Events)
+	}
+	if len(vA.DeployRejected) == 0 {
+		t.Fatalf("expected duplicate/illegal entity_deploy rejection, got none")
+	}
+	if vA.DamageDealt <= 0 {
+		t.Fatalf("expected positive DamageDealt from S3 dash + attacks, got %.1f", vA.DamageDealt)
+	}
+	if vA.Leaks == 0 {
+		t.Fatalf("expected enemy to resume walking and leak after Mcnist retreated and summon exited, leaks=%d", vA.Leaks)
+	}
+
+	// Case B: 无 EntityDeploys 时，S3 自动召唤结构性原理，并验证 30s 存在时间到期自动退场 + 40s 冷却拦截再部署
+	planAuto := `{
+		"stage": "main_01-07",
+		"deploys": [{"operator": "机械师", "position": [3, 5], "direction": "Right", "skill": 3, "time": 0}],
+		"entity_deploys": [
+			{"owner": "机械师", "position": [4, 5], "time": 35.0}
+		]
+	}`
+	specB := buildProd(planAuto)
+	specB.MaxTime = 40.0
+	opB := specB.Operators[0]
+	skB := *opB.Skill
+	skB.InitSP = 35
+	skB.AutoTrigger = true
+	opB.Skill = &skB
+	specB.Operators = []OperatorSpec{opB}
+	specB.Spawns = []SpawnSpec{
+		{
+			EnemyID: "mcnist_tank", Name: "持久木桩", Time: 0.0, HP: 1e7, ATK: 0, DEF: 0, RES: 0, Weight: 1, MoveSpeed: 0,
+			Legs:            []LegSpec{{Kind: "static", Points: [][2]float64{{5, 5}}}},
+			CountVisibility: &CountVisibility{Hidden: false, Camouflage: false},
+		},
+	}
+	vB, err := runSim(&specB)
+	if err != nil {
+		t.Fatalf("runSim Case B failed: %v", err)
+	}
+	if len(eventsOf(vB, "entity_deploy", "结构性原理")) != 1 {
+		t.Fatalf("expected S3 auto-summon 1 结构性原理, got events=%+v", vB.Events)
+	}
+	if len(eventsOf(vB, "entity_exit", "结构性原理")) != 1 {
+		t.Fatalf("expected 结构性原理 to expire and emit entity_exit after 30s, got events=%+v", vB.Events)
+	}
+	foundCDReject := false
+	for _, rej := range vB.DeployRejected {
+		if msg, ok := rej[2].(string); ok && strings.Contains(msg, "冷却中") {
+			foundCDReject = true
 			break
 		}
 	}
-	if !foundTokenGap {
-		t.Fatalf("expected mcnist.skill3.token_deploy gap, got %+v", inc.Placeholders)
+	if !foundCDReject {
+		t.Fatalf("expected entity_deploy at t=35s to be rejected by 40s cooldown, got DeployRejected=%+v", vB.DeployRejected)
 	}
 }

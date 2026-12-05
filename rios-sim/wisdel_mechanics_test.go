@@ -3,9 +3,9 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"math"
 	"rios-sim/mechanisms"
+	"strings"
 	"testing"
 )
 
@@ -158,31 +158,21 @@ func TestWisdelModulePotentialAndRemainingGapsAudit(t *testing.T) {
 		t.Fatalf("expected wisdel.config.decode gap, got %+v", gaps)
 	}
 
-	// 6. E2 Talent 2 & S3 M-X1 rejection via BuildSpecFull -> runSim
+	// 6. E2 Talent 2 & S3 M-X1 零缺口放行验证（不再清理 Placeholders，直接通过 BuildSpecFull -> specMechanismGaps -> runSim）
 	specE2S1 := wisdelBuildSpecForTest(t, 2, 90, 1, 1, 7, nil, "", 0, 5.0)
-	specE2S1.Operators[0].Placeholders = nil
-	specE2S1.Placeholders = nil
-	if _, err := runSim(&specE2S1); err == nil {
-		t.Fatal("expected E2 S1 to be rejected by M-X1 talent2 gap")
-	} else {
-		var inc *mechanisms.IncompleteError
-		if !errors.As(err, &inc) || !hasWisdelGapID(inc.Placeholders, "wisdel.talent2.token_deploy") {
-			t.Fatalf("expected IncompleteError with wisdel.talent2.token_deploy, got %v", err)
-		}
+	if gaps := specMechanismGaps(&specE2S1); len(gaps) != 0 {
+		t.Fatalf("expected 0 gaps for E2 S1 after M-X1 wiring, got %+v", gaps)
+	}
+	if _, err := runSim(&specE2S1); err != nil {
+		t.Fatalf("expected E2 S1 to run cleanly without M-X1 gaps, got %v", err)
 	}
 
 	specE2S3 := wisdelBuildSpecForTest(t, 2, 90, 5, 3, 7, map[string]int{"skchr_wisdel_3": 3}, wisdelModuleID, 3, 10.0)
-	specE2S3.Operators[0].Placeholders = nil
-	specE2S3.Placeholders = nil
-	if _, err := runSim(&specE2S3); err == nil {
-		t.Fatal("expected E2 S3 to be rejected by M-X1 gaps")
-	} else {
-		var inc *mechanisms.IncompleteError
-		if !errors.As(err, &inc) ||
-			!hasWisdelGapID(inc.Placeholders, "wisdel.talent2.token_deploy") ||
-			!hasWisdelGapID(inc.Placeholders, "wisdel.skill3.token_deploy") {
-			t.Fatalf("expected IncompleteError with talent2 + skill3 gaps, got %v", err)
-		}
+	if gaps := specMechanismGaps(&specE2S3); len(gaps) != 0 {
+		t.Fatalf("expected 0 gaps for E2 S3 after M-X1 wiring, got %+v", gaps)
+	}
+	if _, err := runSim(&specE2S3); err != nil {
+		t.Fatalf("expected E2 S3 to run cleanly without M-X1 gaps, got %v", err)
 	}
 }
 
@@ -192,8 +182,6 @@ func TestWisdelModulePotentialAndRemainingGapsAudit(t *testing.T) {
 // 3) S1 攻击回复（3 次普攻攒满 3 SP）后保持充能到第 4 次出手触发 1 主伤 + 3 余震（0.9x）+ 1.0s 眩晕，随后自动收技。
 func TestWisdelProductionE0S1GroundOnlyAftershockAndStunEndToEnd(t *testing.T) {
 	spec := wisdelBuildSpecForTest(t, 0, 50, 1, 1, 7, nil, "", 0, 9.0)
-	spec.Operators[0].Placeholders = nil
-	spec.Placeholders = nil
 	if gaps := specMechanismGaps(&spec); len(gaps) != 0 {
 		t.Fatalf("expected 0 gaps for E0 S1, got %+v", gaps)
 	}
@@ -261,8 +249,6 @@ func TestWisdelProductionE0S1GroundOnlyAftershockAndStunEndToEnd(t *testing.T) {
 // 3) 进入过载（>=12.5s）后切换为 4 连发随机攻击（atk_scale_ol），25s 到期自动结束。
 func TestWisdelProductionE1S2MultiTargetOverdriveAndNoDoubleBuff(t *testing.T) {
 	spec := wisdelBuildSpecForTest(t, 1, 80, 1, 2, 7, nil, "", 0, 28.0)
-	spec.Operators[0].Placeholders = nil
-	spec.Placeholders = nil
 	if gaps := specMechanismGaps(&spec); len(gaps) != 0 {
 		t.Fatalf("expected 0 gaps for E1 S2, got %+v", gaps)
 	}
@@ -532,5 +518,150 @@ func TestWisdelMainLoopCamouflageWardSynergyAndRetreatCleanup(t *testing.T) {
 	if op.wisdelState.SkillActive || len(op.wisdelState.Wards) != 0 || len(op.wisdelState.MarkedEnemies) != 0 {
 		t.Fatalf("expected retreat to clear wisdelState, got skill=%v wards=%d marks=%d",
 			op.wisdelState.SkillActive, len(op.wisdelState.Wards), len(op.wisdelState.MarkedEnemies))
+	}
+}
+
+// TestWisdelE2EntityDeployAndS3AutoWardEndToEnd 验证维什戴尔接入 M-X1 后的生产级端到端闭环：
+// 1) E2 部署即自动在攻击范围内最近合法格召唤 1 个魂灵之影（deploySlots=0，不占部署上限）并触发迷彩保护免受远程普攻；
+// 2) EntityDeploys 在合法格手动部署魂灵之影、拒绝越界格位与超过 3 个在场上限；
+// 3) S3 开启自动召唤至多 S3MaxCnt=2 个魂灵之影（总数封顶 3 个），技能结束后保留在场继续协同攻击；
+// 4) 魂灵之影受击阵亡时正确同步移除并导致迷彩失效；维什戴尔撤退时自动清理全部在场魂灵之影（entity_exit）。
+func TestWisdelE2EntityDeployAndS3AutoWardEndToEnd(t *testing.T) {
+	chdirRepoRootForData(t)
+	roster := writeTempRoster(t, `[{"name":"维什戴尔","charId":"char_1035_wisdel","elite":2,"level":90,"potential":5,"mainSkillLvl":7,"mastery":{"skchr_wisdel_1":3,"skchr_wisdel_3":3},"module":"uniequip_002_wisdel","module_level":3}]`)
+	buildProd := func(planJSON string, maxTime float64) Spec {
+		built, err := BuildSpecFull("main_01-07", "", BuildSpecQuery{
+			Plan:        json.RawMessage(planJSON),
+			Roster:      json.RawMessage(`"` + strings.ReplaceAll(roster, `\`, `\\`) + `"`),
+			AllowSkills: true,
+		})
+		if err != nil {
+			t.Fatalf("BuildSpecFull failed: %v", err)
+		}
+		blob, err := json.Marshal(built.Spec)
+		if err != nil {
+			t.Fatalf("marshal Spec: %v", err)
+		}
+		var spec Spec
+		if err := json.Unmarshal(blob, &spec); err != nil {
+			t.Fatalf("unmarshal Spec: %v", err)
+		}
+		if gaps := specMechanismGaps(&spec); len(gaps) != 0 {
+			t.Fatalf("expected 0 gaps for Wisdel spec, got %+v", gaps)
+		}
+		spec.CostInit = 99
+		spec.MaxTime = maxTime
+		for i := range spec.Spawns {
+			if spec.Spawns[i].CountVisibility == nil {
+				spec.Spawns[i].CountVisibility = &CountVisibility{Hidden: false, Camouflage: false}
+			}
+		}
+		return spec
+	}
+
+	// Case A: E2 部署自动召唤 1 个（迷彩保护） + EntityDeploys 手动部署第 2、3 个 + 越界与第 4 个上限拒收 + 撤退清理
+	planA := `{
+		"stage": "main_01-07",
+		"deploys": [{"operator": "维什戴尔", "position": [3, 2], "direction": "Right", "skill": 1, "time": 0}],
+		"entity_deploys": [
+			{"owner": "维什戴尔", "position": [4, 2], "time": 1.0},
+			{"owner": "维什戴尔", "position": [0, 0], "time": 1.2},
+			{"owner": "维什戴尔", "position": [5, 2], "time": 1.5},
+			{"owner": "维什戴尔", "position": [6, 2], "time": 2.0}
+		],
+		"retreats": [{"operator": "维什戴尔", "time": 8.0}]
+	}`
+	specA := buildProd(planA, 10.0)
+	specA.DeployLimit = 1
+	// 放一名远程敌人：维什戴尔有迷彩时打不到她（会转火或空转），且在 t=5s 时魂灵之影主动攻击范围内敌兵
+	specA.Spawns = []SpawnSpec{
+		{
+			EnemyID: "wisdel_target", Name: "远程靶", Time: 0.0, HP: 50000, ATK: 100, DEF: 0, RES: 0, Weight: 1, MoveSpeed: 0,
+			ApplyWay: "RANGED", AttackRange: 5.0, Interval: 1.0,
+			Legs:            []LegSpec{{Kind: "static", Points: [][2]float64{{5, 1}}}},
+			CountVisibility: &CountVisibility{Hidden: false, Camouflage: false},
+		},
+	}
+	vA, err := runSimContext(context.Background(), &specA)
+	if err != nil {
+		t.Fatalf("runSimContext Case A failed: %v", err)
+	}
+	if got := len(eventsOf(vA, "entity_deploy", "魂灵之影")); got != 3 {
+		t.Fatalf("expected 3 entity_deploy events (1 talent2 + 2 manual EntityDeploys), got %d (%+v)", got, vA.Events)
+	}
+	if got := len(eventsOf(vA, "entity_exit", "魂灵之影")); got != 3 {
+		t.Fatalf("expected 3 entity_exit events on Wisdel retreat, got %d (%+v)", got, vA.Events)
+	}
+	if len(vA.DeployRejected) != 2 {
+		t.Fatalf("expected 2 rejections (out-of-range + max 3 cap), got %+v", vA.DeployRejected)
+	}
+	if vA.DamageDealt <= 0 {
+		t.Fatalf("expected positive damage from Wisdel & wards, got %.1f", vA.DamageDealt)
+	}
+
+	// Case B: S3 开启自动召唤 S3MaxCnt=2 个（与天赋二合计 3 个），6 发弹药结束后依然保留在场；高伤敌人击杀全部魂灵之影后迷彩失效
+	planB := `{
+		"stage": "main_01-07",
+		"deploys": [{"operator": "维什戴尔", "position": [3, 2], "direction": "Right", "skill": 3, "time": 0}]
+	}`
+	specB := buildProd(planB, 38.0)
+	opB := specB.Operators[0]
+	skB := *opB.Skill
+	skB.InitSP = skB.SPCost
+	skB.AutoTrigger = true
+	opB.Skill = &skB
+	specB.Operators = []OperatorSpec{opB}
+	specB.Spawns = []SpawnSpec{
+		{
+			EnemyID: "ward_breaker", Name: "反制狙击", Time: 0.0, HP: 1e7, ATK: 0, DEF: 0, RES: 0, Weight: 1, MoveSpeed: 0,
+			Legs:            []LegSpec{{Kind: "static", Points: [][2]float64{{5, 1}}}},
+			CountVisibility: &CountVisibility{Hidden: false, Camouflage: false},
+		},
+	}
+	vB, err := runSimContext(context.Background(), &specB)
+	if err != nil {
+		t.Fatalf("runSimContext Case B failed: %v", err)
+	}
+	if got := len(eventsOf(vB, "entity_deploy", "魂灵之影")); got != 3 {
+		t.Fatalf("expected 3 entity_deploy events (1 talent2 + 2 S3 auto), got %d (%+v)", got, vB.Events)
+	}
+	if got := len(eventsOf(vB, "entity_exit", "魂灵之影")); got != 0 {
+		t.Fatalf("expected wards to remain after S3 ends (0 entity_exit), got %d (%+v)", got, vB.Events)
+	}
+
+	// Case C: 迷彩保护与魂灵之影阵亡后迷彩失效（无相邻魂灵时维什戴尔立即受远程击伤）
+	planC := `{
+		"stage": "main_01-07",
+		"deploys": [{"operator": "维什戴尔", "position": [3, 2], "direction": "Right", "skill": 1, "time": 0}]
+	}`
+	specC := buildProd(planC, 15.0)
+	opC := specC.Operators[0]
+	opC.Skill = nil // 禁止普攻打死敌人，专注测迷彩与魂灵阵亡
+	specC.Operators = []OperatorSpec{opC}
+	// 高攻速高伤远程怪（射程覆盖 (3,2) 与相邻格，ATK=2000，间隔 1.0s）：前几秒只能打非迷彩的魂灵之影，打死魂灵之影后迷彩失效才转火维什戴尔并击倒她
+	specC.Spawns = []SpawnSpec{
+		{
+			EnemyID: "sniper_killer", Name: "破盾狙击", Time: 0.0, HP: 1e7, ATK: 2000, DEF: 0, RES: 0, Weight: 1, MoveSpeed: 0,
+			ApplyWay: "RANGED", AttackRange: 5.0, Interval: 1.0,
+			Legs:            []LegSpec{{Kind: "static", Points: [][2]float64{{5, 2}}}},
+			CountVisibility: &CountVisibility{Hidden: false, Camouflage: false},
+		},
+	}
+	vC, err := runSimContext(context.Background(), &specC)
+	if err != nil {
+		t.Fatalf("runSimContext Case C failed: %v", err)
+	}
+	if vC.OperatorDeaths == 0 {
+		t.Fatalf("expected Wisdel to eventually die after her adjacent ward is destroyed and camouflage drops, got deaths=0 events=%+v", vC.Events)
+	}
+	sawWardDeath := false
+	for _, ev := range vC.Events {
+		if ev.Kind == "death" && strings.Contains(ev.Who, "魂灵之影") {
+			sawWardDeath = true
+			break
+		}
+	}
+	if !sawWardDeath {
+		t.Fatalf("expected 魂灵之影 death event before Wisdel lost camouflage, got events=%+v", vC.Events)
 	}
 }

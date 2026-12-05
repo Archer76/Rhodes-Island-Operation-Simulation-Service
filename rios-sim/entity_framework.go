@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"math"
 
@@ -398,4 +399,96 @@ func (s *operator) dismissSummonOnOwnerExit(t float64, verdict *Verdict) {
 		}
 		return ""
 	}())
+}
+
+func (o *operator) entityDeployContext() *EntityDeployContext {
+	if o == nil || o.sim == nil {
+		return nil
+	}
+	var t float64
+	if o.sim.time != nil {
+		t = *o.sim.time
+	}
+	var frame int
+	if o.sim.frame != nil {
+		frame = *o.sim.frame
+	}
+	return &EntityDeployContext{
+		Spec:    o.sim.spec,
+		T:       t,
+		Frame:   frame,
+		Cost:    o.sim.cost,
+		Ops:     o.sim.ops,
+		Enemies: o.sim.enemies,
+		OnField: o.sim.onField,
+		Verdict: o.sim.verdict,
+		Sim:     o.sim,
+		nextSeq: o.sim.nextDeploySeq,
+	}
+}
+
+type tokenCharStats struct {
+	Name           string
+	MaxHP          float64
+	ATK            float64
+	DEF            float64
+	RES            float64
+	AttackInterval float64
+	BlockCnt       int
+	Cost           int
+}
+
+func interpolateTokenCharStats(raw json.RawMessage, elite, level int) (tokenCharStats, bool) {
+	if len(raw) == 0 {
+		return tokenCharStats{}, false
+	}
+	var char struct {
+		Name   string `json:"name"`
+		Phases []struct {
+			MaxLevel  int               `json:"maxLevel"`
+			KeyFrames []json.RawMessage `json:"attributesKeyFrames"`
+		} `json:"phases"`
+	}
+	if err := json.Unmarshal(raw, &char); err != nil || len(char.Phases) == 0 {
+		return tokenCharStats{}, false
+	}
+	if elite < 0 {
+		elite = 0
+	}
+	if elite >= len(char.Phases) {
+		elite = len(char.Phases) - 1
+	}
+	ph := char.Phases[elite]
+	if level < 1 {
+		level = 1
+	}
+	if ph.MaxLevel > 0 && level > ph.MaxLevel {
+		level = ph.MaxLevel
+	}
+	attrs := interpolateKeyframes(parseFrames(ph.KeyFrames), float64(level), "round")
+	if len(attrs) == 0 {
+		return tokenCharStats{}, false
+	}
+	hp, _ := toFloat(attrs["maxHp"])
+	atk, _ := toFloat(attrs["atk"])
+	def, _ := toFloat(attrs["def"])
+	res, _ := toFloat(attrs["magicResistance"])
+	bat, _ := toFloat(attrs["baseAttackTime"])
+	aspd, _ := toFloat(attrs["attackSpeed"])
+	interval := bat
+	if bat > 0 && aspd > 0 {
+		interval = bat * (100.0 / aspd)
+	}
+	blk, _ := toFloat(attrs["blockCnt"])
+	cost, _ := toFloat(attrs["cost"])
+	return tokenCharStats{
+		Name:           char.Name,
+		MaxHP:          hp,
+		ATK:            atk,
+		DEF:            def,
+		RES:            res,
+		AttackInterval: interval,
+		BlockCnt:       int(blk),
+		Cost:           int(cost),
+	}, true
 }

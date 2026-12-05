@@ -71,15 +71,46 @@ func (c *wisdelCombatState) BaseAttackInterval() float64 {
 	return interval
 }
 
+func (c *wisdelCombatState) PruneDeadWards() {
+	if c == nil || len(c.Wards) == 0 {
+		return
+	}
+	alive := c.Wards[:0]
+	for _, w := range c.Wards {
+		if w == nil {
+			continue
+		}
+		if w.Op != nil {
+			if !w.Op.alive() {
+				w.Alive = false
+				w.HP = 0
+				continue
+			}
+			w.HP = w.Op.hp
+		}
+		if w.Alive && w.HP > 0 {
+			alive = append(alive, w)
+		}
+	}
+	c.Wards = alive
+}
+
 func (c *wisdelCombatState) DeployWard(pos Cell, atk, def, res, hp float64) error {
+	_, err := c.DeployWardWithOp(pos, atk, def, res, hp, nil)
+	return err
+}
+
+func (c *wisdelCombatState) DeployWardWithOp(pos Cell, atk, def, res, hp float64, op *operator) (*wisdelWard, error) {
+	c.PruneDeadWards()
 	if len(c.Wards) >= 3 {
 		// Cap at 3
-		return fmt.Errorf("ward limit reached")
+		return nil, fmt.Errorf("ward limit reached")
 	}
 	c.NextWardID++
 	ward := newWisdelWard(c.NextWardID, c.Owner, pos, atk, def, res, hp, c.Config.WardSluggish, c.Config.WardSpMin, c.Config.WardSpMax)
+	ward.Op = op
 	c.Wards = append(c.Wards, ward)
-	return nil
+	return ward, nil
 }
 
 func (c *wisdelCombatState) ActivateSkill(candidateCells []Cell, wardATK, wardDEF, wardRES, wardHP float64) error {
