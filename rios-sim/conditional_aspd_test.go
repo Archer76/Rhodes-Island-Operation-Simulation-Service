@@ -264,6 +264,13 @@ func TestConditionalASPDProductionKeepsOtherGaps(t *testing.T) {
 			if op.AttackSpeedWhenFree != 8 || !validAttackTiming(op.AttackTiming) || !validAttackTiming(op.Active.AttackTiming) {
 				t.Fatalf("production context lost %+v", op)
 			}
+			if c.char == chen3CharID {
+				// 赤刃明霄陈已全链路闭环（含 T1 弱点与 S2 位移），应零缺口直通。
+				if len(op.Placeholders) != 0 {
+					t.Fatalf("closed operator %s should have 0 placeholders, got %+v", c.char, op.Placeholders)
+				}
+				continue
+			}
 			if len(op.Placeholders) == 0 {
 				t.Fatal("other real sources silently consumed")
 			}
