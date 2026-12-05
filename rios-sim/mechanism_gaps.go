@@ -38,6 +38,23 @@ func skillMechanismGaps(meta SkillMeta, charID, name string, slot int, baseRange
 		consumed["attack@atk_scale"] = true
 		consumed["attack@max_target"] = true
 	}
+	if charID == radianCharID {
+		switch meta.SkillID {
+		case "skchr_radian_1":
+			consumed["hp_ratio"] = true
+			consumed["cnt"] = true
+		case "skchr_radian_2":
+			consumed["cnt"] = true
+		case "skchr_radian_3":
+			consumed["cnt"] = true
+			consumed["sluggish"] = true
+			consumed["attack@sluggish"] = true
+			consumed["weak[magic][limit]"] = true
+			consumed["attack@weak[magic][limit]"] = true
+			consumed["damage_scale"] = true
+			consumed["attack@damage_scale"] = true
+		}
+	}
 	if _, exact := instantSelfHealRatio(meta); exact {
 		consumed["heal_scale"] = true
 	}
@@ -158,6 +175,9 @@ func talentMechanismGaps(talents []resolvedTalent, charID, name string) []mechan
 		claim("atk", "def", "max_hp", "respawn_time", "attack_speed")
 		if charID == chen3CharID && (t.GroupIndex == 1 || t.Name == "寒暑觉知") {
 			claim("stack_time", "heal_atk_scale_min", "heal_atk_scale_max")
+		}
+		if charID == radianCharID && (t.GroupIndex == 0 || t.Name == "卡带里的灵感") {
+			claim("cnt")
 		}
 		if bbValue(bb, "attack_speed_add", 0) != 0 {
 			add("talent.conditional_attack_speed", "unimplemented", "attack_speed_add", "高台条件攻速尚未接入战斗")

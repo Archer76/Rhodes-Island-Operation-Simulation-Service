@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"sort"
 )
 
 type radianRuntimeConfig struct {
@@ -25,9 +26,9 @@ type radianRuntimeConfig struct {
 	FieldMax     int // 场上最大部署数 (3)
 
 	// 第二天赋【加油~】
-	Talent2HpRatio  float64 // 全队与召唤物生命提升比例 (0.12, 潜5: 0.15)
-	Talent2DefRatio float64 // 全队与召唤物防御提升比例 (0.12, 潜5: 0.15)
-	Talent2AtkRatio float64 // 全队与召唤物攻击提升比例 (0.12, 潜5: 0.15)
+	Talent2HpRatio  float64 // 召唤物（及面板折算口径下本体）生命提升比例 (0.12, 潜5: 0.15)
+	Talent2DefRatio float64 // 召唤物（及面板折算口径下本体）防御提升比例 (0.12, 潜5: 0.15)
+	Talent2AtkRatio float64 // 召唤物（及面板折算口径下本体）攻击提升比例 (0.12, 潜5: 0.15)
 
 	// 技能一【律动线】
 	S1DefBuff      float64 // +def (0.3 ~ 0.8)
@@ -35,19 +36,21 @@ type radianRuntimeConfig struct {
 	S1Duration     float64 // 25.0
 	S1SupplyCnt    int     // 1
 
-	// 技能二【环形鳄地】
+	// 技能二【环形鳞地】
 	S2AtkBuff     float64 // +atk (0.2 ~ 0.8)
 	S2BaseAtkTime float64 // base_attack_time
 	S2Duration    float64 // 25.0
 	S2SupplyCnt   int     // 1
 
 	// 技能三【手牵手】
-	S3AtkBuff               float64 // +atk (0.5 ~ 1.5)
-	S3DamageScale           float64 // damage_scale (1.1 ~ 1.35)
-	S3SluggishDuration      float64 // sluggish (2.0s)
-	S3MagicFragileDuration  float64 // weak[magic][limit] (2.0s)
-	S3Duration              float64 // 30.0
-	S3SupplyCnt             int     // 1
+	S3AtkBuff              float64 // +atk (0.5 ~ 1.5)
+	S3DamageScale          float64 // damage_scale (1.1 ~ 1.35)
+	S3SluggishDuration     float64 // sluggish (2.0s)
+	S3MagicFragileDuration float64 // weak[magic][limit] (2.0s)
+	S3Duration             float64 // 30.0
+	S3SupplyCnt            int     // 1
+
+	UnusedKeys []string
 }
 
 func radianStrictBB(raw json.RawMessage) (map[string]float64, error) {
@@ -74,6 +77,16 @@ func radianStrictBB(raw json.RawMessage) (map[string]float64, error) {
 	return out, nil
 }
 
+func radianCollectUnusedKeys(bb map[string]float64, allowed map[string]bool, seen map[string]bool, out *[]string) {
+	for k := range bb {
+		if (allowed != nil && allowed[k]) || seen[k] {
+			continue
+		}
+		seen[k] = true
+		*out = append(*out, k)
+	}
+}
+
 func decodeRadianRuntimeConfig(s *RadianSourceSpec) (radianRuntimeConfig, error) {
 	if s == nil || s.Slot < 1 || s.Slot > 3 {
 		return radianRuntimeConfig{}, fmt.Errorf("invalid radian source spec")
@@ -84,6 +97,7 @@ func decodeRadianRuntimeConfig(s *RadianSourceSpec) (radianRuntimeConfig, error)
 		TokenKey:   s.TokenKey,
 		FieldMax:   3,
 	}
+	unusedSeen := map[string]bool{}
 
 	// 1. 读取召唤物基础属性 (来自 Evidence 中对应 token 的 Phase 数据)
 	tokenRaw, ok := s.Evidence[s.TokenKey]
@@ -110,7 +124,13 @@ func decodeRadianRuntimeConfig(s *RadianSourceSpec) (radianRuntimeConfig, error)
 	if err := json.Unmarshal(tokenRaw, &tokenChar); err != nil {
 		return radianRuntimeConfig{}, err
 	}
+	if len(tokenChar.Phases) == 0 {
+		return radianRuntimeConfig{}, fmt.Errorf("token %s has no phases", s.TokenKey)
+	}
 	phaseIdx := s.Elite
+	if phaseIdx < 0 {
+		phaseIdx = 0
+	}
 	if phaseIdx >= len(tokenChar.Phases) {
 		phaseIdx = len(tokenChar.Phases) - 1
 	}
@@ -132,7 +152,7 @@ func decodeRadianRuntimeConfig(s *RadianSourceSpec) (radianRuntimeConfig, error)
 		cfg.TokenMaxDeployCnt = 3
 	}
 
-	// 2. 第一天赋【卡带里的灵感】库存
+	// 2. 第一天赋【卡带里的灵感】库存与第二天赋【加油~】鼓舞比例
 	cfg.InventoryMax = 3
 	switch s.Elite {
 	case 1:
@@ -140,18 +160,6 @@ func decodeRadianRuntimeConfig(s *RadianSourceSpec) (radianRuntimeConfig, error)
 	case 2:
 		cfg.InventoryMax = 5
 	}
-	for _, t := range s.Talents {
-		if t.Group == 0 {
-			bb, err := radianStrictBB(t.Raw)
-			if err == nil {
-				if v, ok := bb["cnt"]; ok {
-					cfg.InventoryMax = int(v)
-				}
-			}
-		}
-	}
-
-	// 3. 第二天赋【加油~】
 	if s.Elite >= 2 {
 		cfg.Talent2HpRatio = 0.12
 		cfg.Talent2DefRatio = 0.12
@@ -161,33 +169,55 @@ func decodeRadianRuntimeConfig(s *RadianSourceSpec) (radianRuntimeConfig, error)
 			cfg.Talent2DefRatio = 0.15
 			cfg.Talent2AtkRatio = 0.15
 		}
-		for _, t := range s.Talents {
-			if t.Group == 1 {
-				bb, err := radianStrictBB(t.Raw)
-				if err == nil {
-					if v, ok := bb["max_hp"]; ok {
-						cfg.Talent2HpRatio = v
-					}
-					if v, ok := bb["def"]; ok {
-						cfg.Talent2DefRatio = v
-					}
-					if v, ok := bb["atk"]; ok {
-						cfg.Talent2AtkRatio = v
-					}
+	}
+	for _, t := range s.Talents {
+		bb, err := radianStrictBB(t.Raw)
+		if err != nil {
+			return radianRuntimeConfig{}, fmt.Errorf("decode radian talent %d blackboard: %w", t.Group, err)
+		}
+		switch t.Group {
+		case 0:
+			if v, ok := bb["cnt"]; ok {
+				cfg.InventoryMax = int(v)
+			}
+			radianCollectUnusedKeys(bb, map[string]bool{"cnt": true}, unusedSeen, &cfg.UnusedKeys)
+		case 1:
+			if s.Elite >= 2 {
+				if v, ok := bb["max_hp"]; ok {
+					cfg.Talent2HpRatio = v
+				}
+				if v, ok := bb["def"]; ok {
+					cfg.Talent2DefRatio = v
+				}
+				if v, ok := bb["atk"]; ok {
+					cfg.Talent2AtkRatio = v
 				}
 			}
+			radianCollectUnusedKeys(bb, map[string]bool{"max_hp": true, "def": true, "atk": true}, unusedSeen, &cfg.UnusedKeys)
+		default:
+			radianCollectUnusedKeys(bb, nil, unusedSeen, &cfg.UnusedKeys)
 		}
 	}
 
-	// 4. 解析技能黑板
+	// 3. 解析技能元数据与黑板
+	var skillMeta struct {
+		Duration float64 `json:"duration"`
+	}
+	if err := json.Unmarshal(s.OperatorSkill.Raw, &skillMeta); err != nil {
+		return radianRuntimeConfig{}, fmt.Errorf("decode operator skill meta: %w", err)
+	}
 	skillBB, err := radianStrictBB(s.OperatorSkill.Raw)
 	if err != nil {
 		return radianRuntimeConfig{}, fmt.Errorf("decode operator skill blackboard: %w", err)
 	}
 
+	var allowedSkillKeys map[string]bool
 	switch s.Slot {
 	case 1:
 		cfg.S1Duration = 25.0
+		if skillMeta.Duration > 0 {
+			cfg.S1Duration = skillMeta.Duration
+		}
 		cfg.S1SupplyCnt = 1
 		if v, ok := skillBB["def"]; ok {
 			cfg.S1DefBuff = v
@@ -198,9 +228,17 @@ func decodeRadianRuntimeConfig(s *RadianSourceSpec) (radianRuntimeConfig, error)
 		if v, ok := skillBB["cnt"]; ok {
 			cfg.S1SupplyCnt = int(v)
 		}
+		allowedSkillKeys = map[string]bool{
+			"def":      true,
+			"hp_ratio": true,
+			"cnt":      true,
+		}
 
 	case 2:
 		cfg.S2Duration = 25.0
+		if skillMeta.Duration > 0 {
+			cfg.S2Duration = skillMeta.Duration
+		}
 		cfg.S2SupplyCnt = 1
 		if v, ok := skillBB["atk"]; ok {
 			cfg.S2AtkBuff = v
@@ -211,26 +249,75 @@ func decodeRadianRuntimeConfig(s *RadianSourceSpec) (radianRuntimeConfig, error)
 		if v, ok := skillBB["cnt"]; ok {
 			cfg.S2SupplyCnt = int(v)
 		}
+		allowedSkillKeys = map[string]bool{
+			"atk":              true,
+			"base_attack_time": true,
+			"cnt":              true,
+		}
 
 	case 3:
 		cfg.S3Duration = 30.0
+		if skillMeta.Duration > 0 {
+			cfg.S3Duration = skillMeta.Duration
+		}
 		cfg.S3SupplyCnt = 1
 		if v, ok := skillBB["atk"]; ok {
 			cfg.S3AtkBuff = v
 		}
 		if v, ok := skillBB["damage_scale"]; ok {
 			cfg.S3DamageScale = v
+		} else if v, ok := skillBB["attack@damage_scale"]; ok {
+			cfg.S3DamageScale = v
 		}
 		if v, ok := skillBB["sluggish"]; ok {
 			cfg.S3SluggishDuration = v
+		} else if v, ok := skillBB["attack@sluggish"]; ok {
+			cfg.S3SluggishDuration = v
 		}
 		if v, ok := skillBB["weak[magic][limit]"]; ok {
+			cfg.S3MagicFragileDuration = v
+		} else if v, ok := skillBB["attack@weak[magic][limit]"]; ok {
 			cfg.S3MagicFragileDuration = v
 		}
 		if v, ok := skillBB["cnt"]; ok {
 			cfg.S3SupplyCnt = int(v)
 		}
+		allowedSkillKeys = map[string]bool{
+			"atk":                         true,
+			"cnt":                         true,
+			"sluggish":                    true,
+			"attack@sluggish":             true,
+			"weak[magic][limit]":          true,
+			"attack@weak[magic][limit]":   true,
+			"damage_scale":                true,
+			"attack@damage_scale":         true,
+		}
+	}
+	radianCollectUnusedKeys(skillBB, allowedSkillKeys, unusedSeen, &cfg.UnusedKeys)
+
+	// 4. 校验召唤物技能黑板键（防止新增未知键被静默忽略）
+	if len(s.TokenSkill.Raw) > 0 {
+		tokBB, err := radianStrictBB(s.TokenSkill.Raw)
+		if err != nil {
+			return radianRuntimeConfig{}, fmt.Errorf("decode token skill blackboard: %w", err)
+		}
+		var allowedTokenKeys map[string]bool
+		switch s.Slot {
+		case 1:
+			allowedTokenKeys = map[string]bool{}
+		case 2:
+			allowedTokenKeys = map[string]bool{
+				"attack@projectile_life_time": true,
+			}
+		case 3:
+			allowedTokenKeys = map[string]bool{
+				"attack@token_radian_tower3_s_3[normal_aoe].max_target": true,
+				"talent@prism_max_target":                               true,
+			}
+		}
+		radianCollectUnusedKeys(tokBB, allowedTokenKeys, unusedSeen, &cfg.UnusedKeys)
 	}
 
+	sort.Strings(cfg.UnusedKeys)
 	return cfg, nil
 }

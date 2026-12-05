@@ -145,3 +145,37 @@ func (c *RadianCombatState) FinishSkill(now float64) {
 		}
 	}
 }
+
+// AbsorbOwnerDamage 尝试用 S1 屏障吸收电弧本体受到的伤害，返回扣除屏障后剩余伤害
+func (c *RadianCombatState) AbsorbOwnerDamage(dmg float64) float64 {
+	if c == nil || c.BarrierHp <= 0 || dmg <= 0 {
+		return dmg
+	}
+	if c.BarrierHp >= dmg {
+		c.BarrierHp -= dmg
+		return 0
+	}
+	rem := dmg - c.BarrierHp
+	c.BarrierHp = 0
+	return rem
+}
+
+// CleanupOnExit 在电弧本体撤退或阵亡离场时清理技能态、屏障与场上召唤物
+func (c *RadianCombatState) CleanupOnExit(availableSquadDeploySlots *int) {
+	if c == nil {
+		return
+	}
+	c.SkillActive = false
+	c.SkillTimer = 0
+	c.BarrierHp = 0
+	for _, t := range c.Deployment.Tokens {
+		if t == nil {
+			continue
+		}
+		t.BarrierHp = 0
+		if t.Alive {
+			c.NotifyTokenRemoval(t, availableSquadDeploySlots)
+		}
+	}
+	c.Deployment.Tokens = nil
+}

@@ -888,11 +888,102 @@ func (ulpiaHandler) ModifyATK(o *operator, cur float64) float64 {
 
 type radianHandler struct{}
 
-func (radianHandler) CharID() string { return "char_4195_radian" }
+func (radianHandler) CharID() string { return radianCharID }
 func (radianHandler) BuildSource(out *OperatorOut, st *OperatorStats, row DeployRow, skillLevel int) error {
 	src, err := buildRadianSourceSpec(st, row.Skill, skillLevel)
 	out.RadianSource = src
 	return err
+}
+func (radianHandler) RemainingGaps(op OperatorSpec, instance int) []mechanisms.Gap {
+	if op.RadianSource != nil && op.RadianSource.ConsumerImplemented {
+		return radianRemainingGapsFromSpec(op.RadianSource, op.Name, instance)
+	}
+	return nil
+}
+func (radianHandler) OnDeploy(op *operator, spec *Spec, t float64, verdict *Verdict) error {
+	if op.spec.RadianSource == nil {
+		return fmt.Errorf("radian deploy: RadianSource is nil")
+	}
+	cfg, err := decodeRadianRuntimeConfig(op.spec.RadianSource)
+	if err != nil {
+		return fmt.Errorf("radian deploy decode config: %w", err)
+	}
+	var spCost, initSp float64
+	if op.spec.Skill != nil {
+		spCost = op.spec.Skill.SPCost
+		initSp = op.spec.Skill.InitSP
+	}
+	st := newRadianCombatState(op.spec.Name, cfg, op.spec.ATK, op.spec.DEF, op.spec.MaxHP, spCost, initSp)
+	// 生产 BuildSpecFull 路径已由 talentPanelMods 将第二天赋攻防血比例折入 op.spec，
+	// 避免对本体数值重复乘算第二天赋比例；召唤塔仍按 cfg.Talent2*Ratio 独立计算。
+	if len(op.spec.TalentPanelMods) > 0 {
+		st.OwnerAtk = op.spec.ATK
+		st.OwnerDef = op.spec.DEF
+		st.OwnerMaxHp = op.spec.MaxHP
+	}
+	st.OwnerHp = op.hp
+	op.radianState = &st
+	return nil
+}
+func (radianHandler) Tick(ops []*operator, enemies []*enemy, dt, t float64, spec *Spec, verdict *Verdict) {
+	radianSimTick(ops, enemies, dt, t, spec, verdict)
+}
+func (radianHandler) DamageType(o *operator) (string, bool) {
+	return "MAGIC", true
+}
+func (radianHandler) ModifyATK(o *operator, cur float64) float64 {
+	// 生产 BuildSpecFull 路径已通过通用键表 atk 在 spec.Active.ATK 中计入 S2/S3 加攻，
+	// 仅在未装配 Active 的手工测试夹具下兜底补偿，杜绝双重叠加。
+	if o.spec.Active == nil && o.radianState != nil && (o.skillActive || o.radianState.SkillActive) {
+		switch o.radianState.Deployment.Config.Slot {
+		case 2:
+			cur += o.spec.ATK * o.radianState.Deployment.Config.S2AtkBuff
+		case 3:
+			cur += o.spec.ATK * o.radianState.Deployment.Config.S3AtkBuff
+		}
+	}
+	return cur
+}
+func (radianHandler) ModifyDEF(o *operator, cur float64) float64 {
+	// 生产 BuildSpecFull 路径已通过通用键表 def 在 spec.Active.DEF 中计入 S1 加防，
+	// 仅在未装配 Active 的手工测试夹具下兜底补偿，杜绝双重叠加。
+	if o.spec.Active == nil && o.radianState != nil && (o.skillActive || o.radianState.SkillActive) {
+		if o.radianState.Deployment.Config.Slot == 1 {
+			cur += o.spec.DEF * o.radianState.Deployment.Config.S1DefBuff
+		}
+	}
+	return cur
+}
+func (radianHandler) OnSkillActivate(op *operator, t float64, passive bool, verdict *Verdict) {
+	if op.radianState == nil {
+		return
+	}
+	st := op.radianState
+	if st.SkillMaxSP <= 0 {
+		st.SkillMaxSP = 1
+	}
+	st.SkillSP = st.SkillMaxSP
+	st.SkillActive = false
+	_ = st.TriggerSkill(t)
+	if st.Deployment.Config.Slot == 1 {
+		st.BarrierHp = op.maxHP() * st.Deployment.Config.S1BarrierRatio
+	}
+}
+func (radianHandler) OnSkillDeactivate(op *operator) {
+	if op.radianState == nil {
+		return
+	}
+	op.radianState.FinishSkill(0)
+}
+func (radianHandler) OnHitEnemy(op *operator, target *enemy, dealt, t float64, enemies []*enemy, verdict *Verdict) {
+	if op.radianState == nil || dealt <= 0 || target == nil || !target.alive() {
+		return
+	}
+	st := op.radianState
+	cfg := st.Deployment.Config
+	if (op.skillActive || st.SkillActive) && cfg.Slot == 3 {
+		applyRadianS3Debuffs(target, cfg)
+	}
 }
 
 type dminonHandler struct{}

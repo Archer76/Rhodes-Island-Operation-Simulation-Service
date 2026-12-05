@@ -239,7 +239,8 @@ type enemy struct {
 	element   *elementState
 
 	//: ---- 状态效果与控制内核（fragile / palsy / refraction / resist / stealth / control）----
-	fragile    fragileState
+	fragile      fragileState
+	magicFragile fragileState
 	palsy      palsyState
 	refraction refractionState
 	resist     float64
@@ -611,6 +612,8 @@ type operator struct {
 	chen3State *chen3CombatState
 	// ---- 维什戴尔（char_1035_wisdel）机制状态
 	wisdelState *wisdelCombatState
+	// ---- 电弧（char_4195_radian）机制状态
+	radianState *RadianCombatState
 
 	// ---- 引擎级概率事件（V-2 裁定后由期望值改精确抽样） ----
 	//
@@ -1595,6 +1598,7 @@ func runSimContext(cancelCtx context.Context, spec *Spec) (*Verdict, error) {
 				e.stunTimer = math.Max(0.0, e.stunTimer-dt)
 			}
 			e.fragile.Tick(dt)
+			e.magicFragile.Tick(dt)
 			e.palsy.tick(dt, e.resist)
 			if e.element != nil {
 				e.element.tick(dt)
@@ -3453,6 +3457,9 @@ func operatorsAttackMode(ops []*operator, enemies []*enemy, dt, t float64, spec 
 				//: 症状是"对高法抗目标这条天赋几乎不生效"。
 				if dmgType == "MAGIC" {
 					dmg += target.logosMagicFlat()
+					if target.magicFragile.Active() {
+						dmg = target.magicFragile.Apply(dmg)
+					}
 				}
 				targetInvincible := target.invincible || (target.sim != nil && target.sim.time != nil && *target.sim.time < target.invincibleUntil)
 				if op.spec.CharID == "char_4010_etlchi" && op.entelechiaSteal != nil && !targetInvincible && dmg > 0 {
@@ -4678,6 +4685,9 @@ func (o *operator) retreat() {
 		o.wisdelState.Wards = nil
 		clear(o.wisdelState.MarkedEnemies)
 	}
+	if o.radianState != nil {
+		o.radianState.CleanupOnExit(nil)
+	}
 }
 
 // onFieldCount 数**此刻占着部署位**的干员个数。
@@ -5028,6 +5038,10 @@ func (o *operator) take(amount float64) float64 {
 			}
 		}
 	}
+	// 电弧 S1【律动线】屏障吸收伤害
+	if o.spec.CharID == radianCharID && o.radianState != nil {
+		amount = o.radianState.AbsorbOwnerDamage(amount)
+	}
 	dealt := math.Min(o.hp, amount)
 	o.hurt(dealt)
 	return dealt
@@ -5064,6 +5078,14 @@ func (o *operator) hurt(dealt float64) {
 			o.chen3State.OnDamageTaken()
 		} else {
 			o.chen3State.CleanupOnExit()
+		}
+	}
+	// 电弧：同步当前血量或阵亡离场清理
+	if o.spec.CharID == radianCharID && o.radianState != nil {
+		if o.alive() {
+			o.radianState.OwnerHp = o.hp
+		} else {
+			o.radianState.CleanupOnExit(nil)
 		}
 	}
 	// 隐德来希第二天赋·充盈：生命低于 25% 时一次性回复最大生命比例，并在此后获得减伤

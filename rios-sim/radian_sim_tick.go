@@ -96,3 +96,164 @@ func (c *RadianCombatState) RadianHitTarget(t *RadianTokenEntity, targetID strin
 
 	return evt
 }
+
+func applyRadianS3Debuffs(target *enemy, cfg radianRuntimeConfig) {
+	if target == nil || !target.alive() {
+		return
+	}
+	if cfg.S3SluggishDuration > 0 {
+		target.sluggishTimer = math.Max(target.sluggishTimer, cfg.S3SluggishDuration)
+	}
+	if ratio := cfg.S3DamageScale - 1.0; ratio > 0 && cfg.S3MagicFragileDuration > 0 {
+		target.magicFragile.Add("radian_s3_magic_fragile", ratio, cfg.S3MagicFragileDuration)
+	}
+}
+
+func radianTokenRangeCells(tok *RadianTokenEntity) [][2]int {
+	if tok == nil {
+		return nil
+	}
+	var offsets []Cell
+	switch tok.TokenKey {
+	case radianTokenTower1:
+		offsets = []Cell{{0, 0}}
+	case radianTokenTower2:
+		offsets = []Cell{{0, 0}, {1, 0}, {2, 0}, {3, 0}}
+	case radianTokenTower3:
+		offsets = []Cell{
+			{0, -1}, {1, -1}, {2, -1},
+			{0, 0}, {1, 0}, {2, 0}, {3, 0},
+			{0, 1}, {1, 1}, {2, 1},
+		}
+	default:
+		offsets = []Cell{{0, 0}}
+	}
+	dir := string(tok.Direction)
+	if dir == "" {
+		dir = string(RadianDirRight)
+	}
+	fp, err := Footprint(offsets, dir, tok.Cell[0], tok.Cell[1])
+	if err != nil {
+		return [][2]int{{tok.Cell[0], tok.Cell[1]}}
+	}
+	out := make([][2]int, len(fp))
+	for i, c := range fp {
+		out[i] = [2]int{c[0], c[1]}
+	}
+	return out
+}
+
+func pickRadianTokenTarget(tok *RadianTokenEntity, enemies []*enemy) *enemy {
+	cells := radianTokenRangeCells(tok)
+	if len(cells) == 0 {
+		return nil
+	}
+	var best *enemy
+	for _, e := range enemies {
+		if e == nil || !e.alive() || e.leaked || e.offMap {
+			continue
+		}
+		ec := [2]int{int(math.RoundToEven(e.position[0])), int(math.RoundToEven(e.position[1]))}
+		if !inCells(cells, ec) {
+			continue
+		}
+		if best == nil ||
+			e.spec.TauntLevel > best.spec.TauntLevel ||
+			(e.spec.TauntLevel == best.spec.TauntLevel && e.progress > best.progress) {
+			best = e
+		}
+	}
+	return best
+}
+
+// radianSimTick 在主循环阶段 5.6 驱动电弧及已有召唤塔实例的逐帧推进与伤害结算。
+func radianSimTick(ops []*operator, enemies []*enemy, dt, t float64, spec *Spec, verdict *Verdict) {
+	for _, op := range ops {
+		if op == nil || op.spec.CharID != radianCharID || op.radianState == nil {
+			continue
+		}
+		st := op.radianState
+		if !op.alive() {
+			st.CleanupOnExit(nil)
+			continue
+		}
+		st.OwnerHp = op.hp
+
+		if op.spec.Skill != nil {
+			// 生产 SkillSpec 路径由 skillTickFrame 推进 op.sp 与 op.skillTimer；
+			// 这里同步状态后调用 TickRadian 推进塔攻击计时，避免双重计时或双重回 SP。
+			st.SkillMaxSP = op.spec.Skill.SPCost
+			if op.skillActive {
+				st.SkillActive = true
+				// 确保 TickRadian 不会在 op.skillActive 仍为真时提前调用 FinishSkill；
+				// 生产路径的收技统一由 skillTickFrame -> deactivate -> OnSkillDeactivate 触发。
+				rem := op.skillTimer
+				if rem <= 1e-6 {
+					rem = 1.0
+				}
+				st.SkillTimer = rem + dt
+			} else {
+				if st.SkillActive {
+					st.FinishSkill(t)
+				}
+				st.SkillActive = false
+				st.SkillTimer = 0
+			}
+			_ = st.TickRadian(dt, t, nil)
+			st.SkillSP = op.sp
+		} else {
+			_ = st.TickRadian(dt, t, nil)
+			op.skillActive = st.SkillActive
+		}
+
+		for _, tok := range st.Deployment.ActiveTokens() {
+			if tok == nil || !tok.Alive {
+				continue
+			}
+			if tok.CurrentHp <= 0 {
+				st.NotifyTokenRemoval(tok, nil)
+				continue
+			}
+			if tok.AttackTimer > 1e-9 {
+				continue
+			}
+			tgt := pickRadianTokenTarget(tok, enemies)
+			if tgt == nil {
+				continue
+			}
+			atk, _, aspd, isMagic := st.EffectiveTokenStats(tok)
+			baseAtkTime := tok.BaseAttackTime
+			if baseAtkTime <= 0 {
+				baseAtkTime = 1.0
+			}
+			tok.AttackTimer = math.Max(opsMinInterval, baseAtkTime*100.0/math.Max(aspdMin, aspd))
+
+			dmgType := "PHYSICAL"
+			if isMagic {
+				dmgType = "MAGIC"
+			}
+			dmg := resolveDamage(atk, dmgType, 1.0, tgt.spec.DEF, tgt.res(), tgt.dodgeVs(dmgType))
+			if dmgType == "MAGIC" {
+				dmg += tgt.logosMagicFlat()
+				if tgt.magicFragile.Active() {
+					dmg = tgt.magicFragile.Apply(dmg)
+				}
+			}
+			dealt := tgt.take(dmg, op)
+			if dealt > 0 {
+				if verdict != nil {
+					verdict.DamageDealt += dealt
+					if !tgt.alive() && !tgt.pendingReborn() {
+						tgt.deathTime = t
+						verdict.Events = append(verdict.Events, Event{
+							T: t, Kind: "kill", Who: tgt.spec.Name,
+						})
+					}
+				}
+				if tgt.alive() && (op.skillActive || st.SkillActive) && st.Deployment.Config.Slot == 3 && isMagic {
+					applyRadianS3Debuffs(tgt, st.Deployment.Config)
+				}
+			}
+		}
+	}
+}
