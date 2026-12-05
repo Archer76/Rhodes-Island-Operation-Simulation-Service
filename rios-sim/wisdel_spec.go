@@ -35,6 +35,7 @@ type WisdelSourceSpec struct {
 	Module              *WisdelSourceLevel         `json:"module,omitempty"`
 	ModuleCandidates    []json.RawMessage          `json:"module_candidates,omitempty"`
 	TokenSkill          *WisdelSourceLevel         `json:"token_skill,omitempty"`
+	DeployableCells     [][2]int                   `json:"deployable_cells,omitempty"`
 	Evidence            map[string]json.RawMessage `json:"evidence"`
 	UserRulings         map[string]string          `json:"user_rulings"`
 	Unresolved          []string                   `json:"unresolved"`
@@ -286,14 +287,6 @@ func wisdelRemainingGapsFromSpec(source *WisdelSourceSpec, opName string, instan
 	for _, key := range cfg.UnusedKeys {
 		add("wisdel.unknown_key."+key, "skill", "skill:wisdel", key, nil, "unidentified",
 			"维什戴尔的该黑板键没有运行期消费者；未消费即具名登记，不作静默忽略")
-	}
-	if cfg.HasTalent2 || cfg.Elite >= 2 {
-		add("wisdel.talent2.token_deploy", "talent", "talent:1:0", "tokenKey", wisdelTokenID, "unimplemented",
-			"第二天赋「死魂灵的余息」依赖通用召唤物框架（M-X1）在部署后于攻击范围内自动寻位部署魂灵之影（token_10035_wisdel_wward）并承担独立生命、受击与回技力协同；当前生产路径尚无M-X1召唤物落位入口，按零近似原则具名拒判")
-	}
-	if cfg.Slot == 3 {
-		add("wisdel.skill3.token_deploy", "skill", "skchr_wisdel_3", "max_cnt", cfg.S3MaxCnt, "unimplemented",
-			"技能三「爆裂黎明」开启时依赖通用召唤物框架（M-X1）在攻击范围内召唤魂灵之影（token_10035_wisdel_wward），当前生产路径尚无M-X1召唤物落位入口；按零近似原则具名拒判，绝不静默空转")
 	}
 	return gaps
 }

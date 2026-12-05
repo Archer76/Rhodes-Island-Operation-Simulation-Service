@@ -22,10 +22,12 @@ func init() {
 	registerOperatorHandler(dminonHandler{})
 	registerOperatorHandler(sbell2Handler{})
 	registerOperatorHandler(mcnistHandler{})
+	registerOperatorHandler(mcnistTokenHandler{})
 	registerOperatorHandler(wangHandler{})
 	registerOperatorHandler(chen3Handler{})
 	registerOperatorHandler(lingHandler{})
 	registerOperatorHandler(wisdelHandler{})
+	registerOperatorHandler(wisdelTokenHandler{})
 	registerOperatorHandler(radianHandler{})
 }
 
@@ -588,6 +590,9 @@ type wisdelHandler struct{}
 func (wisdelHandler) CharID() string { return wisdelCharID }
 func (wisdelHandler) BuildSource(out *OperatorOut, st *OperatorStats, row DeployRow, skillLevel int) error {
 	src, err := buildWisdelSourceSpec(st, row.Skill, skillLevel)
+	if src != nil && len(row.DeployableAllCells) > 0 {
+		src.DeployableCells = append([][2]int(nil), row.DeployableAllCells...)
+	}
 	out.WisdelSource = src
 	return err
 }
@@ -608,7 +613,65 @@ func (wisdelHandler) OnDeploy(op *operator, spec *Spec, t float64, verdict *Verd
 	pos := Cell{int(op.cell[0]), int(op.cell[1])}
 	dir := deriveDirectionFromRange(op.spec.Cell, op.spec.Range)
 	op.wisdelState = newWisdelCombatState(op.spec.Name, pos, dir, cfg, op.spec.ATK)
+	if (cfg.HasTalent2 || cfg.Elite >= 2) && op.sim != nil && op.sim.ops != nil {
+		if edCtx := op.entityDeployContext(); edCtx != nil {
+			cells := wisdelPickWardCells(op, *op.sim.ops, 1)
+			for _, cell := range cells {
+				if _, err := wisdelSpawnWard(edCtx, op, [2]int{cell[0], cell[1]}, nil, 0); err != nil {
+					return err
+				}
+			}
+		}
+	}
 	return nil
+}
+func (wisdelHandler) OnEntityDeploy(ctx *EntityDeployContext, owner *operator, req EntityDeploySpec) (bool, error) {
+	if req.TokenKey != "" && req.TokenKey != wisdelTokenID && req.TokenKey != "token_10035_wisdel_ward" {
+		return false, nil
+	}
+	who := entityDisplayName(req)
+	if req.TokenKey == "" {
+		who = "魂灵之影"
+	}
+	if owner == nil || owner.wisdelState == nil {
+		return true, fmt.Errorf("wisdel entity deploy: wisdelState is nil")
+	}
+	st := owner.wisdelState
+	if !st.Config.HasTalent2 && st.Config.Elite < 2 && !(owner.skillActive && st.Config.Slot == 3) {
+		ctx.RecordRejection(who, "精2解锁第二天赋「死魂灵的余息」后方可部署魂灵之影")
+		return true, nil
+	}
+	st.PruneDeadWards()
+	if len(st.Wards) >= 3 {
+		ctx.RecordRejection(who, "魂灵之影在场上限为 3 个")
+		return true, nil
+	}
+	var ops []*operator
+	if ctx.Ops != nil {
+		ops = *ctx.Ops
+	}
+	if !inCells(owner.targetRange(), req.Position) {
+		ctx.RecordRejection(who, fmt.Sprintf("目标格 (%d,%d) 不在维什戴尔攻击范围内", req.Position[0], req.Position[1]))
+		return true, nil
+	}
+	if owner.spec.WisdelSource != nil && len(owner.spec.WisdelSource.DeployableCells) > 0 &&
+		!inCells(owner.spec.WisdelSource.DeployableCells, req.Position) {
+		ctx.RecordRejection(who, fmt.Sprintf("目标格 (%d,%d) 不可部署魂灵之影", req.Position[0], req.Position[1]))
+		return true, nil
+	}
+	if isWisdelCellOccupied(ops, st.Wards, req.Position) ||
+		(req.Position[0] == int(math.Round(owner.cell[0])) && req.Position[1] == int(math.Round(owner.cell[1]))) {
+		ctx.RecordRejection(who, fmt.Sprintf("目标格 (%d,%d) 已有单位占用", req.Position[0], req.Position[1]))
+		return true, nil
+	}
+	if req.Cost > 0 && !ctx.SpendCost(req.Cost) {
+		ctx.RecordCostDenied(who, req.Cost)
+		return true, nil
+	}
+	if _, err := wisdelSpawnWard(ctx, owner, req.Position, req.Template, req.Cost); err != nil {
+		return true, err
+	}
+	return true, nil
 }
 func (wisdelHandler) Tick(ops []*operator, enemies []*enemy, dt, t float64, spec *Spec, verdict *Verdict) {
 	wisdelSimTick(ops, enemies, dt, t, spec, verdict)
@@ -640,6 +703,42 @@ func (wisdelHandler) OnSkillActivate(op *operator, t float64, passive bool, verd
 		if op.ammoLeft == 0 && ammo > 0 {
 			op.ammoLeft = ammo
 		}
+		st.PruneDeadWards()
+		need := st.Config.S3MaxCnt
+		if avail := 3 - len(st.Wards); need > avail {
+			need = avail
+		}
+		if need > 0 && op.sim != nil && op.sim.ops != nil {
+			if edCtx := op.entityDeployContext(); edCtx != nil {
+				cells := wisdelPickWardCells(op, *op.sim.ops, need)
+				for _, cell := range cells {
+					_, _ = wisdelSpawnWard(edCtx, op, [2]int{cell[0], cell[1]}, nil, 0)
+				}
+			}
+		}
+	}
+}
+func (wisdelHandler) OnExit(op *operator, t float64, verdict *Verdict) {
+	if op != nil && op.wisdelState != nil {
+		op.wisdelState.EndSkill()
+		op.wisdelState.Wards = nil
+		clear(op.wisdelState.MarkedEnemies)
+	}
+}
+
+type wisdelTokenHandler struct{}
+
+func (wisdelTokenHandler) CharID() string { return wisdelTokenID }
+func (wisdelTokenHandler) OnExit(op *operator, t float64, verdict *Verdict) {
+	if op == nil {
+		return
+	}
+	if op.wisdelWard != nil {
+		op.wisdelWard.Alive = false
+		op.wisdelWard.HP = 0
+	}
+	if op.owner != nil && op.owner.wisdelState != nil {
+		op.owner.wisdelState.PruneDeadWards()
 	}
 }
 func (wisdelHandler) MaxTarget(o *operator) (int, bool) {
@@ -992,6 +1091,14 @@ type mcnistHandler struct{}
 func (mcnistHandler) CharID() string { return mcnistCharID }
 func (mcnistHandler) BuildSource(out *OperatorOut, st *OperatorStats, row DeployRow, skillLevel int) error {
 	src, err := buildMcnistSourceSpec(st, row.Skill, skillLevel)
+	if src != nil {
+		if len(row.WalkableCells) > 0 {
+			src.WalkableCells = append([][2]int(nil), row.WalkableCells...)
+		}
+		if len(row.DeployableMeleeCells) > 0 {
+			src.DeployableMeleeCells = append([][2]int(nil), row.DeployableMeleeCells...)
+		}
+	}
 	out.McnistSource = src
 	return err
 }
@@ -1000,6 +1107,78 @@ func (mcnistHandler) RemainingGaps(op OperatorSpec, instance int) []mechanisms.G
 		return mcnistRemainingGapsFromSpec(op.McnistSource, op.Name, instance)
 	}
 	return nil
+}
+func (mcnistHandler) OnDeploy(op *operator, spec *Spec, t float64, verdict *Verdict) error {
+	if op.spec.McnistSource == nil {
+		return fmt.Errorf("mcnist deploy: McnistSource is nil")
+	}
+	cfg, err := decodeMcnistRuntimeConfig(op.spec.McnistSource)
+	if err != nil {
+		return fmt.Errorf("mcnist deploy decode config: %w", err)
+	}
+	op.mcnistRuntime = newMcnistRuntime(cfg)
+	op.mcnistRuntime.InitOnDeploy(op)
+	return nil
+}
+func (mcnistHandler) OnEntityDeploy(ctx *EntityDeployContext, owner *operator, req EntityDeploySpec) (bool, error) {
+	if req.TokenKey != "" && req.TokenKey != mcnistTokenID && req.TokenKey != "token_10063_mcnist_shield" {
+		return false, nil
+	}
+	who := entityDisplayName(req)
+	if req.TokenKey == "" {
+		who = "结构性原理"
+	}
+	if owner == nil || owner.mcnistRuntime == nil {
+		return true, fmt.Errorf("mcnist entity deploy: mcnistRuntime is nil")
+	}
+	rt := owner.mcnistRuntime
+	if rt.Config.Elite < 1 || rt.Config.TokenDuration <= 0 {
+		ctx.RecordRejection(who, "精1解锁第一天赋「结构性原理」后方可部署召唤物")
+		return true, nil
+	}
+	if rt.TokenDeployed && rt.TokenOp != nil && rt.TokenOp.alive() {
+		ctx.RecordRejection(who, "结构性原理已在场（同时上限 1）")
+		return true, nil
+	}
+	if rt.TokenCooldown > 0 {
+		ctx.RecordRejection(who, fmt.Sprintf("结构性原理再部署冷却中（剩余 %.1fs）", rt.TokenCooldown))
+		return true, nil
+	}
+	if owner.spec.McnistSource != nil && len(owner.spec.McnistSource.DeployableMeleeCells) > 0 &&
+		!inCells(owner.spec.McnistSource.DeployableMeleeCells, req.Position) {
+		ctx.RecordRejection(who, fmt.Sprintf("目标格 (%d,%d) 非合法近战部署格", req.Position[0], req.Position[1]))
+		return true, nil
+	}
+	if ctx.Ops != nil {
+		for _, op := range *ctx.Ops {
+			if op != nil && op.alive() &&
+				int(math.Round(op.cell[0])) == req.Position[0] &&
+				int(math.Round(op.cell[1])) == req.Position[1] {
+				ctx.RecordRejection(who, fmt.Sprintf("目标格 (%d,%d) 已有单位占用", req.Position[0], req.Position[1]))
+				return true, nil
+			}
+		}
+	}
+	dir := mcnistDirectionOf(owner, req.Direction)
+	tokSpec := buildMcnistTokenSpec(owner, req.Position, dir, req.Template)
+	cost := req.Cost
+	if cost == 0 && req.Template == nil {
+		cost = tokSpec.DeployCost
+	}
+	if cost > 0 && !ctx.SpendCost(cost) {
+		ctx.RecordCostDenied(who, cost)
+		return true, nil
+	}
+	summon, err := ctx.SpawnSummon(owner, tokSpec, 0, cost)
+	if err != nil {
+		return true, err
+	}
+	rt.DeployToken(summon)
+	rt.TokenDirection = dir
+	ctx.RecordEvent("entity_deploy", summon.spec.Name)
+	trace("ENTITY-DEPLOY t=%.4f owner=%s summon=%s cell=%d,%d slots=0 cost=%d",
+		ctx.T, owner.spec.Name, summon.spec.Name, req.Position[0], req.Position[1], cost)
+	return true, nil
 }
 func (mcnistHandler) TargetRange(o *operator) ([][2]int, bool) {
 	if o.skillActive && o.mcnistRuntime != nil && o.mcnistRuntime.Config.Slot == 3 {
@@ -1034,11 +1213,54 @@ func (mcnistHandler) OnSkillActivate(op *operator, t float64, passive bool, verd
 	if op.mcnistRuntime == nil {
 		return
 	}
-	if op.mcnistRuntime.Config.Slot == 1 {
-		op.mcnistRuntime.AmmoRemaining = op.mcnistRuntime.Config.S1TriggerTime
+	rt := op.mcnistRuntime
+	if rt.Config.Slot == 1 {
+		rt.AmmoRemaining = rt.Config.S1TriggerTime
 		if op.ammoLeft == 0 {
-			op.ammoLeft = op.mcnistRuntime.Config.S1TriggerTime
+			op.ammoLeft = rt.Config.S1TriggerTime
 		}
+		return
+	}
+	if rt.Config.Slot == 3 {
+		rt.S3DashTriggered = false
+		if (!rt.TokenDeployed || rt.TokenOp == nil || !rt.TokenOp.alive()) &&
+			rt.Config.Elite >= 1 && rt.Config.TokenDuration > 0 && rt.TokenCooldown <= 0 &&
+			op.sim != nil && op.sim.ops != nil {
+			if edCtx := op.entityDeployContext(); edCtx != nil {
+				dir := mcnistDirectionOf(op, "")
+				pos := [2]int{int(math.Round(op.cell[0])), int(math.Round(op.cell[1]))}
+				tokSpec := buildMcnistTokenSpec(op, pos, dir, nil)
+				if summon, err := edCtx.SpawnSummon(op, tokSpec, 0, 0); err == nil {
+					rt.DeployToken(summon)
+					rt.TokenDirection = dir
+					edCtx.RecordEvent("entity_deploy", summon.spec.Name)
+					trace("ENTITY-DEPLOY t=%.4f owner=%s summon=%s cell=%d,%d slots=0 cost=0",
+						edCtx.T, op.spec.Name, summon.spec.Name, pos[0], pos[1])
+				}
+			}
+		}
+	}
+}
+func (mcnistHandler) OnExit(op *operator, t float64, verdict *Verdict) {
+	if op != nil && op.mcnistRuntime != nil {
+		op.mcnistRuntime.ClearAll()
+	}
+}
+
+type mcnistTokenHandler struct{}
+
+func (mcnistTokenHandler) CharID() string { return mcnistTokenID }
+func (mcnistTokenHandler) OnExit(op *operator, t float64, verdict *Verdict) {
+	if op == nil || op.owner == nil || op.owner.mcnistRuntime == nil {
+		return
+	}
+	rt := op.owner.mcnistRuntime
+	if rt.TokenOp == op {
+		rt.TokenDeployed = false
+		rt.TokenOp = nil
+		rt.TokenDirection = ""
+		rt.TokenBarrier = McnistBarrierHolder{}
+		rt.TokenCooldown = 40.0
 	}
 }
 func (mcnistHandler) MaxTarget(o *operator) (int, bool) {
