@@ -121,27 +121,27 @@ func TestRadianGapGateAndUnknownKeyAudit(t *testing.T) {
 		}
 	}
 
-	// 负对照：未接入 M-X1 的其他召唤师（如令）仍必须被 summon_entity 拒判
-	lingRoster, _ := json.Marshal([]map[string]any{{"charId": "char_2023_ling", "name": "令", "elite": 2, "level": 90, "own": true, "potential": 1, "mainSkillLvl": 7}})
-	lingPlan, _ := json.Marshal(map[string]any{"stage": "main_01-07", "deploys": []map[string]any{{"operator": "令", "position": []int{3, 2}, "direction": "Right", "skill": 3, "time": 0}}})
-	lingBuilt, err := BuildSpecFull("main_01-07", "", BuildSpecQuery{Difficulty: "NORMAL", MaxTime: 5.0, Plan: lingPlan, Roster: lingRoster, AllowSkills: true})
+	// 负对照：未接入 M-X1 的其他召唤师（如麦哲伦）仍必须被 summon_entity 拒判
+	mgllanRoster, _ := json.Marshal([]map[string]any{{"charId": "char_248_mgllan", "name": "麦哲伦", "elite": 2, "level": 90, "own": true, "potential": 1, "mainSkillLvl": 7}})
+	mgllanPlan, _ := json.Marshal(map[string]any{"stage": "main_01-07", "deploys": []map[string]any{{"operator": "麦哲伦", "position": []int{3, 2}, "direction": "Right", "skill": 3, "time": 0}}})
+	mgllanBuilt, err := BuildSpecFull("main_01-07", "", BuildSpecQuery{Difficulty: "NORMAL", MaxTime: 5.0, Plan: mgllanPlan, Roster: mgllanRoster, AllowSkills: true})
 	if err != nil {
-		t.Fatalf("BuildSpecFull ling failed: %v", err)
+		t.Fatalf("BuildSpecFull mgllan failed: %v", err)
 	}
-	lingRaw, _ := json.Marshal(lingBuilt.Spec)
-	var lingSpec Spec
-	_ = json.Unmarshal(lingRaw, &lingSpec)
-	for i := range lingSpec.Spawns {
-		if lingSpec.Spawns[i].CountVisibility == nil {
-			lingSpec.Spawns[i].CountVisibility = &CountVisibility{Hidden: false, Camouflage: false}
+	mgllanRaw, _ := json.Marshal(mgllanBuilt.Spec)
+	var mgllanSpec Spec
+	_ = json.Unmarshal(mgllanRaw, &mgllanSpec)
+	for i := range mgllanSpec.Spawns {
+		if mgllanSpec.Spawns[i].CountVisibility == nil {
+			mgllanSpec.Spawns[i].CountVisibility = &CountVisibility{Hidden: false, Camouflage: false}
 		}
 	}
-	if _, err := runSim(&lingSpec); err == nil {
-		t.Fatalf("expected non-M-X1 summoner char_2023_ling to remain rejected")
+	if _, err := runSim(&mgllanSpec); err == nil {
+		t.Fatalf("expected non-M-X1 summoner char_248_mgllan to remain rejected")
 	} else {
 		var inc *mechanisms.IncompleteError
 		if !errors.As(err, &inc) {
-			t.Fatalf("expected IncompleteError for ling, got %v", err)
+			t.Fatalf("expected IncompleteError for mgllan, got %v", err)
 		}
 	}
 
