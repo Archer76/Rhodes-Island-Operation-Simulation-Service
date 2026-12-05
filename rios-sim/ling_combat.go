@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"sort"
+	"strings"
 )
 
 // LingRecycleReason 标记召唤物离场原因
@@ -88,6 +89,17 @@ func (c *LingCombatState) EffectiveTokenStats(t *LingTokenEntity) (atk, def, asp
 	return atk, def, aspd, isMagic
 }
 
+func (c *LingCombatState) triggerTalent2() {
+	c.PendingTalent2SP += c.Deployment.Config.Talent2SP
+	c.SkillSP += c.Deployment.Config.Talent2SP
+	if c.SkillSP > c.SkillMaxSP {
+		c.SkillSP = c.SkillMaxSP
+	}
+	if c.Talent2Stacks < c.Deployment.Config.Talent2MaxStack {
+		c.Talent2Stacks++
+	}
+}
+
 // NotifyTokenRemoval 处理召唤物离场（被击倒/吸收/回收/撤退），触发第二天赋
 func (c *LingCombatState) NotifyTokenRemoval(t *LingTokenEntity, reason LingRecycleReason, availableSquadDeploySlots *int) {
 	if !t.Alive {
@@ -102,14 +114,7 @@ func (c *LingCombatState) NotifyTokenRemoval(t *LingTokenEntity, reason LingRecy
 
 	// 触发第二天赋「随付笺咏醉屠苏」：获得技力 + 攻击力叠层（最多5层）
 	if reason == LingRecycleDefeated || reason == LingRecycleSkill2 || reason == LingRecycleFusion || reason == LingRecycleRetreat {
-		c.PendingTalent2SP += c.Deployment.Config.Talent2SP
-		c.SkillSP += c.Deployment.Config.Talent2SP
-		if c.SkillSP > c.SkillMaxSP {
-			c.SkillSP = c.SkillMaxSP
-		}
-		if c.Talent2Stacks < c.Deployment.Config.Talent2MaxStack {
-			c.Talent2Stacks++
-		}
+		c.triggerTalent2()
 	}
 
 	// 技2 回收还返还库存
@@ -128,6 +133,7 @@ func (c *LingCombatState) CleanupOnExit() {
 	for _, tok := range c.Deployment.Tokens {
 		if tok != nil {
 			tok.Alive = false
+			tok.SimOp = nil
 		}
 	}
 	c.Deployment.Tokens = nil
@@ -336,14 +342,30 @@ func (c *LingCombatState) ExecuteSkill2WithOwner(op *operator, now float64, enem
 	var souls []*LingTokenEntity
 	for _, tok := range c.Deployment.ActiveTokens() {
 		if tok.TokenKey == lingTokenSoul2 {
+			if tok.SimOp != nil {
+				if !tok.SimOp.alive() {
+					continue
+				}
+				tok.CurrentHp = tok.SimOp.hp
+				tok.MaxHp = tok.SimOp.maxHP()
+			}
 			souls = append(souls, tok)
 		}
 	}
 	for _, tok := range souls {
 		tokAtk, _, _, _ := c.EffectiveTokenStats(tok)
-		tokTargets := lingPickTargetsInRange(lingTokenRangeCells(tok), nil, enemies, 2)
+		tokRange := lingTokenRangeCells(tok)
+		var tokBlocking []*enemy
+		srcOp := op
+		if tok.SimOp != nil {
+			tokAtk = tok.SimOp.atk()
+			tokRange = tok.SimOp.targetRange()
+			tokBlocking = tok.SimOp.blocking
+			srcOp = tok.SimOp
+		}
+		tokTargets := lingPickTargetsInRange(tokRange, tokBlocking, enemies, 2)
 		for _, tgt := range tokTargets {
-			lingApplyMagicDamage(op, tokAtk, atkScale, tgt, now, verdict)
+			lingApplyMagicDamage(srcOp, tokAtk, atkScale, tgt, now, verdict)
 			if tgt.alive() && duration > 0 {
 				tgt.applyBind(duration)
 			}
@@ -352,6 +374,19 @@ func (c *LingCombatState) ExecuteSkill2WithOwner(op *operator, now float64, enem
 	for _, tok := range souls {
 		if tok.CurrentHp < tok.MaxHp*c.Deployment.Config.S2RecycleHPRatio {
 			c.NotifyTokenRemoval(tok, LingRecycleSkill2, nil)
+			if tok.SimOp != nil && tok.SimOp.alive() {
+				tok.SimOp.exitHookFired = true
+				tok.SimOp.dismissSummonOnOwnerExit(now, verdict)
+			}
+			if verdict != nil {
+				name := tok.Name
+				if tok.SimOp != nil && tok.SimOp.spec.Name != "" {
+					name = tok.SimOp.spec.Name
+				} else if name == "" {
+					name = tok.TokenKey
+				}
+				verdict.Events = append(verdict.Events, Event{T: now, Kind: "ling_s2_recycle", Who: name})
+			}
 		}
 	}
 }
@@ -494,9 +529,22 @@ func lingSimTick(ops []*operator, enemies []*enemy, dt, t float64, spec *Spec, v
 			continue
 		}
 
-		// 1. 清理血量归零的召唤物并结算第二天赋
+		// 1. 清理血量归零或已撤退的召唤物并结算第二天赋
 		for _, tok := range st.Deployment.Tokens {
-			if tok != nil && tok.Alive && tok.CurrentHp <= 0 {
+			if tok == nil || !tok.Alive {
+				continue
+			}
+			if tok.SimOp != nil {
+				tok.CurrentHp = tok.SimOp.hp
+				tok.MaxHp = tok.SimOp.maxHP()
+				if !tok.SimOp.alive() {
+					reason := LingRecycleDefeated
+					if tok.SimOp.retreated {
+						reason = LingRecycleRetreat
+					}
+					st.NotifyTokenRemoval(tok, reason, nil)
+				}
+			} else if tok.CurrentHp <= 0 {
 				st.NotifyTokenRemoval(tok, LingRecycleDefeated, nil)
 			}
 		}
@@ -522,22 +570,24 @@ func lingSimTick(ops []*operator, enemies []*enemy, dt, t float64, spec *Spec, v
 			_ = prevActive
 		}
 
-		// 3. 推进在场召唤物普攻与技 3 弦惊四格脉冲
+		// 3. 推进在场召唤物普攻（仅无 SimOp 夹具路径）与技 3 弦惊四格脉冲
 		pulseInterval := st.Deployment.Config.S3PulseInterval
 		pulseScale := st.Deployment.Config.S3PulseScale
 		ownerAtk := op.atk()
 		for _, tok := range st.Deployment.ActiveTokens() {
-			tokAtk, _, tokAspd, isMagic := st.EffectiveTokenStats(tok)
-			if tok.BaseAttackTime > 0 {
-				tokInterval := tok.BaseAttackTime * (100.0 / math.Max(aspdMin, tokAspd))
-				tok.AttackTimer += dt
-				if tok.AttackTimer >= tokInterval {
-					tgts := lingPickTargetsInRange(lingTokenRangeCells(tok), nil, enemies, 1)
-					if len(tgts) > 0 {
-						tok.AttackTimer -= tokInterval
-						lingApplyTokenAttackDamage(op, tokAtk, isMagic, tgts[0], t, verdict)
-					} else {
-						tok.AttackTimer = tokInterval
+			if tok.SimOp == nil {
+				tokAtk, _, tokAspd, isMagic := st.EffectiveTokenStats(tok)
+				if tok.BaseAttackTime > 0 {
+					tokInterval := tok.BaseAttackTime * (100.0 / math.Max(aspdMin, tokAspd))
+					tok.AttackTimer += dt
+					if tok.AttackTimer >= tokInterval {
+						tgts := lingPickTargetsInRange(lingTokenRangeCells(tok), nil, enemies, 1)
+						if len(tgts) > 0 {
+							tok.AttackTimer -= tokInterval
+							lingApplyTokenAttackDamage(op, tokAtk, isMagic, tgts[0], t, verdict)
+						} else {
+							tok.AttackTimer = tokInterval
+						}
 					}
 				}
 			}
@@ -550,4 +600,210 @@ func lingSimTick(ops []*operator, enemies []*enemy, dt, t float64, spec *Spec, v
 			}
 		}
 	}
+}
+
+func normalizeLingDirection(dir string, owner *operator) (LingDirection, error) {
+	if strings.TrimSpace(dir) == "" {
+		if owner != nil && owner.lingState != nil && owner.lingState.Deployment.Config.OwnerDirection != "" {
+			return normalizeLingDirection(owner.lingState.Deployment.Config.OwnerDirection, nil)
+		}
+		return LingDirRight, nil
+	}
+	switch strings.ToLower(strings.TrimSpace(dir)) {
+	case "right":
+		return LingDirRight, nil
+	case "left":
+		return LingDirLeft, nil
+	case "up":
+		return LingDirUp, nil
+	case "down":
+		return LingDirDown, nil
+	default:
+		return "", fmt.Errorf("ling entity deploy: invalid direction %q", dir)
+	}
+}
+
+func syncLingTokenToSimOp(tok *LingTokenEntity) {
+	if tok == nil || tok.SimOp == nil {
+		return
+	}
+	s := tok.SimOp
+	s.deploySlots = tok.DeploySlots
+	s.spec.MaxHP = tok.MaxHp
+	s.hp = tok.CurrentHp
+	s.spec.ATK = tok.Atk
+	s.spec.DEF = tok.Def
+	s.spec.RES = tok.MagicResistance
+	s.spec.AttackInterval = tok.BaseAttackTime
+	s.spec.BlockCnt = tok.BlockCnt
+	if tok.TokenKey == lingTokenSoul2 || tok.Form == LingFormFused {
+		s.spec.DamageType = "MAGIC"
+	} else {
+		s.spec.DamageType = "PHYSICAL"
+	}
+}
+
+// lingDeployEntity 处理 M-X1 EntityDeploys 中归属令（char_2023_ling）的召唤物部署与 S3 弦惊合体。
+func lingDeployEntity(ctx *EntityDeployContext, owner *operator, req EntityDeploySpec) (bool, error) {
+	if owner == nil || owner.lingState == nil {
+		return false, fmt.Errorf("ling entity deploy: owner missing lingState")
+	}
+	st := owner.lingState
+	cfg := st.Deployment.Config
+	tokenKey := req.TokenKey
+	if tokenKey == "" {
+		tokenKey = cfg.TokenKey
+	}
+	who := tokenKey
+	if req.Template != nil && req.Template.Name != "" {
+		who = req.Template.Name
+	}
+	if !owner.alive() {
+		ctx.RecordRejection(who, fmt.Sprintf("归属干员未在场（%s）", owner.spec.Name))
+		return true, nil
+	}
+	if req.TokenKey != "" && req.TokenKey != cfg.TokenKey {
+		ctx.RecordRejection(who, fmt.Sprintf("令当前装备技能(%d)仅可部署 %s", cfg.Slot, cfg.TokenKey))
+		return true, nil
+	}
+	dir, err := normalizeLingDirection(req.Direction, owner)
+	if err != nil {
+		return true, err
+	}
+	if ctx.Spec != nil && len(ctx.Spec.HighlandCells) > 0 {
+		isHighland := inCells(ctx.Spec.HighlandCells, req.Position)
+		if cfg.Slot == 2 && !isHighland {
+			ctx.RecordRejection(who, "逍遥须部署在高台格")
+			return true, nil
+		}
+		if cfg.Slot != 2 && isHighland {
+			ctx.RecordRejection(who, "清平/弦惊须部署在地面格")
+			return true, nil
+		}
+	}
+	if st.Deployment.Inventory <= 0 {
+		ctx.RecordRejection(who, "令召唤物库存不足")
+		return true, nil
+	}
+
+	var fusionTarget *LingTokenEntity
+	if ctx.Ops != nil {
+		for _, o := range *ctx.Ops {
+			if o == nil || !o.alive() {
+				continue
+			}
+			if cellOf(o.cell) == req.Position {
+				if cfg.Slot == 3 && o.isSummon && o.owner == owner && o.lingToken != nil &&
+					o.lingToken.Form == LingFormNormal && o.lingToken.TokenKey == lingTokenSoul3 {
+					fusionTarget = o.lingToken
+					break
+				}
+				ctx.RecordRejection(who, "目标格位已被占用")
+				return true, nil
+			}
+		}
+	}
+	if fusionTarget == nil && cfg.Slot == 3 {
+		fusionTarget = st.Deployment.CheckFusionTarget(Cell(req.Position), dir)
+	}
+
+	if fusionTarget != nil {
+		extraSlots := cfg.FusionDeploySlots - fusionTarget.DeploySlots
+		if extraSlots < 0 {
+			extraSlots = 0
+		}
+		if !ctx.CanOccupySlots(extraSlots) {
+			ctx.RecordRejection(who, fmt.Sprintf("部署位已满（同时上限 %d，合体需额外 %d）", ctx.Spec.DeployLimit, extraSlots))
+			return true, nil
+		}
+	} else {
+		if st.Deployment.ActiveTokenCount() >= cfg.FieldMax {
+			ctx.RecordRejection(who, fmt.Sprintf("令在场召唤物已达上限（%d）", cfg.FieldMax))
+			return true, nil
+		}
+		if !ctx.CanOccupySlots(1) {
+			ctx.RecordRejection(who, fmt.Sprintf("部署位已满（同时上限 %d，需要 1）", ctx.Spec.DeployLimit))
+			return true, nil
+		}
+	}
+
+	needCost := int(math.Round(cfg.TokenCost))
+	if needCost <= 0 && req.Cost > 0 {
+		needCost = req.Cost
+	}
+	if needCost > 0 && !ctx.SpendCost(needCost) {
+		ctx.RecordCostDenied(who, needCost)
+		return true, nil
+	}
+
+	if fusionTarget != nil {
+		st.Deployment.Inventory--
+		st.Deployment.ApplyFusionUpgrade(fusionTarget)
+		syncLingTokenToSimOp(fusionTarget)
+		st.triggerTalent2()
+		syncLingSPToOperator(owner)
+		targetName := who
+		if fusionTarget.SimOp != nil && fusionTarget.SimOp.spec.Name != "" {
+			targetName = fusionTarget.SimOp.spec.Name
+		}
+		ctx.RecordEvent("ling_token_fusion", targetName)
+		trace("LING-FUSION t=%.4f owner=%s target=%s cell=%d,%d slots=%d cost=%d",
+			ctx.T, owner.spec.Name, targetName, fusionTarget.Cell[0], fusionTarget.Cell[1], fusionTarget.DeploySlots, needCost)
+		return true, nil
+	}
+
+	posType := LingPosMelee
+	dmgType := "PHYSICAL"
+	if cfg.Slot == 2 {
+		posType = LingPosRanged
+		dmgType = "MAGIC"
+	}
+	tok := &LingTokenEntity{
+		ID:              st.Deployment.NextTokenID,
+		Owner:           st.Deployment.Owner,
+		TokenKey:        cfg.TokenKey,
+		Name:            who,
+		Cell:            Cell(req.Position),
+		Direction:       dir,
+		Position:        posType,
+		Form:            LingFormNormal,
+		MaxHp:           cfg.TokenMaxHp,
+		CurrentHp:       cfg.TokenMaxHp,
+		Atk:             cfg.TokenAtk,
+		Def:             cfg.TokenDef,
+		MagicResistance: cfg.TokenMagicResist,
+		BlockCnt:        cfg.TokenBlockCnt,
+		BaseAttackTime:  cfg.TokenBaseAtkTime,
+		DeploySlots:     1,
+		DeployTime:      ctx.T,
+		Alive:           true,
+	}
+	tokenSpec := OperatorSpec{
+		CharID:            cfg.TokenKey,
+		Name:              who,
+		Cell:              req.Position,
+		MaxHP:             tok.MaxHp,
+		ATK:               tok.Atk,
+		DEF:               tok.Def,
+		RES:               tok.MagicResistance,
+		AttackInterval:    tok.BaseAttackTime,
+		DamageType:        dmgType,
+		BlockCnt:          tok.BlockCnt,
+		DeployCost:        needCost,
+		AttacksAllBlocked: cfg.Slot == 3,
+		Range:             lingTokenRangeCells(tok),
+	}
+	summon, err := ctx.SpawnSummon(owner, tokenSpec, 1, needCost)
+	if err != nil {
+		return true, err
+	}
+	st.Deployment.Inventory--
+	st.Deployment.NextTokenID++
+	tok.SimOp = summon
+	summon.lingToken = tok
+	st.Deployment.Tokens = append(st.Deployment.Tokens, tok)
+	ctx.RecordEvent("entity_deploy", summon.spec.Name)
+	trace("LING-ENTITY-DEPLOY t=%.4f owner=%s summon=%s cell=%d,%d dir=%s slots=1 cost=%d inv=%d",
+		ctx.T, owner.spec.Name, summon.spec.Name, req.Position[0], req.Position[1], dir, needCost, st.Deployment.Inventory)
+	return true, nil
 }

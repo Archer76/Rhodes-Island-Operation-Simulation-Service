@@ -7,10 +7,11 @@ import (
 )
 
 type lingRuntimeConfig struct {
-	Slot       int
-	SkillLevel int
-	TokenKey   string
-	HasTalent1 bool
+	Slot           int
+	SkillLevel     int
+	TokenKey       string
+	OwnerDirection string
+	HasTalent1     bool
 	HasTalent2 bool
 	UnusedKeys []string
 
@@ -96,6 +97,7 @@ func decodeLingRuntimeConfig(s *LingSourceSpec) (lingRuntimeConfig, error) {
 		Slot:              s.Slot,
 		SkillLevel:        s.SkillLevel,
 		TokenKey:          s.TokenKey,
+		OwnerDirection:    s.Direction,
 		FusionDeploySlots: 2,
 	}
 	unusedSeen := make(map[string]bool)

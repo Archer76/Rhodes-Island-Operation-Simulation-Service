@@ -645,6 +645,7 @@ type operator struct {
 	radianState *RadianCombatState
 	// ---- 令（char_2023_ling）机制状态
 	lingState *LingCombatState
+	lingToken *LingTokenEntity
 
 	// ---- 引擎级概率事件（V-2 裁定后由期望值改精确抽样） ----
 	//

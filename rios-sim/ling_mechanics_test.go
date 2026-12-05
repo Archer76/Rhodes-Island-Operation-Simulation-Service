@@ -3,7 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"errors"
+	"fmt"
 	"math"
 	"rios-sim/mechanisms"
 	"strings"
@@ -85,6 +85,88 @@ func lingBuildSpecForTest(t *testing.T, pos [2]int, dir string, elite, level, po
 	return spec
 }
 
+func lingBuildSpecWithPlanForTest(t *testing.T, pos [2]int, dir string, elite, level, pot, slot, skillLvl, modLvl int, maxTime float64, entityDeploys []map[string]any, retreats []map[string]any) Spec {
+	t.Helper()
+	chdirRepoRootForData(t)
+	mainLvl := skillLvl
+	mastery := 0
+	if skillLvl > 7 {
+		mainLvl = 7
+		mastery = skillLvl - 7
+	}
+	entry := map[string]any{
+		"charId":       lingCharID,
+		"name":         "令",
+		"elite":        elite,
+		"level":        level,
+		"own":          true,
+		"potential":    pot,
+		"mainSkillLvl": mainLvl,
+	}
+	if mastery > 0 {
+		entry["mastery"] = map[string]int{
+			"skchr_ling_1": mastery,
+			"skchr_ling_2": mastery,
+			"skchr_ling_3": mastery,
+		}
+	}
+	if modLvl > 0 {
+		entry["module"] = lingModuleID
+		entry["module_level"] = modLvl
+	}
+	rosterBlob, err := json.Marshal([]map[string]any{entry})
+	if err != nil {
+		t.Fatalf("marshal roster: %v", err)
+	}
+	planObj := map[string]any{
+		"stage": "main_01-07",
+		"deploys": []map[string]any{
+			{
+				"operator":  "令",
+				"position":  pos,
+				"direction": dir,
+				"skill":     slot,
+				"time":      0,
+			},
+		},
+	}
+	if len(entityDeploys) > 0 {
+		planObj["entity_deploys"] = entityDeploys
+	}
+	if len(retreats) > 0 {
+		planObj["retreats"] = retreats
+	}
+	planBlob, err := json.Marshal(planObj)
+	if err != nil {
+		t.Fatalf("marshal plan: %v", err)
+	}
+	built, err := BuildSpecFull("main_01-07", "", BuildSpecQuery{
+		Difficulty:  "NORMAL",
+		MaxTime:     maxTime,
+		Plan:        planBlob,
+		Roster:      rosterBlob,
+		AllowSkills: true,
+	})
+	if err != nil {
+		t.Fatalf("BuildSpecFull E%dP%dS%dL%d: %v", elite, pot, slot, skillLvl, err)
+	}
+	raw, err := json.Marshal(built.Spec)
+	if err != nil {
+		t.Fatalf("marshal spec: %v", err)
+	}
+	var spec Spec
+	if err := json.Unmarshal(raw, &spec); err != nil {
+		t.Fatalf("unmarshal spec: %v", err)
+	}
+	spec.CostInit = 99
+	for i := range spec.Spawns {
+		if spec.Spawns[i].CountVisibility == nil {
+			spec.Spawns[i].CountVisibility = &CountVisibility{Hidden: false, Camouflage: false}
+		}
+	}
+	return spec
+}
+
 func hasLingGapID(gaps []mechanisms.Gap, id string) bool {
 	for _, g := range gaps {
 		if g.CharID == lingCharID && g.ID == id {
@@ -94,62 +176,34 @@ func hasLingGapID(gaps []mechanisms.Gap, id string) bool {
 	return false
 }
 
-// lingIsolateCopyForSim 仅在测试副本上关闭 M-X1 门禁开关，用于隔离验证已接入主循环的
-// 本体攻防、技能状态机、S2 爆发/束缚与清理逻辑（绝不代表跳过生产 M-X1 门禁）。
-func lingIsolateCopyForSim(t *testing.T, spec *Spec) Spec {
-	t.Helper()
-	if spec == nil || len(spec.Operators) == 0 || spec.Operators[0].LingSource == nil {
-		t.Fatal("invalid ling spec")
-	}
-	cp := *spec
-	cp.Placeholders = nil
-	cp.Operators = append([]OperatorSpec(nil), spec.Operators...)
-	op := cp.Operators[0]
-	op.Placeholders = nil
-	srcCopy := *op.LingSource
-	srcCopy.ConsumerImplemented = false
-	op.LingSource = &srcCopy
-	cp.Operators[0] = op
-	return cp
-}
-
 // TestLingGapGateAudit 验证：
-// 1) 生产 BuildSpecFull -> runSim 对令 S1/S2/S3 均因 M-X1 召唤物落位缺失具名拒判（即便清空 Placeholders）；
-// 2) 配置解码错误、未知黑板键均在 lingRemainingGapsFromSpec 中具名登记。
+// 1) M-X1 接入后，生产 BuildSpecFull -> runSim 对令 S1 清平 / S2 逍遥 / S3 弦惊均零缺口直通；
+// 2) 配置解码错误、未知黑板键仍在 lingRemainingGapsFromSpec 中具名登记并拦截。
 func TestLingGapGateAudit(t *testing.T) {
 	for _, tc := range []struct {
 		elite    int
 		slot     int
 		skillLvl int
 		modLvl   int
-		wantGap  string
 	}{
-		{0, 1, 7, 0, "ling.skill1.token_deploy"},
-		{1, 2, 7, 0, "ling.skill2.token_deploy"},
-		{2, 3, 10, 3, "ling.skill3.token_deploy"},
+		{0, 1, 7, 0},
+		{1, 2, 7, 0},
+		{2, 3, 10, 3},
 	} {
 		spec := lingBuildSpecForTest(t, [2]int{3, 2}, "Right", tc.elite, 50+tc.elite*20, 1, tc.slot, tc.skillLvl, tc.modLvl, 5.0)
 		opSpec := spec.Operators[0]
 		if opSpec.LingSource == nil || !opSpec.LingSource.ConsumerImplemented {
 			t.Fatalf("E%dS%d expected LingSource.ConsumerImplemented=true", tc.elite, tc.slot)
 		}
-		// 生产 Placeholders 仅保留具名缺口，不出现未消费通用黑板误报
-		if !hasLingGapID(opSpec.Placeholders, "ling.token.deploy") || !hasLingGapID(opSpec.Placeholders, tc.wantGap) {
-			t.Fatalf("E%dS%d expected ling.token.deploy + %s in Placeholders, got %+v", tc.elite, tc.slot, tc.wantGap, opSpec.Placeholders)
+		if len(opSpec.Placeholders) != 0 {
+			t.Fatalf("E%dS%d expected 0 Placeholders after M-X1 wiring, got %+v", tc.elite, tc.slot, opSpec.Placeholders)
 		}
-		for _, g := range opSpec.Placeholders {
-			if strings.HasPrefix(g.ID, "skill.blackboard.") || strings.HasPrefix(g.ID, "talent.blackboard.") {
-				t.Fatalf("E%dS%d unexpected stale generic blackboard gap: %+v", tc.elite, tc.slot, g)
-			}
+		if len(spec.Placeholders) != 0 {
+			t.Fatalf("E%dS%d expected 0 spec Placeholders, got %+v", tc.elite, tc.slot, spec.Placeholders)
 		}
-
-		// 清空通用 Placeholders 后，lingHandler.RemainingGaps 仍必须守住 M-X1 拒判
-		spec.Placeholders = nil
-		spec.Operators[0].Placeholders = nil
-		_, err := runSim(&spec)
-		var inc *mechanisms.IncompleteError
-		if !errors.As(err, &inc) || !hasLingGapID(inc.Placeholders, "ling.token.deploy") || !hasLingGapID(inc.Placeholders, tc.wantGap) {
-			t.Fatalf("E%dS%d expected IncompleteError(ling.token.deploy + %s), got %v", tc.elite, tc.slot, tc.wantGap, err)
+		v, err := runSim(&spec)
+		if err != nil || v == nil {
+			t.Fatalf("E%dS%d expected production runSim pass, got v=%v err=%v", tc.elite, tc.slot, v, err)
 		}
 	}
 
@@ -264,8 +318,7 @@ func TestLingProductionStatsAndNoDoubleBuff(t *testing.T) {
 // 2) 被击中的移动敌人受到 3.0s 束缚（flagBind），束缚期间停止前进；
 // 3) 撤退请求正常清理 lingState 技能与召唤物实例。
 func TestLingProductionS2BurstBindChargeAndRetreatEndToEnd(t *testing.T) {
-	baseSpec := lingBuildSpecForTest(t, [2]int{3, 2}, "Right", 2, 90, 1, 2, 10, 3, 26.0)
-	spec := lingIsolateCopyForSim(t, &baseSpec)
+	spec := lingBuildSpecForTest(t, [2]int{3, 2}, "Right", 2, 90, 1, 2, 10, 3, 26.0)
 	spec.Operators[0].Skill.AutoTrigger = true // initSP=5, spCost=13 -> t=8s, t=21s 两次施放
 	spec.Retreats = []RetreatSpec{{Time: 24.0, Operator: spec.Operators[0].Name}}
 	spec.Spawns = []SpawnSpec{
@@ -459,8 +512,7 @@ func TestLingS3PulseTalent2RecycleAndCleanup(t *testing.T) {
 // 增益输出记账（DamageDealt）与正常收技闭环。
 func TestLingProductionS1AndS3EndToEnd(t *testing.T) {
 	// 1. S1: initSP=15, spCost=25 -> t=10s 开技，持续 25s；总输出显著高于未开技基准
-	base1 := lingBuildSpecForTest(t, [2]int{3, 2}, "Right", 2, 90, 1, 1, 10, 3, 25.0)
-	spec1 := lingIsolateCopyForSim(t, &base1)
+	spec1 := lingBuildSpecForTest(t, [2]int{3, 2}, "Right", 2, 90, 1, 1, 10, 3, 25.0)
 	spec1.Operators[0].Skill.AutoTrigger = true
 	spec1.Spawns = []SpawnSpec{{
 		EnemyID: "dummy_s1", Name: "高血靶", Time: 0.0, HP: 1e6, ATK: 0, DEF: 0, RES: 0,
@@ -496,8 +548,7 @@ func TestLingProductionS1AndS3EndToEnd(t *testing.T) {
 	}
 
 	// 2. S3: initSP=15, spCost=40 -> t=25s 开技，持续 30s -> t=55s 收技；本体保持 1.0 倍率（不误吃 0.2）
-	base3 := lingBuildSpecForTest(t, [2]int{3, 2}, "Right", 2, 90, 1, 3, 10, 3, 56.0)
-	spec3 := lingIsolateCopyForSim(t, &base3)
+	spec3 := lingBuildSpecForTest(t, [2]int{3, 2}, "Right", 2, 90, 1, 3, 10, 3, 56.0)
 	spec3.Operators[0].Skill.AutoTrigger = true
 	spec3.Spawns = []SpawnSpec{{
 		EnemyID: "dummy_s3", Name: "高血靶", Time: 0.0, HP: 1e6, ATK: 0, DEF: 0, RES: 0,
@@ -522,5 +573,338 @@ func TestLingProductionS1AndS3EndToEnd(t *testing.T) {
 	baseAtk := spec3.Operators[0].ATK
 	if v3.DamageDealt <= baseAtk*35.0 {
 		t.Fatalf("expected S3 DamageDealt (%v) > 35*ATK (%v), check AtkScale not 0.2", v3.DamageDealt, baseAtk*35.0)
+	}
+}
+
+func TestLingMX1DeployLimitCostAndOwnerCleanupEndToEnd(t *testing.T) {
+	// 1. S1 清平：EntityDeploys 扣费、占用 1 部署位触发 DeployLimit 拦阻、击杀敌人
+	spec := lingBuildSpecWithPlanForTest(
+		t, [2]int{3, 2}, "Right", 2, 90, 1, 1, 10, 3, 15.0,
+		[]map[string]any{
+			{"owner": "令", "position": []int{4, 2}, "time": 1.0},
+			{"owner": "令", "position": []int{5, 2}, "time": 2.0},
+		},
+		nil,
+	)
+	spec.CostInit = float64(spec.Deploys[0].Cost) + 18 // 令部署后剩 18 费；模组清平费用 9，第 1 只扣 9 剩 9
+	spec.CostTime = 0
+	spec.DeployLimit = 2 // 令(1) + 清平#1(1) = 2；清平#2 应被部署位上限拦阻
+	spec.Spawns = []SpawnSpec{{
+		EnemyID: "dummy_s1_tok", Name: "近战靶", Time: 1.5, HP: 1200, ATK: 0, DEF: 0, RES: 0,
+		MoveSpeed: 1.0, LifeCost: 1,
+		Legs:            []LegSpec{{Kind: "walk", Points: [][2]float64{{6, 2}, {2, 2}}, Length: 4.0}},
+		CountVisibility: &CountVisibility{Hidden: false, Camouflage: false},
+	}}
+
+	v, err := runSimContext(context.Background(), &spec)
+	if err != nil {
+		t.Fatalf("runSimContext S1 M-X1 failed: %v", err)
+	}
+	deploys := 0
+	for _, ev := range v.Events {
+		if ev.Kind == "entity_deploy" && ev.Who == lingTokenSoul1 {
+			deploys++
+		}
+	}
+	if deploys != 1 {
+		t.Fatalf("expected exactly 1 soul1 entity_deploy, got %d (events=%+v)", deploys, v.Events)
+	}
+	if len(v.DeployRejected) != 1 || !strings.Contains(fmt.Sprint(v.DeployRejected[0][2]), "部署位已满") {
+		t.Fatalf("expected 1 DeployLimit rejection for second soul1, got %+v", v.DeployRejected)
+	}
+	if v.Kills != 1 || v.Leaks != 0 {
+		t.Fatalf("expected soul1 to block & kill enemy (Kills=1 Leaks=0), got Kills=%d Leaks=%d", v.Kills, v.Leaks)
+	}
+
+	// 2. 费用不足拒判
+	specCost := lingBuildSpecWithPlanForTest(
+		t, [2]int{3, 2}, "Right", 2, 90, 1, 1, 10, 3, 5.0,
+		[]map[string]any{{"owner": "令", "position": []int{4, 2}, "time": 1.0}},
+		nil,
+	)
+	specCost.CostInit = float64(specCost.Deploys[0].Cost) + 5 // 令部署后剩 5 费，不足 9 费
+	specCost.CostTime = 0
+	specCost.DeployLimit = 4
+	specCost.Spawns = []SpawnSpec{{
+		EnemyID: "dummy_keepalive", Name: "木桩", Time: 0.1, HP: 1e6, ATK: 0,
+		Legs:            []LegSpec{{Kind: "static", Points: [][2]float64{{8, 2}}}},
+		CountVisibility: &CountVisibility{Hidden: false, Camouflage: false},
+	}}
+	vCost, err := runSimContext(context.Background(), &specCost)
+	if err != nil {
+		t.Fatalf("runSimContext S1 cost check failed: %v", err)
+	}
+	if len(vCost.CostDenied) != 1 || vCost.CostDenied[0][2] != 9 {
+		t.Fatalf("expected 1 CostDenied needing 9, got %+v", vCost.CostDenied)
+	}
+
+	// 3. 令撤退时自动清理全部召唤物、释放阻挡与部署位
+	specRetreat := lingBuildSpecWithPlanForTest(
+		t, [2]int{3, 2}, "Right", 2, 90, 1, 1, 10, 3, 12.0,
+		[]map[string]any{{"owner": "令", "position": []int{4, 2}, "time": 0.5}},
+		[]map[string]any{{"operator": "令", "time": 3.0}},
+	)
+	specRetreat.CostInit = 50
+	specRetreat.CostTime = 0
+	specRetreat.DeployLimit = 2
+	specRetreat.Spawns = []SpawnSpec{{
+		EnemyID: "dummy_leak_after_retreat", Name: "铁块", Time: 1.0, HP: 1e6, ATK: 0, DEF: 0, RES: 0,
+		MoveSpeed: 1.0, LifeCost: 1,
+		Legs:            []LegSpec{{Kind: "walk", Points: [][2]float64{{5, 2}, {2, 2}}, Length: 3.0}},
+		CountVisibility: &CountVisibility{Hidden: false, Camouflage: false},
+	}}
+	vRet, err := runSimContext(context.Background(), &specRetreat)
+	if err != nil {
+		t.Fatalf("runSimContext S1 owner retreat cleanup failed: %v", err)
+	}
+	entityExits := 0
+	for _, ev := range vRet.Events {
+		if ev.Kind == "entity_exit" && ev.Who == lingTokenSoul1 {
+			entityExits++
+		}
+	}
+	if entityExits != 1 {
+		t.Fatalf("expected 1 entity_exit on owner retreat, got %d (events=%+v)", entityExits, vRet.Events)
+	}
+	if vRet.Leaks != 1 {
+		t.Fatalf("expected blocked enemy to unblock and leak after owner retreat, got Leaks=%d", vRet.Leaks)
+	}
+}
+
+func TestLingMX1S3FusionPulseTalent2AndTokenRetreatEndToEnd(t *testing.T) {
+	// 1. S3 弦惊合体（相邻正前方合体占 2 部署位）+ DeployLimit=4 拦阻 + 4阻挡 + S3 0.5s 脉冲
+	spec := lingBuildSpecWithPlanForTest(
+		t, [2]int{3, 2}, "Right", 2, 90, 1, 3, 10, 3, 30.0,
+		[]map[string]any{
+			{"owner": "令", "position": []int{4, 2}, "time": 1.0}, // 占 1 位 (累计 2)
+			{"owner": "令", "position": []int{5, 2}, "time": 2.0}, // 与 (4,2) 朝右合体 -> 占 2 位 (累计 3)
+			{"owner": "令", "position": []int{7, 2}, "time": 3.0}, // 占 1 位 (累计 4 == DeployLimit)
+			{"owner": "令", "position": []int{8, 2}, "time": 4.0}, // 满位被拦
+		},
+		nil,
+	)
+	spec.DeployLimit = 4
+	spec.CostInit = 99
+	spec.CostTime = 0
+	spec.Operators[0].Skill.AutoTrigger = true // initSP=15, spCost=40, 合体吃 T2 +3 SP -> 约 22s 开技
+	spec.Spawns = []SpawnSpec{
+		{
+			EnemyID: "pulse_cross_target", Name: "十字脉冲靶", Time: 0.5, HP: 50000, ATK: 0, DEF: 0, RES: 0,
+			MoveSpeed: 0,
+			Legs:            []LegSpec{{Kind: "static", Points: [][2]float64{{4, 1}}}},
+			CountVisibility: &CountVisibility{Hidden: false, Camouflage: false},
+		},
+	}
+
+	v, err := runSimContext(context.Background(), &spec)
+	if err != nil {
+		t.Fatalf("runSimContext S3 fusion failed: %v", err)
+	}
+	deploys, fusions, s3Acts := 0, 0, 0
+	s3Time := -1.0
+	for _, ev := range v.Events {
+		switch ev.Kind {
+		case "entity_deploy":
+			deploys++
+		case "ling_token_fusion":
+			fusions++
+		case "ling_s3_activate":
+			s3Acts++
+			s3Time = ev.T
+		}
+	}
+	if deploys != 2 || fusions != 1 {
+		t.Fatalf("expected 2 entity_deploys and 1 ling_token_fusion, got deploys=%d fusions=%d (events=%+v)", deploys, fusions, v.Events)
+	}
+	if len(v.DeployRejected) != 1 || !strings.Contains(fmt.Sprint(v.DeployRejected[0][2]), "部署位已满") {
+		t.Fatalf("expected 1 DeployLimit rejection at slot 4, got %+v", v.DeployRejected)
+	}
+	// 没有 T2 回 SP 时 S3 需 25s 开技；合体触发 T2 (+3 SP) 后应提前至约 22s 开技
+	if s3Acts != 1 || s3Time >= 23.0 {
+		t.Fatalf("expected T2 SP on fusion to accelerate S3 to ~22s, got s3Acts=%d s3Time=%.3f", s3Acts, s3Time)
+	}
+	if v.DamageDealt <= 0 {
+		t.Fatalf("expected S3 cross pulse damage on (4,1), got DamageDealt=%v", v.DamageDealt)
+	}
+
+	// 2. 同格合体 + 召唤物阵亡触发 T2 回 SP 叠攻 + 释放 2 部署位后可再次部署
+	specDeath := lingBuildSpecWithPlanForTest(
+		t, [2]int{3, 2}, "Right", 2, 90, 1, 3, 10, 3, 24.0,
+		[]map[string]any{
+			{"owner": "令", "position": []int{4, 2}, "time": 1.0}, // 占 1 位 (累计 2)
+			{"owner": "令", "position": []int{4, 2}, "time": 2.0}, // 同格合体 -> 占 2 位 (累计 3 == DeployLimit)
+			{"owner": "令", "position": []int{6, 2}, "time": 3.0}, // 满位被拦
+			{"owner": "令", "position": []int{6, 2}, "time": 10.0},
+			{"owner": "令", "position": []int{8, 2}, "time": 11.0}, // 非相邻不合体，验证 2 个部署位已释放
+		},
+		nil,
+	)
+	specDeath.DeployLimit = 3
+	specDeath.CostInit = 99
+	specDeath.CostTime = 0
+	specDeath.Operators[0].Skill.AutoTrigger = true // 合体(+3 SP) + 阵亡(+3 SP) -> 约 19s 开技
+	specDeath.Spawns = []SpawnSpec{{
+		EnemyID: "token_killer", Name: "高攻杀手", Time: 2.5, HP: 1e6, ATK: 6000, DEF: 0, RES: 0,
+		MoveSpeed: 1.0, Interval: 1.0,
+		Legs:            []LegSpec{{Kind: "walk", Points: [][2]float64{{5, 2}, {4, 2}}, Length: 1.0}, {Kind: "static", Points: [][2]float64{{4, 2}}}},
+		CountVisibility: &CountVisibility{Hidden: false, Camouflage: false},
+	}}
+
+	vDeath, err := runSimContext(context.Background(), &specDeath)
+	if err != nil {
+		t.Fatalf("runSimContext S3 same-cell fusion & death failed: %v", err)
+	}
+	fusions2, deploys2, deaths2, s3Acts2 := 0, 0, 0, 0
+	s3Time2 := -1.0
+	for _, ev := range vDeath.Events {
+		switch ev.Kind {
+		case "ling_token_fusion":
+			fusions2++
+		case "entity_deploy":
+			deploys2++
+		case "death":
+			if ev.Who == lingTokenSoul3 {
+				deaths2++
+			}
+		case "ling_s3_activate":
+			s3Acts2++
+			s3Time2 = ev.T
+		}
+	}
+	if fusions2 != 1 || deaths2 != 1 || deploys2 != 3 {
+		t.Fatalf("expected 1 fusion, 1 token death, and 3 total entity_deploys (2 slots freed), got fusion=%d death=%d deploy=%d (events=%+v)",
+			fusions2, deaths2, deploys2, vDeath.Events)
+	}
+	if len(vDeath.DeployRejected) != 1 {
+		t.Fatalf("expected exactly 1 DeployLimit rejection at t=3.0, got %+v", vDeath.DeployRejected)
+	}
+	if s3Acts2 != 1 || s3Time2 >= 20.0 {
+		t.Fatalf("expected fusion(+3 SP) + death(+3 SP) to accelerate S3 to ~19s, got s3Acts=%d s3Time=%.3f", s3Acts2, s3Time2)
+	}
+}
+
+func TestLingMX1S2TokenDeployAttackBindAndHalfHPRecycleEndToEnd(t *testing.T) {
+	spec := lingBuildSpecWithPlanForTest(
+		t, [2]int{3, 2}, "Right", 2, 90, 1, 2, 10, 3, 12.0,
+		[]map[string]any{
+			{"owner": "令", "position": []int{3, 1}, "time": 1.0},
+		},
+		nil,
+	)
+	spec.HighlandCells = [][2]int{{3, 1}, {3, 2}}
+	spec.RangedEnemies = true
+	spec.DeployLimit = 2
+	spec.CostInit = 50
+	spec.CostTime = 0
+	spec.Operators[0].Skill.AutoTrigger = true // initSP=5, spCost=13 -> t=8s 开技
+	spec.Spawns = []SpawnSpec{{
+		EnemyID: "ranged_poker", Name: "远程压血射手", Time: 1.5, HP: 50000, ATK: 350, DEF: 0, RES: 0,
+		ApplyWay: "RANGED", AttackRange: 3.0, MoveSpeed: 0, Interval: 2.0,
+		Legs:            []LegSpec{{Kind: "static", Points: [][2]float64{{5, 1}}}},
+		CountVisibility: &CountVisibility{Hidden: false, Camouflage: false},
+	}}
+
+	v, err := runSimContext(context.Background(), &spec)
+	if err != nil {
+		t.Fatalf("runSimContext S2 M-X1 failed: %v", err)
+	}
+	deploys, casts, recycles, exits := 0, 0, 0, 0
+	for _, ev := range v.Events {
+		switch ev.Kind {
+		case "entity_deploy":
+			deploys++
+		case "ling_s2_cast":
+			casts++
+		case "ling_s2_recycle":
+			recycles++
+		case "entity_exit":
+			exits++
+		}
+	}
+	if deploys != 1 || casts != 1 || recycles != 1 || exits != 1 {
+		t.Fatalf("expected 1 deploy, 1 s2 cast, 1 s2 recycle, 1 entity_exit; got deploys=%d casts=%d recycles=%d exits=%d (events=%+v)",
+			deploys, casts, recycles, exits, v.Events)
+	}
+
+	// 额外验证：召唤物显式撤退触发 T2 回 SP 与释放部署位 + 友方医疗可治疗召唤物
+	specRet := lingBuildSpecWithPlanForTest(
+		t, [2]int{3, 2}, "Right", 2, 90, 1, 3, 10, 3, 25.0,
+		[]map[string]any{
+			{"owner": "令", "position": []int{4, 2}, "time": 1.0}, // 占 1 位 (累计 2 == DeployLimit)
+			{"owner": "令", "position": []int{5, 2}, "time": 6.0}, // 撤退释放 1 位后应成功部署
+		},
+		nil,
+	)
+	specRet.Retreats = []RetreatSpec{{Operator: lingTokenSoul3, Time: 5.0}}
+	specRet.DeployLimit = 2
+	specRet.CostInit = 99
+	specRet.CostTime = 0
+	specRet.Operators[0].Skill.AutoTrigger = true // initSP=15, spCost=40, 撤退吃 T2 +3 SP -> 约 22s 开技
+	specRet.Spawns = []SpawnSpec{{
+		EnemyID: "dummy_keepalive_ret", Name: "木桩", Time: 0.1, HP: 1e6, ATK: 0,
+		Legs:            []LegSpec{{Kind: "static", Points: [][2]float64{{8, 2}}}},
+		CountVisibility: &CountVisibility{Hidden: false, Camouflage: false},
+	}}
+	vRet, err := runSimContext(context.Background(), &specRet)
+	if err != nil {
+		t.Fatalf("runSimContext token retreat T2 failed: %v", err)
+	}
+	retDeploys, retEvts, retS3Acts := 0, 0, 0
+	retS3Time := -1.0
+	for _, ev := range vRet.Events {
+		switch ev.Kind {
+		case "entity_deploy":
+			retDeploys++
+		case "retreat":
+			if ev.Who == lingTokenSoul3 {
+				retEvts++
+			}
+		case "ling_s3_activate":
+			retS3Acts++
+			retS3Time = ev.T
+		}
+	}
+	if retDeploys != 2 || retEvts != 1 {
+		t.Fatalf("expected 2 entity_deploys and 1 token retreat, got deploys=%d retreats=%d (events=%+v)", retDeploys, retEvts, vRet.Events)
+	}
+	if retS3Acts != 1 || retS3Time >= 23.0 {
+		t.Fatalf("expected token retreat T2 (+3 SP) to accelerate S3 to ~22s, got s3Acts=%d s3Time=%.3f", retS3Acts, retS3Time)
+	}
+
+	// 验证医疗治疗召唤物：有医疗治疗时召唤物在高压下存活到 8s，无医疗则阵亡
+	specNoHeal := lingBuildSpecWithPlanForTest(
+		t, [2]int{3, 2}, "Right", 2, 90, 1, 1, 10, 3, 8.0,
+		[]map[string]any{{"owner": "令", "position": []int{4, 2}, "time": 0.5}},
+		nil,
+	)
+	specNoHeal.CostInit = 99
+	specNoHeal.CostTime = 0
+	specNoHeal.Spawns = []SpawnSpec{{
+		EnemyID: "puncher", Name: "打桩手", Time: 1.0, HP: 50000, ATK: 700, DEF: 351, RES: 0,
+		MoveSpeed: 1.0, Interval: 1.0,
+		Legs:            []LegSpec{{Kind: "walk", Points: [][2]float64{{5, 2}, {4, 2}}, Length: 1.0}, {Kind: "static", Points: [][2]float64{{4, 2}}}},
+		CountVisibility: &CountVisibility{Hidden: false, Camouflage: false},
+	}}
+	vNoHeal, err := runSimContext(context.Background(), &specNoHeal)
+	if err != nil {
+		t.Fatalf("runSimContext summon no-heal failed: %v", err)
+	}
+	if vNoHeal.Kills != 0 && len(eventsOf(vNoHeal, "death", lingTokenSoul1)) == 0 {
+		t.Fatalf("expected summon without medic to die under 700 ATK, got events=%+v", vNoHeal.Events)
+	}
+
+	specHeal := specNoHeal
+	specHeal.Operators = append(append([]OperatorSpec(nil), specNoHeal.Operators...), OperatorSpec{
+		CharID: "char_test_medic", Name: "医疗辅助", Cell: [2]int{3, 1},
+		MaxHP: 1500, ATK: 600, AttackInterval: 1.0, Heals: true, DamageType: "HEAL",
+		Range: [][2]int{{3, 1}, {4, 2}},
+	})
+	specHeal.Deploys = append(append([]DeploySpec(nil), specNoHeal.Deploys...), DeploySpec{Time: 0.0, Index: 1, CharID: "char_test_medic", Cost: 0})
+	vHeal, err := runSimContext(context.Background(), &specHeal)
+	if err != nil {
+		t.Fatalf("runSimContext summon medic heal failed: %v", err)
+	}
+	if len(eventsOf(vHeal, "death", lingTokenSoul1)) != 0 {
+		t.Fatalf("expected medic to keep Ling summon alive through 8s, got events=%+v", vHeal.Events)
 	}
 }

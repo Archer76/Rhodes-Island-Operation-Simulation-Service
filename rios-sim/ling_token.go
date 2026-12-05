@@ -55,6 +55,7 @@ type LingTokenEntity struct {
 	DeploySlots int     // 占据部署位数（普通: 1, 合体高级: 2）
 	DeployTime  float64 // 部署时刻
 	Alive       bool
+	SimOp       *operator // 绑定主循环实体（M-X1 SpawnSummon）
 }
 
 // LingDeploymentCell 描述部署格子的环境信息
@@ -180,6 +181,22 @@ func (s *LingDeploymentState) CheckFusionTarget(c Cell, dir LingDirection) *Ling
 	return nil
 }
 
+// ApplyFusionUpgrade 将基础形态弦惊升级为高级合体形态，占用 2 个部署位并回满生命值。
+func (s *LingDeploymentState) ApplyFusionUpgrade(fusionTarget *LingTokenEntity) {
+	if fusionTarget == nil {
+		return
+	}
+	fusionTarget.Form = LingFormFused
+	fusionTarget.DeploySlots = s.Config.FusionDeploySlots // 2
+	fusionTarget.MaxHp *= s.Config.FusionHpMult
+	fusionTarget.CurrentHp = fusionTarget.MaxHp
+	fusionTarget.Atk *= s.Config.FusionAtkMult
+	fusionTarget.Def *= s.Config.FusionDefMult
+	fusionTarget.MagicResistance *= s.Config.FusionMagicResMult
+	fusionTarget.BaseAttackTime *= s.Config.FusionAtkTimeMult
+	fusionTarget.BlockCnt += s.Config.FusionBlockBonus
+}
+
 // DeployToken 执行部署召唤物事务
 func (s *LingDeploymentState) DeployToken(now float64, cell LingDeploymentCell, dir LingDirection, cost *float64, availableSquadDeploySlots *int) (*LingTokenEntity, *LingTokenEntity, error) {
 	if s.Owner == "" || cost == nil || availableSquadDeploySlots == nil || now < 0 {
@@ -237,17 +254,7 @@ func (s *LingDeploymentState) DeployToken(now float64, cell LingDeploymentCell, 
 	if fusionTarget != nil {
 		// 扣减 1 个团队部署位，fusionTarget 升级为高级形态
 		*availableSquadDeploySlots -= 1
-		fusionTarget.Form = LingFormFused
-		fusionTarget.DeploySlots = s.Config.FusionDeploySlots // 2
-
-		// 属性按高级形态黑板倍率提升，并回满生命值
-		fusionTarget.MaxHp *= s.Config.FusionHpMult
-		fusionTarget.CurrentHp = fusionTarget.MaxHp
-		fusionTarget.Atk *= s.Config.FusionAtkMult
-		fusionTarget.Def *= s.Config.FusionDefMult
-		fusionTarget.MagicResistance *= s.Config.FusionMagicResMult
-		fusionTarget.BaseAttackTime *= s.Config.FusionAtkTimeMult
-		fusionTarget.BlockCnt += s.Config.FusionBlockBonus
+		s.ApplyFusionUpgrade(fusionTarget)
 
 		return fusionTarget, fusionTarget, nil
 	}

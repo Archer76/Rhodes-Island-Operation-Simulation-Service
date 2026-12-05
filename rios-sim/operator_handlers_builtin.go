@@ -25,6 +25,9 @@ func init() {
 	registerOperatorHandler(wangHandler{})
 	registerOperatorHandler(chen3Handler{})
 	registerOperatorHandler(lingHandler{})
+	registerOperatorHandler(lingTokenHandler{charID: lingTokenSoul1})
+	registerOperatorHandler(lingTokenHandler{charID: lingTokenSoul2})
+	registerOperatorHandler(lingTokenHandler{charID: lingTokenSoul3})
 	registerOperatorHandler(wisdelHandler{})
 	registerOperatorHandler(radianHandler{})
 }
@@ -443,6 +446,9 @@ type lingHandler struct{}
 func (lingHandler) CharID() string { return lingCharID }
 func (lingHandler) BuildSource(out *OperatorOut, st *OperatorStats, row DeployRow, skillLevel int) error {
 	src, err := buildLingSourceSpec(st, row.Skill, skillLevel)
+	if src != nil && row.Direction != "" {
+		src.Direction = row.Direction
+	}
 	out.LingSource = src
 	return err
 }
@@ -581,6 +587,73 @@ func (lingHandler) AtkScale(o *operator) (float64, bool) {
 }
 func (lingHandler) DamageType(o *operator) (string, bool) {
 	return "MAGIC", true
+}
+func (lingHandler) OnEntityDeploy(ctx *EntityDeployContext, owner *operator, req EntityDeploySpec) (bool, error) {
+	return lingDeployEntity(ctx, owner, req)
+}
+
+type lingTokenHandler struct {
+	charID string
+}
+
+func (h lingTokenHandler) CharID() string { return h.charID }
+func (lingTokenHandler) ModifyATK(o *operator, cur float64) float64 {
+	if o == nil || o.owner == nil || !o.owner.alive() || o.owner.lingState == nil || !o.owner.skillActive {
+		return cur
+	}
+	cfg := o.owner.lingState.Deployment.Config
+	switch cfg.Slot {
+	case 1:
+		cur += o.spec.ATK * cfg.S1AtkBuff
+	case 3:
+		cur += o.spec.ATK * cfg.S3AtkBuff
+	}
+	return cur
+}
+func (lingTokenHandler) ModifyDEF(o *operator, cur float64) float64 {
+	if o == nil || o.owner == nil || !o.owner.alive() || o.owner.lingState == nil || !o.owner.skillActive {
+		return cur
+	}
+	cfg := o.owner.lingState.Deployment.Config
+	if cfg.Slot == 3 {
+		cur += o.spec.DEF * cfg.S3DefBuff
+	}
+	return cur
+}
+func (lingTokenHandler) ModifyInterval(o *operator, cur float64) float64 {
+	if o == nil || o.owner == nil || !o.owner.alive() || o.owner.lingState == nil || !o.owner.skillActive {
+		return cur
+	}
+	cfg := o.owner.lingState.Deployment.Config
+	if cfg.Slot == 1 && cfg.S1ASPD != 0 {
+		cur *= 100.0 / math.Max(aspdMin, 100.0+cfg.S1ASPD)
+	}
+	return cur
+}
+func (lingTokenHandler) DamageType(o *operator) (string, bool) {
+	if o == nil || o.lingToken == nil {
+		return "", false
+	}
+	if o.lingToken.TokenKey == lingTokenSoul2 || o.lingToken.Form == LingFormFused {
+		return "MAGIC", true
+	}
+	if o.owner != nil && o.owner.alive() && o.owner.lingState != nil && o.owner.skillActive &&
+		o.owner.lingState.Deployment.Config.Slot == 1 {
+		return "MAGIC", true
+	}
+	return "PHYSICAL", true
+}
+func (lingTokenHandler) OnExit(op *operator, t float64, verdict *Verdict) {
+	if op == nil || op.owner == nil || !op.owner.alive() || op.owner.lingState == nil ||
+		op.lingToken == nil || !op.lingToken.Alive {
+		return
+	}
+	reason := LingRecycleDefeated
+	if op.retreated {
+		reason = LingRecycleRetreat
+	}
+	op.owner.lingState.NotifyTokenRemoval(op.lingToken, reason, nil)
+	syncLingSPToOperator(op.owner)
 }
 
 type wisdelHandler struct{}
