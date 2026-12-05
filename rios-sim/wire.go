@@ -645,11 +645,14 @@ type SpawnSpec struct {
 	EnemyID                  string                    `json:"enemy_id"`
 	Level                    int                       `json:"level"`
 
-	HP         float64 `json:"hp"`
-	ATK        float64 `json:"atk"`
-	DEF        float64 `json:"def"`
-	RES        float64 `json:"res"`
-	MoveSpeed  float64 `json:"move_speed"`
+	HP                 float64 `json:"hp"`
+	ATK                float64 `json:"atk"`
+	DEF                float64 `json:"def"`
+	RES                float64 `json:"res"`
+	LevelType          string  `json:"level_type,omitempty"`
+	EpDamageResistance float64 `json:"ep_damage_resistance,omitempty"`
+	EpResistance       float64 `json:"ep_resistance,omitempty"`
+	MoveSpeed          float64 `json:"move_speed"`
 	Interval   float64 `json:"interval"`
 	DamageType string  `json:"damage_type"`
 

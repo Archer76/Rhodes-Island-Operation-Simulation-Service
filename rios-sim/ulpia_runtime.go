@@ -241,7 +241,7 @@ func ulpiaActivateS1(op *operator, enemies []*enemy, t float64, verdict *Verdict
 	atkNow := op.atk()
 	for _, target := range candidates {
 		if cfg.S1AtkScale > 0 {
-			dmg := resolveDamage(atkNow, "PHYSICAL", cfg.S1AtkScale, target.spec.DEF, target.res(), target.dodgeVs("PHYSICAL"))
+			dmg := resolveDamage(atkNow, "PHYSICAL", cfg.S1AtkScale, target.def(), target.res(), target.dodgeVs("PHYSICAL"))
 			dealt := target.take(dmg, op)
 			if dealt > 0 && verdict != nil {
 				verdict.DamageDealt += dealt
@@ -362,7 +362,7 @@ func ulpiaActivateS3(op *operator, enemies []*enemy, t float64, verdict *Verdict
 		}
 		if num.Hypot(e.position[0]-anchorPos[0], e.position[1]-anchorPos[1]) <= radius+1e-9 {
 			if cfg.S3AtkScale > 0 {
-				dmg := resolveDamage(atkNow, "PHYSICAL", cfg.S3AtkScale, e.spec.DEF, e.res(), e.dodgeVs("PHYSICAL"))
+				dmg := resolveDamage(atkNow, "PHYSICAL", cfg.S3AtkScale, e.def(), e.res(), e.dodgeVs("PHYSICAL"))
 				dealt := e.take(dmg, op)
 				if dealt > 0 && verdict != nil {
 					verdict.DamageDealt += dealt

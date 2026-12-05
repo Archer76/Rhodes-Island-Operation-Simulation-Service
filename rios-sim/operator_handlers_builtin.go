@@ -434,7 +434,7 @@ func (chen3Handler) Tick(ops []*operator, enemies []*enemy, dt, t float64, spec 
 					if e == nil || !e.alive() || e.leaked || e.offMap {
 						continue
 					}
-					dmg := resolveDamage(ev.Damage, "MAGIC", 1.0, e.spec.DEF, e.res(), e.dodgeVs("MAGIC"))
+					dmg := resolveDamage(ev.Damage, "MAGIC", 1.0, e.def(), e.res(), e.dodgeVs("MAGIC"))
 					dmg += e.logosMagicFlat()
 					dealt := e.take(dmg, op)
 					if dealt > 0 && verdict != nil {
@@ -2130,10 +2130,8 @@ func (oxiHandler) OnHitEnemy(op *operator, target *enemy, dealt, t float64, enem
 	if op.oxiRuntime.Config != nil && op.oxiRuntime.Config.T1EpDamageRatio > 0 {
 		epAmount := dealt * op.oxiRuntime.Config.T1EpDamageRatio
 		op.oxiRuntime.TotalEpDamageDealt += epAmount
-		if target.element != nil {
-			if target.element.damage(elemFire, epAmount) {
-				op.oxiRuntime.RecordEnemyBurningBurst(target.index, t)
-			}
+		if target.applyElementDamage(elemFire, epAmount, op, t) {
+			op.oxiRuntime.RecordEnemyBurningBurst(target.index, t)
 		}
 	}
 	if op.skillActive && op.oxiRuntime.Config != nil && op.oxiRuntime.Config.Slot == 1 && op.oxiRuntime.Config.S1Fear > 0 {

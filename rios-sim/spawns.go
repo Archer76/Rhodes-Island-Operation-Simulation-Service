@@ -359,11 +359,14 @@ type enemyView struct {
 	EnemyID                  string
 	Level                    int
 
-	MaxHP          float64
-	Atk            float64
-	Defense        float64
-	Res            float64
-	MoveSpeed      float64
+	MaxHP              float64
+	Atk                float64
+	Defense            float64
+	Res                float64
+	LevelType          string
+	EpDamageResistance float64
+	EpResistance       float64
+	MoveSpeed          float64
 	AttackInterval float64
 	LifeCost       int
 	KillCost       int
@@ -455,6 +458,11 @@ func viewOf(es *EnemyStats, enemyID string, level int, legs []RouteLeg,
 	v.Atk = deref(es.Atk)
 	v.Defense = deref(es.Defense)
 	v.Res = deref(es.MagicRes)
+	if lt, ok := es.LevelType.(string); ok {
+		v.LevelType = lt
+	}
+	v.EpDamageResistance = deref(es.EpDamageResistance)
+	v.EpResistance = deref(es.EpResistance)
 	v.MoveSpeed = derefNone(es.MoveSpeed, 1.0)
 	v.AttackInterval = derefOr(es.BaseAttackTime, 1.0)
 	if es.LifePointReduce != nil {
@@ -563,7 +571,7 @@ func pathLengthPy(pts [][2]float64) float64 {
 // ★ **每个键无条件写**（不 `omitempty`）：`0` 与「没有这个键」在规格里是
 // 两回事——「没送」正是这一族此前静默的根因（见 `wire.go` 里 P3R 那一段的注释）。
 func unitSpecOf(v *enemyView, t float64, reborn []map[string]any) map[string]any {
-	return map[string]any{
+	out := map[string]any{
 		"raw_sources":                cloneEnemySources(v.RawSources),
 		"intrinsic_count_visibility": intrinsicCountSource(&EnemyStats{EnemyID: v.EnemyID, Level: v.Level, RawSources: v.RawSources}),
 		"time":                       t,
@@ -642,6 +650,16 @@ func unitSpecOf(v *enemyView, t float64, reborn []map[string]any) map[string]any
 
 		"legs": legsSpec(v.Legs),
 	}
+	if v.LevelType != "" {
+		out["level_type"] = v.LevelType
+	}
+	if v.EpDamageResistance != 0 {
+		out["ep_damage_resistance"] = v.EpDamageResistance
+	}
+	if v.EpResistance != 0 {
+		out["ep_resistance"] = v.EpResistance
+	}
+	return out
 }
 
 // legsSpec 复刻 `_legs_spec`（`spec.py:845-855`）。

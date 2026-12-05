@@ -210,7 +210,7 @@ func lingApplyMagicDamage(op *operator, baseATK, atkScale float64, e *enemy, now
 	if e == nil || !e.alive() || e.leaked || e.offMap {
 		return 0
 	}
-	dmg := resolveDamage(baseATK, "MAGIC", atkScale, e.spec.DEF, e.res(), e.dodgeVs("MAGIC"))
+	dmg := resolveDamage(baseATK, "MAGIC", atkScale, e.def(), e.res(), e.dodgeVs("MAGIC"))
 	dmg += e.logosMagicFlat()
 	dealt := e.take(dmg, op)
 	if dealt > 0 && verdict != nil {
@@ -231,7 +231,7 @@ func lingApplyTokenAttackDamage(op *operator, baseATK float64, isMagic bool, e *
 	if isMagic {
 		dmgType = "MAGIC"
 	}
-	dmg := resolveDamage(baseATK, dmgType, 1.0, e.spec.DEF, e.res(), e.dodgeVs(dmgType))
+	dmg := resolveDamage(baseATK, dmgType, 1.0, e.def(), e.res(), e.dodgeVs(dmgType))
 	if isMagic {
 		dmg += e.logosMagicFlat()
 	}
