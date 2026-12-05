@@ -32,7 +32,9 @@ func TestCountSakikoSkillRangedProductionAndRefusal(t *testing.T) {
 				t.Fatal("JSON source lost")
 			}
 			if ml == 1 {
-				requireSemanticGap(t, op.Placeholders, "module.conditional_attack_speed", module)
+				if op.SakikoSource == nil || !op.SakikoSource.ConsumerImplemented || op.SakikoSource.HasExactModuleNotes || op.SakikoSource.RangedDamageNoPenalty {
+					t.Fatalf("ml%d expected SakikoSource ConsumerImplemented=true without Mod2/3 flags, got %+v", ml, op.SakikoSource)
+				}
 			} else if op.SakikoSource == nil || !op.SakikoSource.ConsumerImplemented {
 				t.Fatalf("ml%d expected SakikoSource ConsumerImplemented=true", ml)
 			}

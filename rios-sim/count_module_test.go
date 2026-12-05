@@ -97,7 +97,14 @@ func TestCountModuleProductionExactContextAndRemainingGaps(t *testing.T) {
 			if op.Active.AttackTiming.BaseAttackTime != wantBAT || op.Active.AttackTiming.ASPD != op.AttackTiming.ASPD+mods.AttackSpeed || op.Active.Interval != timingInterval(op.Active.AttackTiming, 0) {
 				t.Fatal("active raw context dropped/double-counted module or skill ASPD")
 			}
-			if ml == 1 {
+			if ml == 1 && id.char == "char_4182_oblvns" {
+				if op.SakikoSource == nil || !op.SakikoSource.ConsumerImplemented || op.SakikoSource.HasExactModuleNotes || op.SakikoSource.RangedDamageNoPenalty {
+					t.Fatalf("sakiko ml=1 expected ConsumerImplemented=true without Mod2/3 upgrades, got %+v", op.SakikoSource)
+				}
+				if len(op.Placeholders) != 0 {
+					t.Fatalf("sakiko ml=1 expected 0 placeholders, got %+v", op.Placeholders)
+				}
+			} else if ml == 1 {
 				requireSemanticGap(t, op.Placeholders, "module.conditional_attack_speed", id.module)
 				spec := deploymentPrimitiveSpec(1)
 				spec.Operators = []OperatorSpec{op}

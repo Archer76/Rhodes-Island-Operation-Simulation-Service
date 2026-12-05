@@ -25,6 +25,11 @@ type SakikoSourceSpec struct {
 	SkillID                   string             `json:"skill_id,omitempty"`
 	SkillName                 string             `json:"skill_name,omitempty"`
 	SkillRangeID              string             `json:"skill_range_id,omitempty"`
+	SkillRangeAbsCells        [][2]int           `json:"skill_range_abs_cells,omitempty"`
+	SkillDuration             float64            `json:"skill_duration,omitempty"`
+	SkillSPCost               float64            `json:"skill_sp_cost,omitempty"`
+	SkillInitSP               float64            `json:"skill_init_sp,omitempty"`
+	SkillMaxCharge            int                `json:"skill_max_charge,omitempty"`
 	SkillBlackboard           map[string]float64 `json:"skill_blackboard,omitempty"`
 	MaxNoteCount              int                `json:"max_note_count"`
 	DefPenetrateRatio         float64            `json:"def_penetrate_ratio"`
@@ -94,6 +99,12 @@ func buildSakikoSourceSpec(st *OperatorStats, slot, skillLevel int) (*SakikoSour
 		Levels []struct {
 			Name       string            `json:"name"`
 			RangeID    *string           `json:"rangeId"`
+			Duration   float64           `json:"duration"`
+			SPData     struct {
+				SPCost        int `json:"spCost"`
+				InitSP        int `json:"initSp"`
+				MaxChargeTime int `json:"maxChargeTime"`
+			} `json:"spData"`
 			Blackboard []json.RawMessage `json:"blackboard"`
 		} `json:"levels"`
 	}
@@ -116,7 +127,7 @@ func buildSakikoSourceSpec(st *OperatorStats, slot, skillLevel int) (*SakikoSour
 	}
 
 	out := &SakikoSourceSpec{
-		ConsumerImplemented: false,
+		ConsumerImplemented: true,
 		Elite:               st.Elite,
 		Level:               st.Level,
 		Potential:           st.Potential,
@@ -127,6 +138,10 @@ func buildSakikoSourceSpec(st *OperatorStats, slot, skillLevel int) (*SakikoSour
 		SkillID:             skillID,
 		SkillName:           lvl.Name,
 		SkillRangeID:        rangeID,
+		SkillDuration:       lvl.Duration,
+		SkillSPCost:         float64(lvl.SPData.SPCost),
+		SkillInitSP:         float64(lvl.SPData.InitSP),
+		SkillMaxCharge:      lvl.SPData.MaxChargeTime,
 		SkillBlackboard:     skillBB,
 	}
 
@@ -164,9 +179,62 @@ func buildSakikoSourceSpec(st *OperatorStats, slot, skillLevel int) (*SakikoSour
 			out.RangedDamageNoPenalty = true
 		}
 	}
-	out.ConsumerImplemented = out.HasExactModuleNotes && out.RangedDamageNoPenalty
+	out.ConsumerImplemented = true
 
 	return out, nil
+}
+
+// attachSakikoSkillRange 将祥子技能 rangeId（如 S3 3-21）折算为绝对格并缓存。
+func attachSakikoSkillRange(spec *SakikoSourceSpec, direction string, pos [2]int) error {
+	if spec == nil || spec.SkillRangeID == "" {
+		return nil
+	}
+	tbl, err := LoadRangeTable()
+	if err != nil {
+		return err
+	}
+	rel, ok := tbl[spec.SkillRangeID]
+	if !ok {
+		return fmt.Errorf("sakiko spec: unknown skill range %s", spec.SkillRangeID)
+	}
+	fp, err := Footprint(rel, direction, pos[0], pos[1])
+	if err != nil {
+		return fmt.Errorf("sakiko spec: skill range %s: %w", spec.SkillRangeID, err)
+	}
+	out := make([][2]int, 0, len(fp))
+	seen := map[[2]int]bool{}
+	for _, c := range fp {
+		v := [2]int{c[0], c[1]}
+		if seen[v] {
+			continue
+		}
+		seen[v] = true
+		out = append(out, v)
+	}
+	sortRangeCells(out)
+	spec.SkillRangeAbsCells = out
+	return nil
+}
+
+func sakikoKnownSkillBlackboardKeys(slot int) map[string]bool {
+	switch slot {
+	case 1:
+		return map[string]bool{
+			"atk_scale": true, "atk_scale_2": true, "atk_scale_3": true, "atk_scale_4": true,
+			"atk_scale_5": true, "atk_scale_6": true, "atk_scale_7": true, "atk_scale_8": true,
+			"angle": true,
+		}
+	case 2:
+		return map[string]bool{
+			"attack@atk": true, "attack@attack_speed": true, "attack@passby_delay": true,
+		}
+	case 3:
+		return map[string]bool{
+			"attack@atk_scale": true, "attack@attack_speed": true,
+		}
+	default:
+		return nil
+	}
 }
 
 func sakikoRemainingGapsFromSpec(source *SakikoSourceSpec, opName string, instance int, skillCanActivate bool) []mechanisms.Gap {
@@ -174,40 +242,28 @@ func sakikoRemainingGapsFromSpec(source *SakikoSourceSpec, opName string, instan
 		return nil
 	}
 	var gaps []mechanisms.Gap
-	if !source.HasExactModuleNotes {
-		gaps = append(gaps, mechanisms.Gap{
-			ID:       "sakiko.talent1.module_required",
-			Status:   "unimplemented",
-			Source:   "talent",
-			CharID:   sakikoCharID,
-			Operator: opName,
-			SourceID: "talent:0",
-			Key:      "module_level",
-			RawValue: source.ModuleLevel,
-			Instance: instance,
-			Reason:   "丰川祥子普通音符与转向碰撞仅消费 2/3 级模组 uniequip_002_oblvns 精确来源；未装配或未解锁时主循环未消费基础音符",
-		})
-	}
-	if skillCanActivate && source.Slot >= 1 && source.Slot <= 3 {
-		reasons := map[int]string{
-			1: "技能一「新月的苏醒」8 音符阶梯法术伤害与 2 层充能自动释放未在主循环实现",
-			2: "技能二「满月的舞会」钢琴/风琴音色切换、穿透及 Fever 二连击未在主循环实现",
-			3: "技能三「残月的余响」范围扩大、双音色极值索敌及 Fever 免死未在主循环实现",
+	if source.Slot >= 1 && source.Slot <= 3 && len(source.SkillBlackboard) > 0 {
+		known := sakikoKnownSkillBlackboardKeys(source.Slot)
+		for k, v := range source.SkillBlackboard {
+			if known[k] {
+				continue
+			}
+			gaps = append(gaps, mechanisms.Gap{
+				ID:         "sakiko.skill.unknown_key." + k,
+				Status:     "unidentified",
+				Source:     "skill",
+				CharID:     sakikoCharID,
+				Operator:   opName,
+				SourceID:   source.SkillID,
+				SourceName: source.SkillName,
+				Key:        k,
+				RawValue:   v,
+				Slot:       source.Slot,
+				Level:      source.SkillLevel,
+				Instance:   instance,
+				Reason:     "丰川祥子技能黑板出现未登记键，须人工核查后接入主循环",
+			})
 		}
-		gaps = append(gaps, mechanisms.Gap{
-			ID:         fmt.Sprintf("sakiko.skill%d.unimplemented", source.Slot),
-			Status:     "unimplemented",
-			Source:     "skill",
-			CharID:     sakikoCharID,
-			Operator:   opName,
-			SourceID:   source.SkillID,
-			SourceName: source.SkillName,
-			Key:        fmt.Sprintf("skill:%d", source.Slot),
-			Slot:       source.Slot,
-			Level:      source.SkillLevel,
-			Instance:   instance,
-			Reason:     reasons[source.Slot],
-		})
 	}
 	return gaps
 }

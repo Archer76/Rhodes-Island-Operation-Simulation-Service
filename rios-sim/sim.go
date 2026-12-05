@@ -620,9 +620,11 @@ type operator struct {
 	entelechiaLowHPTrigger bool
 
 	// ---- 丰川祥子（char_4182_oblvns）机制状态
-	sakikoStore        *sakikoOrdinaryStore
-	sakikoSineBindings []*sakikoFreeSineBinding
-	sakikoMotions      map[int]*sakikoNoteMotion
+	sakikoStore               *sakikoOrdinaryStore
+	sakikoSineBindings        []*sakikoFreeSineBinding
+	sakikoMotions             map[int]*sakikoNoteMotion
+	sakikoState               *sakikoRuntimeState
+	sakikoFeverDeathPrevented bool
 
 	// ---- 黍（char_2025_shu）机制状态
 	shuState *ShuBattleState
@@ -1107,6 +1109,9 @@ func sakikoTick(ops []*operator, enemies []*enemy, dt, t float64, verdict *Verdi
 				if hit {
 					dealt, err := op.sakikoStore.hit(t, id, target, 0, 0)
 					if err == nil {
+						if dealt > 0 && op.sakikoState != nil && op.spec.SakikoSource != nil && op.spec.SakikoSource.Talent2FeverCount > 0 {
+							op.sakikoState.addFever(op.spec.SakikoSource.Talent2FeverCount, t, op.spec.Name, verdict)
+						}
 						verdict.DamageDealt += dealt
 						verdict.Events = append(verdict.Events, Event{
 							T: t, Kind: "sakiko_note_hit", Who: op.spec.Name,
@@ -3230,25 +3235,35 @@ func operatorsAttackMode(ops []*operator, enemies []*enemy, dt, t float64, spec 
 					spOnAttack(op)
 				}
 			}
-			if op.spec.CharID == "char_4182_oblvns" && op.sakikoStore != nil {
+			if op.spec.CharID == "char_4182_oblvns" && (op.sakikoStore != nil || op.sakikoState != nil) {
 				op.attackTimer = 0
 				op.attackClock.Reset()
-				positive := (len(op.sakikoStore.notes)%2 == 0)
-				power := op.atk()
-				origin := [2]float64{float64(op.cell[0]), float64(op.cell[1])}
-				binding, err := op.sakikoStore.launchSine(t, origin, [2]float64{1, 0}, positive, power, scaleNow)
-				if err == nil {
-					op.setSakikoSineBinding(binding.id, binding)
-					op.initSakikoNoteMotion(binding.id, false, origin, [2]float64{origin[0] + 1, origin[1]}, positive)
-					verdict.Events = append(verdict.Events, Event{
-						T: t, Kind: "sakiko_note_launch", Who: op.spec.Name,
-					})
+				if sakikoShouldInterceptAttack(op) {
+					sakikoExecuteNoTargetAttack(op, t, verdict)
+				} else if op.sakikoStore != nil {
+					positive := (len(op.sakikoStore.notes)%2 == 0)
+					power := op.atk()
+					origin := [2]float64{float64(op.cell[0]), float64(op.cell[1])}
+					binding, err := op.sakikoStore.launchSine(t, origin, [2]float64{1, 0}, positive, power, scaleNow)
+					if err == nil {
+						op.setSakikoSineBinding(binding.id, binding)
+						op.initSakikoNoteMotion(binding.id, false, origin, [2]float64{origin[0] + 1, origin[1]}, positive)
+						verdict.Events = append(verdict.Events, Event{
+							T: t, Kind: "sakiko_note_launch", Who: op.spec.Name,
+						})
+					}
+					spOnAttack(op)
 				}
 			}
 			continue
 		}
 		op.attackTimer = 0
 		op.attackClock.Reset()
+		// 丰川祥子（char_4182_oblvns）：无模组/Mod 1 基础音符、S2 音色与 S3 双音色齐射
+		if sakikoShouldInterceptAttack(op) {
+			sakikoExecuteAttack(op, targets, enemies, t, verdict)
+			continue
+		}
 		// 维什戴尔（char_1035_wisdel）：投掷手余震、残影爆破、S1/S2 过载与 S3 弹药消耗
 		if op.spec.CharID == wisdelCharID && op.wisdelState != nil {
 			wisdelExecuteAttack(op, targets, enemies, t, verdict)
@@ -5221,6 +5236,9 @@ func (o *operator) take(amount float64) float64 {
 // "阵亡 2"，看不出是谁先塌的，也就找不到那 21% 的输出缺口。
 func (o *operator) hurt(dealt float64) {
 	if dealt <= 0 {
+		return
+	}
+	if sakikoTryPreventFatalDamage(o, dealt) {
 		return
 	}
 	o.hp = math.Max(0, o.hp-dealt)

@@ -82,39 +82,58 @@ type sakikoHandler struct{}
 func (sakikoHandler) CharID() string { return "char_4182_oblvns" }
 func (sakikoHandler) BuildSource(out *OperatorOut, st *OperatorStats, row DeployRow, skillLevel int) error {
 	src, err := buildSakikoSourceSpec(st, row.Skill, skillLevel)
+	if err != nil {
+		return err
+	}
+	if src != nil && src.SkillRangeID != "" {
+		if err := attachSakikoSkillRange(src, row.Direction, row.Position); err != nil {
+			return fmt.Errorf("%s（%s）的技能范围：%v", row.Operator, row.Entry.CharID, err)
+		}
+	}
 	out.SakikoSource = src
-	return err
+	return nil
 }
 func (sakikoHandler) RemainingGaps(op OperatorSpec, instance int) []mechanisms.Gap {
 	if op.SakikoSource != nil && op.SakikoSource.ConsumerImplemented {
-		gaps := sakikoRemainingGapsFromSpec(op.SakikoSource, op.Name, instance, op.Skill != nil)
-		if op.ExactModuleTalent == nil {
-			gaps = append(gaps, mechanisms.Gap{
-				ID: "runtime.sakiko.exact_module_talent", Status: "unimplemented", Source: "operator_spec",
-				CharID: op.CharID, Operator: op.Name, Key: "exact_module_talent", Instance: instance,
-				Reason: "丰川祥子消费主循环缺少精确模组天赋来源（ExactModuleTalent）",
-			})
-		}
-		return gaps
+		return sakikoRemainingGapsFromSpec(op.SakikoSource, op.Name, instance, op.Skill != nil)
 	}
 	return nil
 }
 func (sakikoHandler) RemainingGapsForSpec(spec *Spec, op OperatorSpec, instance int) []mechanisms.Gap {
 	if op.SakikoSource != nil && op.SakikoSource.ConsumerImplemented {
-		gaps := sakikoRemainingGapsFromSpec(op.SakikoSource, op.Name, instance, operatorSkillCanActivate(spec, op, instance))
-		if op.ExactModuleTalent == nil {
-			gaps = append(gaps, mechanisms.Gap{
-				ID: "runtime.sakiko.exact_module_talent", Status: "unimplemented", Source: "operator_spec",
-				CharID: op.CharID, Operator: op.Name, Key: "exact_module_talent", Instance: instance,
-				Reason: "丰川祥子消费主循环缺少精确模组天赋来源（ExactModuleTalent）",
-			})
-		}
-		return gaps
+		return sakikoRemainingGapsFromSpec(op.SakikoSource, op.Name, instance, operatorSkillCanActivate(spec, op, instance))
 	}
 	return nil
 }
+func (sakikoHandler) TargetRange(o *operator) ([][2]int, bool) {
+	if o.skillActive && o.spec.SakikoSource != nil && o.spec.SakikoSource.Slot == 3 && len(o.spec.SakikoSource.SkillRangeAbsCells) > 0 {
+		return o.spec.SakikoSource.SkillRangeAbsCells, true
+	}
+	return nil, false
+}
 func (sakikoHandler) Tick(ops []*operator, enemies []*enemy, dt, t float64, spec *Spec, verdict *Verdict) {
 	sakikoTick(ops, enemies, dt, t, verdict)
+	sakikoRuntimeTick(ops, enemies, dt, t, spec, verdict)
+}
+func (sakikoHandler) OnSkillActivate(op *operator, t float64, passive bool, verdict *Verdict) {
+	op.sakikoOnSkillActivate(t, verdict)
+}
+func (sakikoHandler) OnSkillDeactivate(op *operator) {
+	op.sakikoOnSkillDeactivate()
+}
+func (sakikoHandler) ModifyATK(o *operator, cur float64) float64 {
+	if o.sakikoState != nil && o.sakikoState.Slot == 2 && o.sakikoState.Timbre == sakikoTimbrePiano && o.sakikoState.S2PianoATKBuff != 0 {
+		return cur * (1 + o.sakikoState.S2PianoATKBuff)
+	}
+	return cur
+}
+func (sakikoHandler) ModifyInterval(o *operator, cur float64) float64 {
+	if o.sakikoState != nil {
+		if extra := o.sakikoState.extraASPD(); extra != 0 {
+			return cur * (100.0 / math.Max(aspdMin, 100.0+extra))
+		}
+	}
+	return cur
 }
 
 type wangHandler struct{}
@@ -2267,6 +2286,8 @@ func (sakikoHandler) OnDeploy(op *operator, spec *Spec, t float64, verdict *Verd
 	op.sakikoStore = &sakikoOrdinaryStore{owner: op}
 	op.sakikoSineBindings = nil
 	op.sakikoMotions = make(map[int]*sakikoNoteMotion)
+	op.sakikoState = newSakikoRuntimeState(op.spec.SakikoSource)
+	op.sakikoFeverDeathPrevented = false
 	return nil
 }
 

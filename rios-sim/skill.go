@@ -342,7 +342,17 @@ func spOnAttack(op *operator) {
 	if sk.SPType != spAttack || sk.Increment == 0 {
 		return
 	}
-	op.sp = op.spClock.AddNumeric(op.sp, sk.Increment, sk.SPCost)
+	capSP := sk.SPCost
+	if op.spec.CharID == sakikoCharID && op.sakikoState != nil && op.sakikoState.Slot == 1 {
+		maxCharge := sk.MaxCharge
+		if maxCharge <= 0 && op.spec.SakikoSource != nil {
+			maxCharge = op.spec.SakikoSource.SkillMaxCharge
+		}
+		if maxCharge > 1 {
+			capSP = sk.SPCost * float64(maxCharge)
+		}
+	}
+	op.sp = op.spClock.AddNumeric(op.sp, sk.Increment, capSP)
 }
 
 // spOnHit 受击回复的技力（`_enemies_attack` 尾部）：这一下**真的掉血了**才回。

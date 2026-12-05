@@ -96,43 +96,52 @@ func TestSakikoProductionSourceAssemblyAndSkillGaps(t *testing.T) {
 			built3.Spec.Placeholders, spec3.Operators[0].Placeholders)
 	}
 
-	// 2. Mod 1 未解锁音符升级来源时具名拒判
-	_, spec1 := buildSakikoProdSpecForTest(t, [2]int{3, 2}, "Right", 1, false, 1, nil, 10.0)
-	if spec1.Operators[0].SakikoSource == nil || spec1.Operators[0].SakikoSource.ConsumerImplemented {
-		t.Fatalf("Mod 1 should not mark ConsumerImplemented=true: %+v", spec1.Operators[0].SakikoSource)
+	// 2. Mod 1 未解锁音符升级来源时：使用基础天赋一音符与远程 80% 惩罚，ConsumerImplemented=true 且 0 缺口
+	built1, spec1 := buildSakikoProdSpecForTest(t, [2]int{3, 2}, "Right", 1, false, 1, nil, 10.0)
+	s1 := spec1.Operators[0].SakikoSource
+	if s1 == nil || !s1.ConsumerImplemented || s1.HasExactModuleNotes || s1.RangedDamageNoPenalty {
+		t.Fatalf("Mod 1 expected ConsumerImplemented=true HasExactModuleNotes=false RangedDamageNoPenalty=false, got %+v", s1)
 	}
-	if _, err := runSimContext(context.Background(), &spec1); err == nil {
-		t.Fatal("expected Mod 1 to fail runSim with IncompleteError")
+	if s1.MaxNoteCount != 10 || s1.DefPenetrateRatio != 0.03 || s1.MagicResistPenetrateRatio != 0.02 {
+		t.Fatalf("Mod 1 base Talent1 values mismatch: %+v", s1)
+	}
+	if len(built1.Spec.Placeholders) != 0 || len(spec1.Operators[0].Placeholders) != 0 {
+		t.Fatalf("expected 0 placeholders for Mod 1, got spec=%+v op=%+v", built1.Spec.Placeholders, spec1.Operators[0].Placeholders)
+	}
+	if _, err := runSimContext(context.Background(), &spec1); err != nil {
+		t.Fatalf("expected Mod 1 to run cleanly, got %v", err)
 	}
 
-	// 3. S1/S2/S3 触发时必须具名 Gap 拒判（auto_skill=true 或显式 SkillUses）
+	// 3. S1/S2/S3 触发时全部 0 缺口通过端到端运行
 	for _, tc := range []struct {
 		slot       int
 		auto       bool
 		skillTimes []float64
-		wantGapID  string
 	}{
-		{slot: 1, auto: true, wantGapID: "sakiko.skill1.unimplemented"},
-		{slot: 2, auto: false, skillTimes: []float64{3.0}, wantGapID: "sakiko.skill2.unimplemented"},
-		{slot: 3, auto: true, wantGapID: "sakiko.skill3.unimplemented"},
+		{slot: 1, auto: true},
+		{slot: 2, auto: false, skillTimes: []float64{3.0}},
+		{slot: 3, auto: true},
 	} {
-		_, s := buildSakikoProdSpecForTest(t, [2]int{3, 2}, "Right", tc.slot, tc.auto, 3, tc.skillTimes, 10.0)
-		_, err := runSimContext(context.Background(), &s)
-		var inc *mechanisms.IncompleteError
-		if !errors.As(err, &inc) {
-			t.Fatalf("slot %d expected IncompleteError, got %v", tc.slot, err)
+		built, s := buildSakikoProdSpecForTest(t, [2]int{3, 2}, "Right", tc.slot, tc.auto, 3, tc.skillTimes, 10.0)
+		if len(built.Spec.Placeholders) != 0 || len(s.Operators[0].Placeholders) != 0 {
+			t.Fatalf("slot %d expected 0 placeholders, got spec=%+v op=%+v", tc.slot, built.Spec.Placeholders, s.Operators[0].Placeholders)
 		}
-		found := false
-		for _, g := range inc.Placeholders {
-			if g.ID == tc.wantGapID {
-				found = true
-				break
-			}
-		}
-		if !found {
-			t.Fatalf("slot %d expected gap %s, got %+v", tc.slot, tc.wantGapID, inc.Placeholders)
+		if _, err := runSimContext(context.Background(), &s); err != nil {
+			t.Fatalf("slot %d expected clean run, got %v", tc.slot, err)
 		}
 	}
+
+	// 4. 负对照：未知技能黑板键仍触发未登记键审计缺口
+	unknownSrc := defaultSakikoSource()
+	unknownSrc.Slot = 1
+	unknownSrc.SkillID = "skchr_oblvns_1"
+	unknownSrc.SkillBlackboard = map[string]float64{"atk_scale": 1.0, "mystery_untracked_key": 42}
+	unknownGaps := sakikoRemainingGapsFromSpec(unknownSrc, "丰川祥子", 0, true)
+	if len(unknownGaps) != 1 || unknownGaps[0].ID != "sakiko.skill.unknown_key.mystery_untracked_key" {
+		t.Fatalf("expected unknown blackboard key gap, got %+v", unknownGaps)
+	}
+	_ = errors.New("")
+	_ = mechanisms.Gap{}
 }
 
 func TestSakikoProductionNoteTurnAndMixedLaunchIndexEndToEnd(t *testing.T) {

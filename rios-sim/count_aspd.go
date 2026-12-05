@@ -189,5 +189,8 @@ func (o *operator) intervalForEnemies(enemies []*enemy) (float64, error) {
 	if n >= r.Minimum {
 		bonus += r.Bonus
 	}
+	if o.spec.CharID == sakikoCharID && o.sakikoState != nil {
+		bonus += o.sakikoState.extraASPD()
+	}
 	return timingInterval(timing, bonus), nil
 }
