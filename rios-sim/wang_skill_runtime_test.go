@@ -50,15 +50,20 @@ func TestWangSkillS3ActiveStopAndOpeningRefusal(t *testing.T) {
 	}
 }
 func TestWangBatchEndNeverSpawnsFreeExtras(t *testing.T) {
-	w := wangInventory{Count: 3, Maximum: 7, Ammo: 3, SkillThree: true}
+	w := wangInventory{Count: 3, Maximum: 7, Ammo: 4, SkillThree: true}
 	if err := w.commitPlacementBatch(true, 4); err != nil {
 		t.Fatal(err)
 	}
 	if w.SkillThree || w.Ammo != 0 || w.Count != 2 {
 		t.Fatal("ammo zero batch", w)
 	}
-	w = wangInventory{Count: 1, Maximum: 7, Ammo: 10, SkillThree: true}
+	w = wangInventory{Count: 3, Maximum: 7, Ammo: 3, SkillThree: true}
 	before := w
+	if err := w.commitPlacementBatch(true, 4); err == nil || w != before {
+		t.Fatal("4 extras with only 3 ammo silently spawned free extra")
+	}
+	w = wangInventory{Count: 1, Maximum: 7, Ammo: 10, SkillThree: true}
+	before = w
 	if err := w.commitPlacementBatch(true, 4); err == nil || w != before {
 		t.Fatal("unknown last inventory order silently guessed")
 	}
