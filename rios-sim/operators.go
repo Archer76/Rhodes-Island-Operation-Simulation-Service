@@ -1184,9 +1184,17 @@ func buildOperatorOutWithInputs(r DeployRow, covered map[string]int, healMode st
 		covered["talent_unknown_key_instances"] += len(st.TalentUnknownKeys)
 		out.TalentUnknownKeys = append([]string{}, st.TalentUnknownKeys...)
 	}
-	gaps, err := operatorMechanismGapsWithInputs(r, st, talents, inputs)
-	if err != nil {
-		return OperatorOut{}, err
+	var gaps []mechanisms.Gap
+	skillActivates := r.AutoSkill || (out.Skill != nil && (out.Skill.AutoTrigger || out.Skill.Passive))
+	if out.SakikoSource != nil && out.SakikoSource.ConsumerImplemented {
+		gaps = sakikoRemainingGapsFromSpec(out.SakikoSource, out.Name, r.PlanIdx, skillActivates)
+	} else if out.EntelechiaSource != nil && out.EntelechiaSource.ConsumerImplemented {
+		gaps = entelechiaRemainingGapsFromSpec(out.EntelechiaSource, out.Name, r.PlanIdx, skillActivates)
+	} else {
+		gaps, err = operatorMechanismGapsWithInputs(r, st, talents, inputs)
+		if err != nil {
+			return OperatorOut{}, err
+		}
 	}
 	for i := range gaps {
 		gaps[i].Instance = r.PlanIdx

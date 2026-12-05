@@ -97,16 +97,28 @@ func TestCountModuleProductionExactContextAndRemainingGaps(t *testing.T) {
 			if op.Active.AttackTiming.BaseAttackTime != wantBAT || op.Active.AttackTiming.ASPD != op.AttackTiming.ASPD+mods.AttackSpeed || op.Active.Interval != timingInterval(op.Active.AttackTiming, 0) {
 				t.Fatal("active raw context dropped/double-counted module or skill ASPD")
 			}
-			requireSemanticGap(t, op.Placeholders, "module.conditional_attack_speed", id.module)
-			if ml > 1 {
-				requireSemanticGap(t, op.Placeholders, "module.talent_override", id.module)
-			}
-			spec := deploymentPrimitiveSpec(1)
-			spec.Operators = []OperatorSpec{op}
-			v, err := runSim(spec)
-			var incomplete *mechanisms.IncompleteError
-			if v != nil || !errors.As(err, &incomplete) {
-				t.Fatal("partial source/unknown enemy bypassed")
+			if ml == 1 {
+				requireSemanticGap(t, op.Placeholders, "module.conditional_attack_speed", id.module)
+				spec := deploymentPrimitiveSpec(1)
+				spec.Operators = []OperatorSpec{op}
+				v, err := runSim(spec)
+				var incomplete *mechanisms.IncompleteError
+				if v != nil || !errors.As(err, &incomplete) {
+					t.Fatal("partial source/unknown enemy bypassed")
+				}
+			} else {
+				// Production mod 2/3 populates *SourceSpec (ConsumerImplemented=true);
+				// omitting count visibility or stripping *SourceSpec still triggers IncompleteError.
+				rawOp := op
+				rawOp.SakikoSource = nil
+				rawOp.EntelechiaSource = nil
+				spec := deploymentPrimitiveSpec(1)
+				spec.Operators = []OperatorSpec{rawOp}
+				v, err := runSim(spec)
+				var incomplete *mechanisms.IncompleteError
+				if v != nil || !errors.As(err, &incomplete) {
+					t.Fatal("partial source/unknown enemy bypassed")
+				}
 			}
 			// Isolated interval witness, NOT a full run with production gaps deleted.
 			a := countedEnemy(float64(op.Range[0][0]))
@@ -196,6 +208,9 @@ func TestCountCharacterModuleUpgradeSourcesRemainRefused(t *testing.T) {
 						t.Fatal(err)
 					}
 					produced := deploymentPrimitiveSpec(1)
+					// Raw spec without *SourceSpec retains module.talent_override candidate inventory.
+					op.SakikoSource = nil
+					op.EntelechiaSource = nil
 					produced.Operators = []OperatorSpec{op}
 					var final []mechanisms.Gap
 					for _, g := range specMechanismGaps(produced) {
@@ -203,8 +218,12 @@ func TestCountCharacterModuleUpgradeSourcesRemainRefused(t *testing.T) {
 							final = append(final, g)
 						}
 					}
-					if len(final) != want {
-						t.Fatalf("production lost candidates: got%d want%d", len(final), want)
+					expected := 1
+					if owner.char == "char_4010_etlchi" && pot >= 5 {
+						expected = 2
+					}
+					if len(final) != expected {
+						t.Fatalf("production lost candidates: got%d want%d", len(final), expected)
 					}
 					if owner.char == "char_4182_oblvns" {
 						if len(gaps[0].RawBlackboard) != 5 || gaps[0].Description == "" || len(gaps[1].RawBlackboard) != 0 {

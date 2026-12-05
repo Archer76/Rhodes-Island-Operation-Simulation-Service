@@ -565,6 +565,7 @@ type operator struct {
 	// ---- 丰川祥子（char_4182_oblvns）机制状态
 	sakikoStore        *sakikoOrdinaryStore
 	sakikoSineBindings []*sakikoFreeSineBinding
+	sakikoMotions      map[int]*sakikoNoteMotion
 
 	// ---- 黍（char_2025_shu）机制状态
 	shuState *ShuBattleState
@@ -740,6 +741,132 @@ func talentTick(ops []*operator, dt float64) {
 	}
 }
 
+const (
+	sakikoNoteSpeed     = 1.3
+	sakikoNoteHitRadius = 0.25
+)
+
+type sakikoNoteMotion struct {
+	pos      [2]float64
+	dir      [2]float64
+	turn     sakikoOrdinaryTurn
+	sine     *sakikoOrdinarySine
+	positive bool
+}
+
+func sakikoUnitDirOrDefault(from, to, fallback [2]float64) [2]float64 {
+	dx, dy := to[0]-from[0], to[1]-from[1]
+	l := math.Hypot(dx, dy)
+	if l == 0 || math.IsNaN(l) || math.IsInf(l, 0) {
+		return fallback
+	}
+	return [2]float64{dx / l, dy / l}
+}
+
+func sakikoSineTangent(s sakikoOrdinarySine, t float64) [2]float64 {
+	x := (t - s.entered) * sakikoNoteSpeed
+	period := math.Min(3, math.Floor(x/(2*math.Pi))+1)
+	dydx := s.sign * 0.3 * period * math.Cos(x)
+	tx := s.axis[0] - s.axis[1]*dydx
+	ty := s.axis[1] + s.axis[0]*dydx
+	l := math.Hypot(tx, ty)
+	if l == 0 || math.IsNaN(l) || math.IsInf(l, 0) {
+		return s.axis
+	}
+	return [2]float64{tx / l, ty / l}
+}
+
+func sakikoPointToSegmentDist(p, a, b [2]float64) float64 {
+	abx, aby := b[0]-a[0], b[1]-a[1]
+	lenSq := abx*abx + aby*aby
+	if lenSq == 0 {
+		return math.Hypot(p[0]-a[0], p[1]-a[1])
+	}
+	u := ((p[0]-a[0])*abx + (p[1]-a[1])*aby) / lenSq
+	if u < 0 {
+		u = 0
+	} else if u > 1 {
+		u = 1
+	}
+	cx, cy := a[0]+u*abx, a[1]+u*aby
+	return math.Hypot(p[0]-cx, p[1]-cy)
+}
+
+func (o *operator) setSakikoSineBinding(id int, b *sakikoFreeSineBinding) {
+	if id < 0 {
+		return
+	}
+	for len(o.sakikoSineBindings) <= id {
+		o.sakikoSineBindings = append(o.sakikoSineBindings, nil)
+	}
+	o.sakikoSineBindings[id] = b
+}
+
+func (o *operator) getSakikoSineBinding(id int) *sakikoFreeSineBinding {
+	if id >= 0 && id < len(o.sakikoSineBindings) {
+		if b := o.sakikoSineBindings[id]; b != nil && b.id == id {
+			return b
+		}
+	}
+	for _, b := range o.sakikoSineBindings {
+		if b != nil && b.id == id {
+			return b
+		}
+	}
+	return nil
+}
+
+func (o *operator) initSakikoNoteMotion(id int, hadTargetAtLaunch bool, origin, targetPos [2]float64, positive bool) {
+	if o.sakikoMotions == nil {
+		o.sakikoMotions = make(map[int]*sakikoNoteMotion)
+	}
+	turn, _ := newSakikoOrdinaryTurn(o.spec, hadTargetAtLaunch)
+	dir := [2]float64{1, 0}
+	if hadTargetAtLaunch {
+		dir = sakikoUnitDirOrDefault(origin, targetPos, dir)
+	}
+	o.sakikoMotions[id] = &sakikoNoteMotion{
+		pos:      origin,
+		dir:      dir,
+		turn:     turn,
+		positive: positive,
+	}
+}
+
+func (o *operator) ensureSakikoMotion(id int, sn *sakikoStoredNote, t float64) *sakikoNoteMotion {
+	if o.sakikoMotions == nil {
+		o.sakikoMotions = make(map[int]*sakikoNoteMotion)
+	}
+	if m := o.sakikoMotions[id]; m != nil {
+		return m
+	}
+	if b := o.getSakikoSineBinding(id); b != nil {
+		pos, err := b.trajectory.position(t)
+		if err != nil {
+			pos = b.trajectory.origin
+		}
+		turn, _ := newSakikoOrdinaryTurn(o.spec, false)
+		m := &sakikoNoteMotion{
+			pos:      pos,
+			dir:      sakikoSineTangent(b.trajectory, t),
+			turn:     turn,
+			positive: b.trajectory.sign > 0,
+		}
+		o.sakikoMotions[id] = m
+		return m
+	}
+	hadTarget := sn.state.target >= 0
+	turn, _ := newSakikoOrdinaryTurn(o.spec, hadTarget)
+	m := &sakikoNoteMotion{
+		pos:      [2]float64{float64(o.cell[0]), float64(o.cell[1])},
+		dir:      [2]float64{1, 0},
+		turn:     turn,
+		positive: id%2 == 0,
+	}
+	o.sakikoMotions[id] = m
+	return m
+}
+
 // entelechiaTick 驱动隐德来希（char_4010_etlchi）的周期性自愈脉冲与 DoT 法术脉冲。
 func entelechiaTick(ops []*operator, dt, t float64, verdict *Verdict) {
 	for _, op := range ops {
@@ -749,13 +876,24 @@ func entelechiaTick(ops []*operator, dt, t float64, verdict *Verdict) {
 		op.entelechiaPulseTimer += dt
 		if op.entelechiaPulseTimer >= 1.0 {
 			op.entelechiaPulseTimer -= 1.0
-			// 1. 自身回血脉冲
-			_, _ = op.consumeEntelechiaRecoveryPulse(t, true, verdict)
-			// 2. 目标 DoT 脉冲
+			activeTargets := make([]*enemy, 0, len(op.entelechiaDOTTargets))
 			for e, expire := range op.entelechiaDOTTargets {
-				if t <= expire && e.alive() {
-					_, _ = op.consumeEntelechiaDOTPulse(t, e, verdict)
-				} else if !e.alive() || t > expire {
+				if e == nil || !e.alive() || e.leaked || e.offMap || t > expire {
+					delete(op.entelechiaDOTTargets, e)
+					continue
+				}
+				activeTargets = append(activeTargets, e)
+			}
+			hasEffect := len(activeTargets) > 0
+			// 1. 自身回血脉冲（仅场上存在存活萃血目标时触发）
+			_, _ = op.consumeEntelechiaRecoveryPulse(t, hasEffect, verdict)
+			// 2. 目标 DoT 脉冲
+			sort.Slice(activeTargets, func(i, j int) bool {
+				return activeTargets[i].index < activeTargets[j].index
+			})
+			for _, e := range activeTargets {
+				_, _ = op.consumeEntelechiaDOTPulse(t, e, verdict)
+				if !e.alive() {
 					delete(op.entelechiaDOTTargets, e)
 				}
 			}
@@ -763,7 +901,7 @@ func entelechiaTick(ops []*operator, dt, t float64, verdict *Verdict) {
 	}
 }
 
-// sakikoTick 驱动丰川祥子（char_4182_oblvns）的音符飞行轨迹、索敌追踪、命中与穿透伤害结算。
+// sakikoTick 驱动丰川祥子（char_4182_oblvns）的音符飞行轨迹、索敌追踪、转向与碰撞命中结算。
 func sakikoTick(ops []*operator, enemies []*enemy, dt, t float64, verdict *Verdict) {
 	for _, op := range ops {
 		if op.spec.CharID != "char_4182_oblvns" || op.sakikoStore == nil {
@@ -791,6 +929,8 @@ func sakikoTick(ops []*operator, enemies []*enemy, dt, t float64, verdict *Verdi
 			if sn.state.phase == sakikoNoteRemoved {
 				continue
 			}
+			motion := op.ensureSakikoMotion(id, sn, t)
+
 			// 1. 自由状态（正弦轨迹飞行与索敌）
 			if sn.state.phase == sakikoNoteFree {
 				if sn.state.target >= 0 {
@@ -799,9 +939,12 @@ func sakikoTick(ops []*operator, enemies []*enemy, dt, t float64, verdict *Verdi
 					for _, e := range enemies {
 						if e.index == targetIdx && e.alive() {
 							valid = true
+							motion.dir = sakikoUnitDirOrDefault(motion.pos, e.position, motion.dir)
 							break
 						}
 					}
+					motion.pos[0] += motion.dir[0] * sakikoNoteSpeed * dt
+					motion.pos[1] += motion.dir[1] * sakikoNoteSpeed * dt
 					_ = op.sakikoStore.update(id, t, valid, -1)
 					if sn.state.phase == sakikoNoteTracking {
 						verdict.Events = append(verdict.Events, Event{
@@ -809,19 +952,36 @@ func sakikoTick(ops []*operator, enemies []*enemy, dt, t float64, verdict *Verdi
 						})
 					}
 				} else {
-					var binding *sakikoFreeSineBinding
-					if id < len(op.sakikoSineBindings) {
-						binding = op.sakikoSineBindings[id]
-					}
-					if binding != nil {
-						_, err := binding.acquire(t, candidates)
-						if err == nil && sn.state.phase == sakikoNoteTracking {
+					binding := op.getSakikoSineBinding(id)
+					if binding != nil && sn.state.freeGeneration == binding.generation {
+						pos, err := binding.acquire(t, candidates)
+						if err != nil {
+							sn.state.phase = sakikoNoteRemoved
+							continue
+						}
+						motion.pos = pos
+						motion.dir = sakikoSineTangent(binding.trajectory, t)
+						if sn.state.phase == sakikoNoteTracking {
+							verdict.Events = append(verdict.Events, Event{
+								T: t, Kind: "sakiko_note_acquire", Who: op.spec.Name,
+							})
+						}
+					} else if motion.sine != nil {
+						pos, err := motion.sine.position(t)
+						if err != nil {
+							sn.state.phase = sakikoNoteRemoved
+							continue
+						}
+						motion.pos = pos
+						motion.dir = sakikoSineTangent(*motion.sine, t)
+						_ = op.sakikoStore.acquire(id, t, pos, candidates)
+						if sn.state.phase == sakikoNoteTracking {
 							verdict.Events = append(verdict.Events, Event{
 								T: t, Kind: "sakiko_note_acquire", Who: op.spec.Name,
 							})
 						}
 					} else {
-						_ = op.sakikoStore.acquire(id, t, [2]float64{float64(op.cell[0]), float64(op.cell[1])}, candidates)
+						_ = op.sakikoStore.acquire(id, t, motion.pos, candidates)
 						if sn.state.phase == sakikoNoteTracking {
 							verdict.Events = append(verdict.Events, Event{
 								T: t, Kind: "sakiko_note_acquire", Who: op.spec.Name,
@@ -831,7 +991,7 @@ func sakikoTick(ops []*operator, enemies []*enemy, dt, t float64, verdict *Verdi
 				}
 			}
 
-			// 2. 追踪状态（向目标移动与命中判定）
+			// 2. 追踪状态（接入 sakiko_note_turn 加权转向与空间碰撞核）
 			if sn.state.phase == sakikoNoteTracking {
 				targetIdx := sn.state.target
 				var target *enemy
@@ -843,20 +1003,43 @@ func sakikoTick(ops []*operator, enemies []*enemy, dt, t float64, verdict *Verdi
 				}
 				if target == nil || !target.alive() {
 					_ = sn.state.update(t, false, -1)
+					if binding := op.getSakikoSineBinding(id); binding != nil && sn.state.freeGeneration == binding.generation+1 {
+						if nb, err := binding.reenter(t, motion.pos, motion.dir, motion.positive); err == nil {
+							op.setSakikoSineBinding(id, nb)
+						}
+					} else if s, err := newSakikoOrdinarySine(op.spec, t, motion.pos, motion.dir, motion.positive); err == nil {
+						motion.sine = &s
+					}
 					continue
 				}
 
 				_ = sn.state.update(t, true, target.index)
 
-				// 飞行时间判定：追踪持续一段时间或到达后触发命中
-				if t-sn.state.born >= 0.2 {
+				dist := math.Hypot(target.position[0]-motion.pos[0], target.position[1]-motion.pos[1])
+				hit := dist <= sakikoNoteHitRadius
+				if !hit {
+					if nextDir, err := motion.turn.next(motion.dir, motion.pos, target.position); err == nil {
+						motion.dir = nextDir
+					}
+					step := sakikoNoteSpeed * dt
+					nextPos := [2]float64{
+						motion.pos[0] + motion.dir[0]*step,
+						motion.pos[1] + motion.dir[1]*step,
+					}
+					if sakikoPointToSegmentDist(target.position, motion.pos, nextPos) <= sakikoNoteHitRadius {
+						hit = true
+					}
+					motion.pos = nextPos
+				}
+
+				if hit {
 					dealt, err := op.sakikoStore.hit(t, id, target, 0, 0)
-					if err == nil && dealt > 0 {
+					if err == nil {
 						verdict.DamageDealt += dealt
 						verdict.Events = append(verdict.Events, Event{
 							T: t, Kind: "sakiko_note_hit", Who: op.spec.Name,
 						})
-						if !target.alive() {
+						if !target.alive() && !target.pendingReborn() {
 							verdict.Events = append(verdict.Events, Event{
 								T: t, Kind: "kill", Who: target.spec.Name,
 							})
@@ -2952,9 +3135,11 @@ func operatorsAttackMode(ops []*operator, enemies []*enemy, dt, t float64, spec 
 				op.attackClock.Reset()
 				positive := (len(op.sakikoStore.notes)%2 == 0)
 				power := op.atk()
-				binding, err := op.sakikoStore.launchSine(t, [2]float64{float64(op.cell[0]), float64(op.cell[1])}, [2]float64{1, 0}, positive, power, scaleNow)
+				origin := [2]float64{float64(op.cell[0]), float64(op.cell[1])}
+				binding, err := op.sakikoStore.launchSine(t, origin, [2]float64{1, 0}, positive, power, scaleNow)
 				if err == nil {
-					op.sakikoSineBindings = append(op.sakikoSineBindings, binding)
+					op.setSakikoSineBinding(binding.id, binding)
+					op.initSakikoNoteMotion(binding.id, false, origin, [2]float64{origin[0] + 1, origin[1]}, positive)
 					verdict.Events = append(verdict.Events, Event{
 						T: t, Kind: "sakiko_note_launch", Who: op.spec.Name,
 					})
@@ -3181,14 +3366,14 @@ func operatorsAttackMode(ops []*operator, enemies []*enemy, dt, t float64, spec 
 				// 的 `dodge_phys + talent_dodge_phys`（`sim.py:3921`）。那个值恒为 0
 				// （原因写在 `enemy.dodgeVs` 上），所以这里不是"先不管"，
 				// 而是"与原版同值、并且有名字"。
-				if op.spec.CharID == "char_4010_etlchi" && op.entelechiaSteal != nil {
-					_, _ = op.entelechiaSteal.beforeDamage(t, target, entelechiaStealEligible, true)
-				}
 				if op.spec.CharID == "char_4182_oblvns" && op.sakikoStore != nil {
-					_, _ = op.sakikoStore.launch(t, target.index, atkBase, hitScale)
-					verdict.Events = append(verdict.Events, Event{
-						T: t, Kind: "sakiko_note_launch", Who: op.spec.Name,
-					})
+					if id, err := op.sakikoStore.launch(t, target.index, atkBase, hitScale); err == nil {
+						op.setSakikoSineBinding(id, nil)
+						op.initSakikoNoteMotion(id, true, [2]float64{float64(op.cell[0]), float64(op.cell[1])}, target.position, false)
+						verdict.Events = append(verdict.Events, Event{
+							T: t, Kind: "sakiko_note_launch", Who: op.spec.Name,
+						})
+					}
 				}
 				targetDEF := target.spec.DEF
 				if op.spec.CharID == typhonCharID && op.typhonRuntime != nil {
@@ -3240,6 +3425,10 @@ func operatorsAttackMode(ops []*operator, enemies []*enemy, dt, t float64, spec 
 				if dmgType == "MAGIC" {
 					dmg += target.logosMagicFlat()
 				}
+				targetInvincible := target.invincible || (target.sim != nil && target.sim.time != nil && *target.sim.time < target.invincibleUntil)
+				if op.spec.CharID == "char_4010_etlchi" && op.entelechiaSteal != nil && !targetInvincible && dmg > 0 {
+					_, _ = op.entelechiaSteal.beforeDamage(t, target, entelechiaStealEligible, true)
+				}
 				dealt := target.take(dmg, op)
 				//: 逻各斯天赋二：**打中**之后把减益挂上去（作用于之后的伤害）。
 				//: 时点口径见 `logos_runtime.go::logosTalent2OnHit`；`dealt > 0`
@@ -3251,7 +3440,11 @@ func operatorsAttackMode(ops []*operator, enemies []*enemy, dt, t float64, spec 
 					if op.spec.CharID == "char_4010_etlchi" {
 						entelechiaHits++
 						if op.entelechiaDOTTargets != nil {
-							op.entelechiaDOTTargets[target] = t + 5.0
+							dotDur := 5.0
+							if op.spec.EntelechiaSource != nil && op.spec.EntelechiaSource.Talent1DOTDuration > 0 {
+								dotDur = op.spec.EntelechiaSource.Talent1DOTDuration
+							}
+							op.entelechiaDOTTargets[target] = t + dotDur
 						}
 					}
 				}
@@ -3314,7 +3507,11 @@ func operatorsAttackMode(ops []*operator, enemies []*enemy, dt, t float64, spec 
 			if maxTargets < 1 {
 				maxTargets = 1
 			}
-			op.heal(maxTargets * 50.0)
+			traitHeal := 50.0
+			if op.spec.EntelechiaSource != nil && op.spec.EntelechiaSource.TraitValue > 0 {
+				traitHeal = op.spec.EntelechiaSource.TraitValue
+			}
+			op.heal(maxTargets * traitHeal)
 		}
 		// 黍技能三「离离枯荣」：攻击**同时**治疗范围内的我方干员。
 		// 治疗量 = 攻击力（与守护者「治疗量相当于攻击力」同一口径）。
@@ -4706,9 +4903,13 @@ func (c *simCtx) polluteFromEnemy(e *enemy, amount float64, radius float64) floa
 
 func (o *operator) take(amount float64) float64 {
 	amount = math.Max(0, amount)
-	// 隐德来希（char_4010_etlchi）充盈天赋：触发后获得 10% 伤害减免
+	// 隐德来希（char_4010_etlchi）充盈天赋：触发后获得物理伤害减免
 	if o.spec.CharID == "char_4010_etlchi" && o.entelechiaLowHPTrigger {
-		amount *= 0.9
+		resist := 0.1
+		if o.spec.EntelechiaSource != nil && o.spec.EntelechiaSource.Talent2DamageResist > 0 {
+			resist = o.spec.EntelechiaSource.Talent2DamageResist
+		}
+		amount *= 1 - resist
 	}
 	// 黍「百谷长青」：站在播种地块上的友方获得庇护（伤害减免）。
 	// 地块效果是环境效果：施加者撤退后仍按地块结算（该口径登记在
@@ -4800,10 +5001,22 @@ func (o *operator) hurt(dealt float64) {
 		}
 		ulpiaTalent1OnHit(o, dealt, tm, v)
 	}
-	// 隐德来希第二天赋·充盈：生命低于 25% 时一次性回复 50% 生命上限，并在此后获得 10% 减伤
-	if o.spec.CharID == "char_4010_etlchi" && !o.entelechiaLowHPTrigger && o.alive() && o.hp/o.maxHP() <= 0.25 {
-		o.entelechiaLowHPTrigger = true
-		o.heal(o.maxHP() * 0.5)
+	// 隐德来希第二天赋·充盈：生命低于 25% 时一次性回复最大生命比例，并在此后获得减伤
+	if o.spec.CharID == "char_4010_etlchi" && !o.entelechiaLowHPTrigger && o.alive() {
+		hpThreshold := 0.25
+		healRatio := 0.5
+		if o.spec.EntelechiaSource != nil {
+			if o.spec.EntelechiaSource.Talent2HPRatio > 0 {
+				hpThreshold = o.spec.EntelechiaSource.Talent2HPRatio
+			}
+			if o.spec.EntelechiaSource.Talent2HealRatio > 0 {
+				healRatio = o.spec.EntelechiaSource.Talent2HealRatio
+			}
+		}
+		if o.hp/o.maxHP() <= hpThreshold {
+			o.entelechiaLowHPTrigger = true
+			o.heal(o.maxHP() * healRatio)
+		}
 	}
 	if traceOn && o.sim != nil {
 		// 每一笔都记：对拍要看的是**承伤曲线**，不是总量。原版那边三种来源

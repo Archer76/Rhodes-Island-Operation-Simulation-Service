@@ -21,6 +21,12 @@ type GapCollector interface {
 	RemainingGaps(op OperatorSpec, instance int) []mechanisms.Gap
 }
 
+// SpecGapCollector 在完整 Spec 上下文（含 Deploys 与 SkillUses）中收集单干员专属缺口。
+type SpecGapCollector interface {
+	OperatorHandler
+	RemainingGapsForSpec(spec *Spec, op OperatorSpec, instance int) []mechanisms.Gap
+}
+
 // SkillRanger 负责在运行期覆盖干员的技能目标选取范围。
 type SkillRanger interface {
 	OperatorHandler

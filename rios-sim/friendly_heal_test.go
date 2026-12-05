@@ -41,22 +41,29 @@ func TestEntelechiaFriendlyHealProductionAndRawRefusal(t *testing.T) {
 			if !validFriendlyHealRestriction(op.CharID, op.FriendlyHealRestriction) {
 				t.Fatal("production JSON restriction lost")
 			}
-			requireSemanticGap(t, op.Placeholders, "trait.blackboard.value", "trait:0")
-			if ml > 0 {
-				requireSemanticGap(t, op.Placeholders, "module.conditional_attack_speed", module)
+			if ml < 2 {
+				requireSemanticGap(t, op.Placeholders, "trait.blackboard.value", "trait:0")
+				if ml > 0 {
+					requireSemanticGap(t, op.Placeholders, "module.conditional_attack_speed", module)
+				}
+			} else if op.EntelechiaSource == nil || !op.EntelechiaSource.ConsumerImplemented {
+				t.Fatalf("ml%d expected EntelechiaSource ConsumerImplemented=true", ml)
 			}
 			spec := deploymentPrimitiveSpec(1)
 			spec.Operators = []OperatorSpec{op}
-			n := 0
-			for _, g := range specMechanismGaps(spec) {
-				if g.ID == "trait.blackboard.value" {
-					n++
+			if ml < 2 {
+				n := 0
+				for _, g := range specMechanismGaps(spec) {
+					if g.ID == "trait.blackboard.value" {
+						n++
+					}
+				}
+				if n != 1 {
+					t.Fatalf("PlanIdx duplicate trait gap %d", n)
 				}
 			}
-			if n != 1 {
-				t.Fatalf("PlanIdx duplicate trait gap %d", n)
-			}
 			op.Placeholders = nil
+			op.EntelechiaSource = nil
 			spec.Operators = []OperatorSpec{op}
 			gap := requireSemanticGap(t, specMechanismGaps(spec), "trait.blackboard.value", "trait:0")
 			if gap.Description == "" || len(gap.RawBlackboard) != 1 || string(gap.RawSource) != string(op.FriendlyHealRestriction.Trait) {

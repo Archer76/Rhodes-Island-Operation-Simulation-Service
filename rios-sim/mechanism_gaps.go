@@ -291,7 +291,9 @@ func specMechanismGaps(spec *Spec) []mechanisms.Gap {
 		//
 		// ★ 第一天赋的概率链**已经不在此列**：V-2 裁定后它走 seed 精确抽样
 		// （`logosTalent1OnAttack`），原来的 `logos.talent1.prob_v2` 随裁定撤销。
-		if gc, ok := operatorHandlerFor(op.CharID).(GapCollector); ok {
+		if sgc, ok := operatorHandlerFor(op.CharID).(SpecGapCollector); ok {
+			gaps = mechanisms.Merge(gaps, sgc.RemainingGapsForSpec(spec, op, i))
+		} else if gc, ok := operatorHandlerFor(op.CharID).(GapCollector); ok {
 			gaps = mechanisms.Merge(gaps, gc.RemainingGaps(op, i))
 		}
 		add := func(key string, value float64, reason string) {
@@ -463,4 +465,24 @@ func operatorMechanismGapsWithInputs(r DeployRow, st *OperatorStats, talents []r
 		gaps = mechanisms.Merge(gaps, skillGaps)
 	}
 	return gaps, nil
+}
+
+func operatorSkillCanActivate(spec *Spec, op OperatorSpec, instance int) bool {
+	if op.Skill != nil && (op.Skill.AutoTrigger || op.Skill.Passive) {
+		return true
+	}
+	if spec != nil && len(spec.Deploys) > 0 {
+		for idx, d := range spec.Deploys {
+			if (d.Index == instance || (d.Index == 0 && idx == instance)) && d.CharID == op.CharID && d.AutoSkill {
+				return true
+			}
+		}
+		for _, u := range spec.SkillUses {
+			if u.Cell == op.Cell {
+				return true
+			}
+		}
+		return false
+	}
+	return op.Skill != nil || (spec != nil && len(spec.SkillUses) > 0)
 }

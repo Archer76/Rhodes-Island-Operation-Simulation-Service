@@ -31,18 +31,23 @@ func TestCountSakikoSkillRangedProductionAndRefusal(t *testing.T) {
 			if ml > 1 && !validSkillRangedExemption(op.CharID, op.SkillRangedExemption) {
 				t.Fatal("JSON source lost")
 			}
-			requireSemanticGap(t, op.Placeholders, "module.conditional_attack_speed", module)
+			if ml == 1 {
+				requireSemanticGap(t, op.Placeholders, "module.conditional_attack_speed", module)
+			} else if op.SakikoSource == nil || !op.SakikoSource.ConsumerImplemented {
+				t.Fatalf("ml%d expected SakikoSource ConsumerImplemented=true", ml)
+			}
 			if ml > 1 {
-				requireSemanticGap(t, op.Placeholders, "module.talent_override", module)
-				// A raw caller omitting production gaps must still be refused.
+				// A raw caller omitting production gaps and SakikoSource must still be refused.
 				bare := op
 				bare.Placeholders = nil
+				bare.SakikoSource = nil
 				spec := deploymentPrimitiveSpec(1)
 				spec.Operators = []OperatorSpec{bare}
 				requireSemanticGap(t, specMechanismGaps(spec), "module.talent_override", module)
 				// An existing other deployment must not suppress this
 				// operator's missing exact part1 source.
 				other := op
+				other.SakikoSource = nil
 				other.Placeholders = append([]mechanisms.Gap(nil), op.Placeholders...)
 				for i := range other.Placeholders {
 					other.Placeholders[i].Instance = 9

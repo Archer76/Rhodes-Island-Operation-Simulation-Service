@@ -215,7 +215,7 @@ func TestSakikoSineAcquisitionAndRetreatCleanup(t *testing.T) {
 		t.Fatalf("expected 1 note in store, got %d", op.sakikoStore.count())
 	}
 
-	// 2. 驱动正弦前进并在敌人接近时锁定与命中
+	// 2. 驱动正弦前进并在敌人接近时锁定，随后按 sakiko_note_turn 转向追踪飞行并命中
 	enemyTarget := &enemy{
 		index:    10,
 		spec:     SpawnSpec{Name: "远方敌人", DEF: 50, RES: 0},
@@ -227,8 +227,16 @@ func TestSakikoSineAcquisitionAndRetreatCleanup(t *testing.T) {
 	sakikoTick([]*operator{op}, enemies, 0.1, 0.5, verdict)
 
 	noteState := op.sakikoStore.notes[0].state
+	if noteState.phase != sakikoNoteTracking {
+		t.Fatalf("expected note to acquire target at t=0.5 and enter tracking (not teleport hit), got phase %d", noteState.phase)
+	}
+	tNow := 0.5
+	for step := 0; step < 30 && noteState.phase != sakikoNoteRemoved; step++ {
+		tNow += 1.0 / 30.0
+		sakikoTick([]*operator{op}, enemies, 1.0/30.0, tNow, verdict)
+	}
 	if noteState.phase != sakikoNoteRemoved {
-		t.Fatalf("expected note to hit and be removed, got phase %d", noteState.phase)
+		t.Fatalf("expected note to hit and be removed after steering flight, got phase %d", noteState.phase)
 	}
 	if enemyTarget.hp >= 1000 {
 		t.Fatalf("expected enemy to take damage from note hit, got %f", enemyTarget.hp)

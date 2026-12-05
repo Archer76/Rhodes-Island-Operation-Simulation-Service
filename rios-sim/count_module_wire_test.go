@@ -43,6 +43,8 @@ func TestCountModuleSelectedSourceProductionAndRawGuards(t *testing.T) {
 				op.Placeholders = nil
 				op.SkillRangedExemption = nil
 				op.FriendlyHealRestriction = nil
+				op.EntelechiaSource = nil
+				op.SakikoSource = nil
 				gaps := exactModuleTalentGaps(op, 0)
 				want := 1
 				if owner.char == "char_4010_etlchi" && pot >= 5 {

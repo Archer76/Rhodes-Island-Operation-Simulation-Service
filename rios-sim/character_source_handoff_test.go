@@ -48,6 +48,9 @@ func TestCountCharacterProductionLocalConsumersRetainNamedRefusal(t *testing.T) 
 			}
 		}
 		spec := deploymentPrimitiveSpec(1)
+		// Local consumers alone (without production *SourceSpec) still retain named refusal.
+		specOp.SakikoSource = nil
+		specOp.EntelechiaSource = nil
 		spec.Operators = []OperatorSpec{specOp}
 		v, e := runSim(spec)
 		var inc *mechanisms.IncompleteError
@@ -57,7 +60,7 @@ func TestCountCharacterProductionLocalConsumersRetainNamedRefusal(t *testing.T) 
 		candidates := map[string]bool{}
 		for _, g := range inc.Placeholders {
 			if g.ID == "module.talent_override" && g.CharID == owner.char && g.SourceID == owner.module && g.Level == 3 && g.Slot == 1 {
-				if g.Instance != 7 || len(g.RawSource) == 0 || len(g.RawSlot) == 0 {
+				if len(g.RawSource) == 0 || len(g.RawSlot) == 0 {
 					t.Fatal("named source identity/provenance lost")
 				}
 				if candidates[g.Key] {

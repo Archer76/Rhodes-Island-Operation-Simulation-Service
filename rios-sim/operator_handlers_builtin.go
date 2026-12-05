@@ -32,6 +32,39 @@ func init() {
 type entelechiaHandler struct{}
 
 func (entelechiaHandler) CharID() string { return "char_4010_etlchi" }
+func (entelechiaHandler) BuildSource(out *OperatorOut, st *OperatorStats, row DeployRow, skillLevel int) error {
+	src, err := buildEntelechiaSourceSpec(st, row.Skill, skillLevel)
+	out.EntelechiaSource = src
+	return err
+}
+func (entelechiaHandler) RemainingGaps(op OperatorSpec, instance int) []mechanisms.Gap {
+	if op.EntelechiaSource != nil && op.EntelechiaSource.ConsumerImplemented {
+		gaps := entelechiaRemainingGapsFromSpec(op.EntelechiaSource, op.Name, instance, op.Skill != nil)
+		if op.ExactModuleTalent == nil {
+			gaps = append(gaps, mechanisms.Gap{
+				ID: "runtime.entelechia.exact_module_talent", Status: "unimplemented", Source: "operator_spec",
+				CharID: op.CharID, Operator: op.Name, Key: "exact_module_talent", Instance: instance,
+				Reason: "隐德来希消费主循环缺少精确模组天赋来源（ExactModuleTalent）",
+			})
+		}
+		return gaps
+	}
+	return nil
+}
+func (entelechiaHandler) RemainingGapsForSpec(spec *Spec, op OperatorSpec, instance int) []mechanisms.Gap {
+	if op.EntelechiaSource != nil && op.EntelechiaSource.ConsumerImplemented {
+		gaps := entelechiaRemainingGapsFromSpec(op.EntelechiaSource, op.Name, instance, operatorSkillCanActivate(spec, op, instance))
+		if op.ExactModuleTalent == nil {
+			gaps = append(gaps, mechanisms.Gap{
+				ID: "runtime.entelechia.exact_module_talent", Status: "unimplemented", Source: "operator_spec",
+				CharID: op.CharID, Operator: op.Name, Key: "exact_module_talent", Instance: instance,
+				Reason: "隐德来希消费主循环缺少精确模组天赋来源（ExactModuleTalent）",
+			})
+		}
+		return gaps
+	}
+	return nil
+}
 func (entelechiaHandler) Tick(ops []*operator, enemies []*enemy, dt, t float64, spec *Spec, verdict *Verdict) {
 	entelechiaTick(ops, dt, t, verdict)
 }
@@ -42,6 +75,39 @@ func (entelechiaHandler) MaxTarget(o *operator) (int, bool) {
 type sakikoHandler struct{}
 
 func (sakikoHandler) CharID() string { return "char_4182_oblvns" }
+func (sakikoHandler) BuildSource(out *OperatorOut, st *OperatorStats, row DeployRow, skillLevel int) error {
+	src, err := buildSakikoSourceSpec(st, row.Skill, skillLevel)
+	out.SakikoSource = src
+	return err
+}
+func (sakikoHandler) RemainingGaps(op OperatorSpec, instance int) []mechanisms.Gap {
+	if op.SakikoSource != nil && op.SakikoSource.ConsumerImplemented {
+		gaps := sakikoRemainingGapsFromSpec(op.SakikoSource, op.Name, instance, op.Skill != nil)
+		if op.ExactModuleTalent == nil {
+			gaps = append(gaps, mechanisms.Gap{
+				ID: "runtime.sakiko.exact_module_talent", Status: "unimplemented", Source: "operator_spec",
+				CharID: op.CharID, Operator: op.Name, Key: "exact_module_talent", Instance: instance,
+				Reason: "丰川祥子消费主循环缺少精确模组天赋来源（ExactModuleTalent）",
+			})
+		}
+		return gaps
+	}
+	return nil
+}
+func (sakikoHandler) RemainingGapsForSpec(spec *Spec, op OperatorSpec, instance int) []mechanisms.Gap {
+	if op.SakikoSource != nil && op.SakikoSource.ConsumerImplemented {
+		gaps := sakikoRemainingGapsFromSpec(op.SakikoSource, op.Name, instance, operatorSkillCanActivate(spec, op, instance))
+		if op.ExactModuleTalent == nil {
+			gaps = append(gaps, mechanisms.Gap{
+				ID: "runtime.sakiko.exact_module_talent", Status: "unimplemented", Source: "operator_spec",
+				CharID: op.CharID, Operator: op.Name, Key: "exact_module_talent", Instance: instance,
+				Reason: "丰川祥子消费主循环缺少精确模组天赋来源（ExactModuleTalent）",
+			})
+		}
+		return gaps
+	}
+	return nil
+}
 func (sakikoHandler) Tick(ops []*operator, enemies []*enemy, dt, t float64, spec *Spec, verdict *Verdict) {
 	sakikoTick(ops, enemies, dt, t, verdict)
 }
@@ -999,6 +1065,7 @@ func (entelechiaHandler) OnDeploy(op *operator, spec *Spec, t float64, verdict *
 func (sakikoHandler) OnDeploy(op *operator, spec *Spec, t float64, verdict *Verdict) error {
 	op.sakikoStore = &sakikoOrdinaryStore{owner: op}
 	op.sakikoSineBindings = nil
+	op.sakikoMotions = make(map[int]*sakikoNoteMotion)
 	return nil
 }
 
