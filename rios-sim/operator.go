@@ -527,7 +527,11 @@ func OperatorStatsFor(cfg OperatorCalcConfig, rounding string) (*OperatorStats, 
 	//:
 	//: ★ 这是**有意与冻结的 Python 分道扬镳**：Python 侧不折，因此所有「与 Python 逐字段
 	//: 一致」的面板类判据会看见差值。**must 具名登记**，别处不许当它没发生。
-	talentMods := talentPanelMods(char.Talents, cfg.Elite, cfg.Level, cfg.Potential)
+	// 令（char_2023_ling）第二天赋「随付笺咏醉屠苏」的 atk 为召唤物离场叠层加成，非部署常驻面板。
+	var talentMods skillMods
+	if cfg.CharID != lingCharID {
+		talentMods = talentPanelMods(char.Talents, cfg.Elite, cfg.Level, cfg.Potential)
+	}
 	if talentMods.ATKPct != 0 || talentMods.DEFPct != 0 || talentMods.MaxHPPct != 0 {
 		for key, pct := range map[string]float64{
 			"atk": talentMods.ATKPct, "def": talentMods.DEFPct, "maxHp": talentMods.MaxHPPct,
@@ -607,6 +611,10 @@ func OperatorStatsFor(cfg OperatorCalcConfig, rounding string) (*OperatorStats, 
 	//: （`ApplyBlackboard`），所以「加一名新干员不必改判定逻辑」这条在这里也成立。
 	//: ⚠ 未识别键**原样上抛**，由调用方落进覆盖账——静默丢掉＝把「没建」伪装成「没有」。
 	te, teUnknown := talentEffectsFrom(char.Talents, cfg.Elite, cfg.Level, cfg.Potential)
+	// 令（char_2023_ling）第二天赋「随付笺咏醉屠苏」的 sp 为召唤物离场回技力，非部署瞬间回技力。
+	if cfg.CharID == lingCharID {
+		te.DeploySP = 0
+	}
 	st.TalentEffects = te
 	st.TalentUnknownKeys = teUnknown
 	return st, nil

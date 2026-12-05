@@ -2,6 +2,8 @@ package main
 
 import (
 	"fmt"
+	"math"
+	"sort"
 )
 
 // LingRecycleReason 标记召唤物离场原因
@@ -27,7 +29,8 @@ type LingCombatState struct {
 	SkillMaxSP     float64 // 技力消耗
 
 	// 第二天赋「随付笺咏醉屠苏」叠层状态
-	Talent2Stacks int // 当前叠加层数 (0 ~ 5)
+	Talent2Stacks    int     // 当前叠加层数 (0 ~ 5)
+	PendingTalent2SP float64 // 待同步至主循环 op.sp 的技力增量
 }
 
 func newLingCombatState(owner string, cfg lingRuntimeConfig, ownerAtk, spCost, initSp float64) LingCombatState {
@@ -99,6 +102,7 @@ func (c *LingCombatState) NotifyTokenRemoval(t *LingTokenEntity, reason LingRecy
 
 	// 触发第二天赋「随付笺咏醉屠苏」：获得技力 + 攻击力叠层（最多5层）
 	if reason == LingRecycleDefeated || reason == LingRecycleSkill2 || reason == LingRecycleFusion || reason == LingRecycleRetreat {
+		c.PendingTalent2SP += c.Deployment.Config.Talent2SP
 		c.SkillSP += c.Deployment.Config.Talent2SP
 		if c.SkillSP > c.SkillMaxSP {
 			c.SkillSP = c.SkillMaxSP
@@ -112,6 +116,21 @@ func (c *LingCombatState) NotifyTokenRemoval(t *LingTokenEntity, reason LingRecy
 	if reason == LingRecycleSkill2 {
 		c.Deployment.AddInventory(1)
 	}
+}
+
+// CleanupOnExit 在令撤退或阵亡离场时清理技能状态与在场召唤物实例。
+func (c *LingCombatState) CleanupOnExit() {
+	if c == nil {
+		return
+	}
+	c.SkillActive = false
+	c.SkillTimer = 0
+	for _, tok := range c.Deployment.Tokens {
+		if tok != nil {
+			tok.Alive = false
+		}
+	}
+	c.Deployment.Tokens = nil
 }
 
 // TriggerSkill 激活技能
@@ -164,13 +183,11 @@ func (c *LingCombatState) executeSkill2(now float64, enemies []*enemy, verdict *
 	}
 
 	// 令本体攻击（最多2名）
-	ownerDamage := c.EffectiveOwnerAtk() * atkScale
-	c.strikeTargetsInCellRange(ownerDamage, duration, 2, enemies, now, verdict)
+	c.strikeTargetsInCellRange(c.EffectiveOwnerAtk(), atkScale, duration, 2, enemies, now, verdict)
 
 	// 各逍遥发动攻击
 	for _, tok := range unitsToStrike {
-		tokDamage := tok.Atk * atkScale
-		c.strikeTargetsInCellRange(tokDamage, duration, 2, enemies, now, verdict)
+		c.strikeTargetsInCellRange(tok.Atk, atkScale, duration, 2, enemies, now, verdict)
 	}
 
 	// 技能结算时回收生命值低于一半的逍遥
@@ -183,22 +200,172 @@ func (c *LingCombatState) executeSkill2(now float64, enemies []*enemy, verdict *
 	return nil
 }
 
-func (c *LingCombatState) strikeTargetsInCellRange(damage, rootDuration float64, maxTargets int, enemies []*enemy, now float64, verdict *Verdict) {
-	hitCount := 0
+func lingApplyMagicDamage(op *operator, baseATK, atkScale float64, e *enemy, now float64, verdict *Verdict) float64 {
+	if e == nil || !e.alive() || e.leaked || e.offMap {
+		return 0
+	}
+	dmg := resolveDamage(baseATK, "MAGIC", atkScale, e.spec.DEF, e.res(), e.dodgeVs("MAGIC"))
+	dmg += e.logosMagicFlat()
+	dealt := e.take(dmg, op)
+	if dealt > 0 && verdict != nil {
+		verdict.DamageDealt += dealt
+		if !e.alive() && !e.pendingReborn() {
+			e.deathTime = now
+			verdict.Events = append(verdict.Events, Event{T: now, Kind: "kill", Who: e.spec.Name})
+		}
+	}
+	return dealt
+}
+
+func lingApplyTokenAttackDamage(op *operator, baseATK float64, isMagic bool, e *enemy, now float64, verdict *Verdict) float64 {
+	if e == nil || !e.alive() || e.leaked || e.offMap {
+		return 0
+	}
+	dmgType := "PHYSICAL"
+	if isMagic {
+		dmgType = "MAGIC"
+	}
+	dmg := resolveDamage(baseATK, dmgType, 1.0, e.spec.DEF, e.res(), e.dodgeVs(dmgType))
+	if isMagic {
+		dmg += e.logosMagicFlat()
+	}
+	dealt := e.take(dmg, op)
+	if dealt > 0 && verdict != nil {
+		verdict.DamageDealt += dealt
+		if !e.alive() && !e.pendingReborn() {
+			e.deathTime = now
+			verdict.Events = append(verdict.Events, Event{T: now, Kind: "kill", Who: e.spec.Name})
+		}
+	}
+	return dealt
+}
+
+func lingTokenRangeCells(t *LingTokenEntity) [][2]int {
+	if t == nil {
+		return nil
+	}
+	dir := string(t.Direction)
+	if dir == "" {
+		dir = string(LingDirRight)
+	}
+	var rel []Cell
+	if t.TokenKey == lingTokenSoul2 {
+		if tbl, err := LoadRangeTable(); err == nil && len(tbl["3-1"]) > 0 {
+			rel = tbl["3-1"]
+		} else {
+			rel = []Cell{{0, -1}, {1, -1}, {2, -1}, {0, 0}, {1, 0}, {2, 0}, {3, 0}, {0, 1}, {1, 1}, {2, 1}}
+		}
+	} else {
+		if tbl, err := LoadRangeTable(); err == nil && len(tbl["1-1"]) > 0 {
+			rel = tbl["1-1"]
+		} else {
+			rel = []Cell{{0, 0}, {1, 0}}
+		}
+	}
+	fp, err := Footprint(rel, dir, t.Cell[0], t.Cell[1])
+	if err != nil {
+		return [][2]int{{t.Cell[0], t.Cell[1]}}
+	}
+	out := make([][2]int, 0, len(fp))
+	for _, c := range fp {
+		out = append(out, [2]int{c[0], c[1]})
+	}
+	return out
+}
+
+func lingPickTargetsInRange(rangeCells [][2]int, priorityBlocking []*enemy, enemies []*enemy, maxTargets int) []*enemy {
+	if maxTargets <= 0 {
+		return nil
+	}
+	out := make([]*enemy, 0, maxTargets)
+	seen := make(map[*enemy]bool, maxTargets)
+	for _, e := range priorityBlocking {
+		if e != nil && e.alive() && !e.leaked && !e.offMap {
+			out = append(out, e)
+			seen[e] = true
+			if len(out) >= maxTargets {
+				return out
+			}
+		}
+	}
+	var inRange []*enemy
 	for _, e := range enemies {
-		if e == nil || e.hp <= 0 {
+		if e == nil || !e.alive() || e.leaked || e.offMap || seen[e] {
 			continue
 		}
-		// 施加法术伤害
-		actualDmg := damage * (1.0 - e.res()/100.0)
-		if actualDmg < damage*0.05 {
-			actualDmg = damage * 0.05
+		cx, cy := e.cell()
+		if inCells(rangeCells, [2]int{cx, cy}) {
+			inRange = append(inRange, e)
 		}
-		e.hp -= actualDmg
-		if e.hp < 0 {
-			e.hp = 0
+	}
+	sort.SliceStable(inRange, func(i, j int) bool {
+		a, b := inRange[i], inRange[j]
+		if a.spec.TauntLevel != b.spec.TauntLevel {
+			return a.spec.TauntLevel > b.spec.TauntLevel
 		}
+		return a.progress > b.progress
+	})
+	for _, e := range inRange {
+		out = append(out, e)
+		if len(out) >= maxTargets {
+			break
+		}
+	}
+	return out
+}
 
+// ExecuteSkill2WithOwner 在主循环中执行令 S2「笑鸣瑟」瞬发法伤、束缚与半血回收结算。
+func (c *LingCombatState) ExecuteSkill2WithOwner(op *operator, now float64, enemies []*enemy, verdict *Verdict) {
+	if c == nil || op == nil {
+		return
+	}
+	atkScale := c.Deployment.Config.S2AtkScale
+	duration := c.Deployment.Config.S2Duration
+	ownerAtk := op.atk()
+
+	// 1. 令本体对攻击范围内最多 2 名敌人造成法伤并束缚
+	ownerTargets := lingPickTargetsInRange(op.targetRange(), op.blocking, enemies, 2)
+	for _, tgt := range ownerTargets {
+		lingApplyMagicDamage(op, ownerAtk, atkScale, tgt, now, verdict)
+		if tgt.alive() && duration > 0 {
+			tgt.applyBind(duration)
+		}
+	}
+
+	// 2. 在场逍遥协同打击并结算半血回收
+	var souls []*LingTokenEntity
+	for _, tok := range c.Deployment.ActiveTokens() {
+		if tok.TokenKey == lingTokenSoul2 {
+			souls = append(souls, tok)
+		}
+	}
+	for _, tok := range souls {
+		tokAtk, _, _, _ := c.EffectiveTokenStats(tok)
+		tokTargets := lingPickTargetsInRange(lingTokenRangeCells(tok), nil, enemies, 2)
+		for _, tgt := range tokTargets {
+			lingApplyMagicDamage(op, tokAtk, atkScale, tgt, now, verdict)
+			if tgt.alive() && duration > 0 {
+				tgt.applyBind(duration)
+			}
+		}
+	}
+	for _, tok := range souls {
+		if tok.CurrentHp < tok.MaxHp*c.Deployment.Config.S2RecycleHPRatio {
+			c.NotifyTokenRemoval(tok, LingRecycleSkill2, nil)
+		}
+	}
+}
+
+func (c *LingCombatState) strikeTargetsInCellRange(baseATK, atkScale, rootDuration float64, maxTargets int, enemies []*enemy, now float64, verdict *Verdict) {
+	hitCount := 0
+	for _, e := range enemies {
+		if e == nil || !e.alive() || e.leaked || e.offMap {
+			continue
+		}
+		lingApplyMagicDamage(nil, baseATK, atkScale, e, now, verdict)
+		if e.alive() && rootDuration > 0 {
+			e.applyBind(rootDuration)
+		}
 		hitCount++
 		if hitCount >= maxTargets {
 			break
@@ -246,27 +413,28 @@ func (c *LingCombatState) TickCombatFrame(dt, now float64, enemies []*enemy, ava
 	// 2. 技3 激活态下弦惊的周期性四格法术脉冲
 	if c.SkillActive && c.Deployment.Config.Slot == 3 {
 		pulseInterval := c.Deployment.Config.S3PulseInterval // 0.5s
-		pulseDmg := c.EffectiveOwnerAtk() * c.Deployment.Config.S3PulseScale // 20% 令攻击力
+		baseATK := c.EffectiveOwnerAtk()
+		pulseScale := c.Deployment.Config.S3PulseScale // 20% 令攻击力
 
 		for _, t := range c.Deployment.ActiveTokens() {
 			if t.TokenKey != lingTokenSoul3 {
 				continue
 			}
 			t.PulseTimer += dt
-			if t.PulseTimer >= pulseInterval {
+			for pulseInterval > 0 && t.PulseTimer >= pulseInterval {
 				t.PulseTimer -= pulseInterval
 				// 对周围十字四格敌人造成伤害
-				c.pulseAOE(t.Cell, pulseDmg, enemies, now, verdict)
+				c.pulseAOE(nil, t.Cell, baseATK, pulseScale, enemies, now, verdict)
 			}
 		}
 	}
 }
 
 // pulseAOE 对指定坐标周围四格进行法术伤害判定
-func (c *LingCombatState) pulseAOE(center Cell, dmg float64, enemies []*enemy, now float64, verdict *Verdict) {
+func (c *LingCombatState) pulseAOE(op *operator, center Cell, baseATK, scale float64, enemies []*enemy, now float64, verdict *Verdict) {
 	crossOffsets := [][2]int{{0, 1}, {0, -1}, {1, 0}, {-1, 0}}
 	for _, e := range enemies {
-		if e == nil || e.hp <= 0 {
+		if e == nil || !e.alive() || e.leaked || e.offMap {
 			continue
 		}
 		// 检查是否在周围四格
@@ -275,15 +443,110 @@ func (c *LingCombatState) pulseAOE(center Cell, dmg float64, enemies []*enemy, n
 		dy -= center[1]
 		for _, off := range crossOffsets {
 			if dx == off[0] && dy == off[1] {
-				actualDmg := dmg * (1.0 - e.res()/100.0)
-				if actualDmg < dmg*0.05 {
-					actualDmg = dmg * 0.05
-				}
-				e.hp -= actualDmg
-				if e.hp < 0 {
-					e.hp = 0
-				}
+				lingApplyMagicDamage(op, baseATK, scale, e, now, verdict)
 				break
+			}
+		}
+	}
+}
+
+func syncLingSPToOperator(op *operator) {
+	if op == nil || op.lingState == nil {
+		return
+	}
+	st := op.lingState
+	if st.PendingTalent2SP > 0 {
+		gain := st.PendingTalent2SP
+		st.PendingTalent2SP = 0
+		if sk := op.spec.Skill; sk != nil && !sk.Passive && sk.SPCost > 0 {
+			if !op.skillActive || sk.MaxCharge > 1 || st.Deployment.Config.Slot == 2 {
+				cap := sk.SPCost * math.Max(1, float64(sk.MaxCharge))
+				op.sp = op.spClock.AddNumeric(op.sp, gain, cap)
+			}
+		}
+	}
+	if sk := op.spec.Skill; sk != nil {
+		st.SkillMaxSP = sk.SPCost
+		st.SkillSP = op.sp
+		if st.Deployment.Config.Slot == 2 && sk.SPCost > 0 {
+			maxCharge := sk.MaxCharge
+			if maxCharge < 1 {
+				maxCharge = 1
+			}
+			charges := 0
+			for charges < maxCharge && op.spClock.ReadyNumeric(op.sp, float64(charges+1)*sk.SPCost) {
+				charges++
+			}
+			st.SkillCharges = charges
+		}
+	}
+}
+
+// lingSimTick 驱动令（char_2023_ling）及已部署召唤物实例在主循环阶段 5.6 的逐帧状态同步与推进。
+func lingSimTick(ops []*operator, enemies []*enemy, dt, t float64, spec *Spec, verdict *Verdict) {
+	for _, op := range ops {
+		if op == nil || op.spec.CharID != lingCharID || op.lingState == nil {
+			continue
+		}
+		st := op.lingState
+		if !op.alive() {
+			st.CleanupOnExit()
+			continue
+		}
+
+		// 1. 清理血量归零的召唤物并结算第二天赋
+		for _, tok := range st.Deployment.Tokens {
+			if tok != nil && tok.Alive && tok.CurrentHp <= 0 {
+				st.NotifyTokenRemoval(tok, LingRecycleDefeated, nil)
+			}
+		}
+		syncLingSPToOperator(op)
+
+		// 2. 同步技能状态（生产 Spec 由 skillTick 驱动，无 SkillSpec 夹具则推进本地状态机）
+		if op.spec.Skill != nil {
+			st.SkillActive = op.skillActive
+			st.SkillTimer = op.skillTimer
+		} else {
+			prevActive := st.SkillActive
+			if st.SkillActive {
+				st.SkillTimer -= dt
+				if st.SkillTimer <= 0 {
+					st.SkillActive = false
+					st.SkillTimer = 0
+					if st.Deployment.Config.Slot == 3 {
+						st.Deployment.AddInventory(st.Deployment.Config.S3SupplyCnt)
+					}
+				}
+			}
+			op.skillActive = st.SkillActive
+			_ = prevActive
+		}
+
+		// 3. 推进在场召唤物普攻与技 3 弦惊四格脉冲
+		pulseInterval := st.Deployment.Config.S3PulseInterval
+		pulseScale := st.Deployment.Config.S3PulseScale
+		ownerAtk := op.atk()
+		for _, tok := range st.Deployment.ActiveTokens() {
+			tokAtk, _, tokAspd, isMagic := st.EffectiveTokenStats(tok)
+			if tok.BaseAttackTime > 0 {
+				tokInterval := tok.BaseAttackTime * (100.0 / math.Max(aspdMin, tokAspd))
+				tok.AttackTimer += dt
+				if tok.AttackTimer >= tokInterval {
+					tgts := lingPickTargetsInRange(lingTokenRangeCells(tok), nil, enemies, 1)
+					if len(tgts) > 0 {
+						tok.AttackTimer -= tokInterval
+						lingApplyTokenAttackDamage(op, tokAtk, isMagic, tgts[0], t, verdict)
+					} else {
+						tok.AttackTimer = tokInterval
+					}
+				}
+			}
+			if op.skillActive && st.Deployment.Config.Slot == 3 && tok.TokenKey == lingTokenSoul3 && pulseInterval > 0 {
+				tok.PulseTimer += dt
+				for tok.PulseTimer >= pulseInterval {
+					tok.PulseTimer -= pulseInterval
+					st.pulseAOE(op, tok.Cell, ownerAtk, pulseScale, enemies, t, verdict)
+				}
 			}
 		}
 	}

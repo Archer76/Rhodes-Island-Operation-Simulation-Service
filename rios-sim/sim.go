@@ -115,6 +115,7 @@ type enemy struct {
 	attackClock timing.Accumulator
 	attackPause float64
 	stunTimer   float64
+	bindTimer   float64
 	hits        int
 	leaked      bool
 	leakTime    float64
@@ -263,6 +264,9 @@ func (e *enemy) abnormalFlags() abnormalFlag {
 	if e.stunTimer > 0 {
 		flags |= flagStun
 	}
+	if e.bindTimer > 0 {
+		flags |= flagBind
+	}
 	if e.frozen() {
 		flags |= flagFrozen
 	}
@@ -294,6 +298,16 @@ func (e *enemy) applyStun(duration float64) {
 		return
 	}
 	e.stunTimer = math.Max(e.stunTimer, duration)
+}
+
+func (e *enemy) applyBind(duration float64) {
+	if e == nil || duration <= 0 {
+		return
+	}
+	if e.spec.Immunities != nil && e.spec.Immunities["unmovableImmune"] {
+		return
+	}
+	e.bindTimer = math.Max(e.bindTimer, duration)
 }
 
 func (e *enemy) applyFear(duration float64, sourceCell [2]int) {
@@ -616,6 +630,8 @@ type operator struct {
 	wisdelState *wisdelCombatState
 	// ---- 电弧（char_4195_radian）机制状态
 	radianState *RadianCombatState
+	// ---- 令（char_2023_ling）机制状态
+	lingState *LingCombatState
 
 	// ---- 引擎级概率事件（V-2 裁定后由期望值改精确抽样） ----
 	//
@@ -1598,6 +1614,9 @@ func runSimContext(cancelCtx context.Context, spec *Spec) (*Verdict, error) {
 			}
 			if e.stunTimer > 0 {
 				e.stunTimer = math.Max(0.0, e.stunTimer-dt)
+			}
+			if e.bindTimer > 0 {
+				e.bindTimer = math.Max(0.0, e.bindTimer-dt)
 			}
 			e.fragile.Tick(dt)
 			e.magicFragile.Tick(dt)
@@ -4697,6 +4716,9 @@ func (o *operator) retreat() {
 	if o.radianState != nil {
 		o.radianState.CleanupOnExit(nil)
 	}
+	if o.lingState != nil {
+		o.lingState.CleanupOnExit()
+	}
 }
 
 // onFieldCount 数**此刻占着部署位**的干员个数。
@@ -5096,6 +5118,10 @@ func (o *operator) hurt(dealt float64) {
 		} else {
 			o.radianState.CleanupOnExit(nil)
 		}
+	}
+	// 令（char_2023_ling）：阵亡时清理技能状态与在场召唤物实例
+	if o.spec.CharID == lingCharID && o.lingState != nil && !o.alive() {
+		o.lingState.CleanupOnExit()
 	}
 	// 隐德来希第二天赋·充盈：生命低于 25% 时一次性回复最大生命比例，并在此后获得减伤
 	if o.spec.CharID == "char_4010_etlchi" && !o.entelechiaLowHPTrigger && o.alive() {
