@@ -393,16 +393,10 @@ func specMechanismGaps(spec *Spec) []mechanisms.Gap {
 	}
 	for i, op := range spec.Operators {
 		gaps = mechanisms.Merge(gaps, op.Placeholders, hpTimingGaps(op), exactModuleTalentGaps(op, i))
-		// 逻各斯（char_4133_logos）：闭环的**具名缺口**。
-		//
-		// 与黍同一纪律：豁免只覆盖"已消费"的那几件。逻各斯已消费的是
-		// 天赋二「剜魂具辞」（法抗削减挂在 `enemy.res()`、法伤加值挂在伤害结算后）、
-		// 技能一「殁亡」的斩杀、技能二「提喻」的锁定多段与减速、技能三的多目标
-		// 与范围扩大；**没消费的照样逐条上报**——技能三的敌方子弹、模组X 的
-		// 元素条件分支与两个模组的隐藏天赋各有落点缺口。
-		//
-		// ★ 第一天赋的概率链**已经不在此列**：V-2 裁定后它走 seed 精确抽样
-		// （`logosTalent1OnAttack`），原来的 `logos.talent1.prob_v2` 随裁定撤销。
+		// 逻各斯（char_4133_logos）：全机制已闭环接入主战斗循环
+		// （天赋一精确抽样与模组X 凋亡爆发追加元素伤害、天赋二「剜魂具辞」、
+		// 模组X 凋亡损伤、模组Y 精英/领袖回技力、技能一/二/三含敌方弹道减速与清空），
+		// 仅由 logosRemainingGapsFromSpec 审计配置解码错误与未知黑板键。
 		if sgc, ok := operatorHandlerFor(op.CharID).(SpecGapCollector); ok {
 			gaps = mechanisms.Merge(gaps, sgc.RemainingGapsForSpec(spec, op, i))
 		} else if gc, ok := operatorHandlerFor(op.CharID).(GapCollector); ok {

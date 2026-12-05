@@ -27,6 +27,13 @@ func logosTick(ops []*operator, enemies []*enemy, dt, t float64, verdict *Verdic
 			continue
 		}
 		st := op.logosState
+		if st.S3WasActive && (!op.alive() || !op.skillActive || st.Config.Slot != 3) {
+			clearLogosS3ProjectilesInRange(op, st, t, verdict)
+			st.S3WasActive = false
+		}
+		if len(st.S3Projectiles) > 0 {
+			tickLogosS3Projectiles(op, st, ops, enemies, dt, t, verdict)
+		}
 		if !op.alive() {
 			// 撤退/倒下：把挂在敌人身上的减速撤销，再清状态。
 			st.reset()
@@ -43,14 +50,9 @@ func logosTick(ops []*operator, enemies []*enemy, dt, t float64, verdict *Verdic
 		case 2:
 			logosS2Tick(op, st, enemies, dt, t, verdict)
 		case 3:
-			// 技能三「延异视阈」没有逐帧状态：攻击力与多目标走引擎既有面板链
-			// （`atk` 黑板键 → `Profile.ATK`；`attack@max_target` → `maxTarget()`），
-			// 范围扩大走 `targetRange()` 的技能范围覆盖。
-			//
-			// ⚠ 正文那一半「使攻击范围内敌方子弹的飞行速度大幅降低、并在技能结束时
-			// 将其全部清除」**未建模**：本仓没有敌方弹道实体（`projectile_move_scale`
-			// 因此没有落点）。它是**具名缺口**，不是"忘了写"——见
-			// `logosRemainingGapsFromSpec` 的 `logos.projectile_slow`。
+			// 技能三「延异视阈」：攻击力与多目标走引擎既有面板链，范围扩大走
+			// `targetRange()`，敌方子弹减速与结束时清除由 `logos_projectile.go` 驱动。
+			st.S3WasActive = true
 		}
 	}
 }

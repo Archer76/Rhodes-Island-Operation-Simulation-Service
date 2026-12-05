@@ -1036,6 +1036,30 @@ func (logosHandler) ModifyRES(o *operator, cur float64) float64 {
 	}
 	return cur
 }
+func (logosHandler) OnSkillDeactivate(op *operator) {
+	if op == nil || op.logosState == nil {
+		return
+	}
+	var t float64
+	var verdict *Verdict
+	if op.sim != nil {
+		if op.sim.time != nil {
+			t = *op.sim.time
+		}
+		verdict = op.sim.verdict
+	}
+	clearLogosS3ProjectilesInRange(op, op.logosState, t, verdict)
+	op.logosState.S3WasActive = false
+	op.logosState.reset()
+}
+func (logosHandler) OnExit(op *operator, t float64, verdict *Verdict) {
+	if op == nil || op.logosState == nil {
+		return
+	}
+	clearLogosS3ProjectilesInRange(op, op.logosState, t, verdict)
+	op.logosState.S3WasActive = false
+	op.logosState.reset()
+}
 
 type typhonHandler struct{}
 
@@ -2113,6 +2137,10 @@ func (dminonHandler) OnDeploy(op *operator, spec *Spec, t float64, verdict *Verd
 func (logosHandler) OnHitEnemy(op *operator, target *enemy, dealt, t float64, enemies []*enemy, verdict *Verdict) {
 	if op.logosState != nil {
 		logosTalent2OnHit(op, target, t, verdict)
+		if dt := op.damageType(); dt == "" || dt == "MAGIC" {
+			logosApplyModXEP(op, target, dealt, t)
+		}
+		logosGrantModYSP(op, target)
 	}
 }
 

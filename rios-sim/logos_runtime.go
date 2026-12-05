@@ -2,6 +2,7 @@ package main
 
 import (
 	"math"
+	"strings"
 )
 
 // logos_runtime.go：逻各斯（char_4133_logos）在主战斗循环里的状态与机制内核。
@@ -53,6 +54,10 @@ type LogosBattleState struct {
 	// 两者分开计：只报"命中了几次"看不出概率闸有没有真的在跑。
 	T1Rolls int
 	T1Procs int
+
+	// ---- 技能三「延异视阈」敌方弹道追踪 ----
+	S3WasActive   bool
+	S3Projectiles []*logosEnemyProjectile
 }
 
 func newLogosBattleState(cfg *LogosRuntimeConfig, seed uint64) *LogosBattleState {
@@ -128,6 +133,57 @@ func (e *enemy) logosTalent2Active() bool {
 
 // ---------------------------------------------------------------- 天赋一
 
+// logosApplyModXEP 模组X 隐藏天赋：造成法术伤害时附带 dealt * ep_damage_ratio 的凋亡损伤。
+func logosApplyModXEP(op *operator, target *enemy, dealt, t float64) {
+	if op == nil || target == nil || op.logosState == nil || dealt <= 0 {
+		return
+	}
+	cfg := op.logosState.Config
+	if cfg == nil || cfg.ModTraitEPDamageRatio <= 0 {
+		return
+	}
+	target.applyElementDamage(elemDark, dealt*cfg.ModTraitEPDamageRatio, op, t)
+}
+
+// logosInNecrosisBurst 报告目标当前是否处于凋亡损伤爆发期间。
+func logosInNecrosisBurst(target *enemy) bool {
+	if target == nil {
+		return false
+	}
+	if target.elemBursts[elemDark].active {
+		return true
+	}
+	return target.element != nil && target.element.cooling(elemDark)
+}
+
+// logosGrantModYSP 模组Y 特性：普通攻击命中精英或领袖敌人时获得 N 点技力。
+// 技能开启期间不回技力（遵守 active-skill SP lock），且不超过技能技力上限。
+func logosGrantModYSP(op *operator, target *enemy) {
+	if op == nil || target == nil || op.logosState == nil {
+		return
+	}
+	cfg := op.logosState.Config
+	if cfg == nil || cfg.ModTraitSP == 0 {
+		return
+	}
+	if op.skillActive {
+		return
+	}
+	lt := strings.ToUpper(strings.TrimSpace(target.spec.LevelType))
+	if lt != "ELITE" && lt != "BOSS" {
+		return
+	}
+	sk := op.spec.Skill
+	if sk == nil || sk.Passive {
+		return
+	}
+	capSP := sk.SPCost * math.Max(1, float64(sk.MaxCharge))
+	if capSP <= 0 {
+		capSP = math.Inf(1)
+	}
+	op.sp = op.spClock.AddNumeric(op.sp, float64(cfg.ModTraitSP), capSP)
+}
+
 // logosTalent1OnAttack 是第一天赋「语汇演化」的**精确事件**（博士 2026-10-25 裁定）。
 //
 // 原文（E2 潜能 1）：「对一个目标发起攻击时，有 40% 几率额外对攻击范围内一个
@@ -141,14 +197,8 @@ func (e *enemy) logosTalent2Active() bool {
 //     范围里不够就按现有的挑。
 //  3. 结果两半：法术伤害（`atk_scale` × 当前攻击力，按目标法抗结算）＋**停顿**
 //     `sluggish` 秒（写进敌人的停顿计时器，与全局 80% 减速口径共用同一状态）。
-//
-// ⚠ 时点：只在**普通出手**里调用（`operatorsAttackMode` 每一击之后）。技能二
-// 「提喻」的锁定伤害不是普攻，不抽这一支——正文写的是"对一个目标发起攻击时"，
-// 而那一档的攻击已经被技能替换掉了。该口径登记在 `Unresolved`。
-//
-// ⚠ 模组X 的 `element_atk_scale`（若目标处于凋亡损伤爆发期间再加一段元素伤害）
-// **不在这里**：元素损伤状态机虽然存在，但没有任何战斗调用点，"爆发期间"这个
-// 条件判不出来。它是具名缺口，不是被静默跳过。
+//  4. 模组X 条件分支：若目标当前处于凋亡损伤爆发期间，额外造成 `atk * element_atk_scale`
+//     元素伤害（走 `resolveElementDamage` 按 `EpResistance` 结算）。
 func logosTalent1OnAttack(op *operator, enemies []*enemy, atk, t float64, verdict *Verdict) {
 	if op == nil || op.logosState == nil {
 		return
@@ -199,15 +249,26 @@ func logosTalent1OnAttack(op *operator, enemies []*enemy, atk, t float64, verdic
 			target.def(), target.res(), 0)
 		dmg += target.logosMagicFlat()
 		dealt := target.take(dmg, op)
-		if dealt > 0 {
+		if dealt > 0 && verdict != nil {
 			verdict.DamageDealt += dealt
+		}
+		var elemDealt float64
+		if cfg.Talent1ElementScale > 0 && logosInNecrosisBurst(target) {
+			elemDmg := resolveElementDamage(atk*cfg.Talent1ElementScale, target.spec.EpResistance)
+			elemDealt = target.take(elemDmg, op)
+			if elemDealt > 0 && verdict != nil {
+				verdict.DamageDealt += elemDealt
+			}
+		}
+		if dealt > 0 {
+			logosApplyModXEP(op, target, dealt, t)
 		}
 		// 「并使其停顿 N 秒」：取 max 续期（与全仓时限状态同一写法）。
 		// 减速比例是全局常数 80%（`sluggishSlowPct`），黑板里给的只是秒数。
 		if cfg.Talent1Sluggish > 0 {
 			target.sluggishTimer = math.Max(target.sluggishTimer, cfg.Talent1Sluggish)
 		}
-		if dealt > 0 && !target.alive() && !target.pendingReborn() {
+		if (dealt > 0 || elemDealt > 0) && !target.alive() && !target.pendingReborn() {
 			target.deathTime = t
 			if verdict != nil {
 				verdict.Events = append(verdict.Events,
@@ -294,8 +355,8 @@ func logosS1Execute(op *operator, st *LogosBattleState, enemies []*enemy, t floa
 			continue
 		}
 		st.S1Kills++
-		verdict.DamageDealt += dealt
 		if verdict != nil {
+			verdict.DamageDealt += dealt
 			verdict.Events = append(verdict.Events, Event{
 				T: t, Kind: "logos_s1_execute",
 				Who: op.spec.Name + " → " + e.spec.Name,
@@ -314,7 +375,12 @@ func logosS1Execute(op *operator, st *LogosBattleState, enemies []*enemy, t floa
 		dmg := resolveDamage(fallenHP, "MAGIC", 1.0, 0, victim.res(), 0)
 		dmg += victim.logosMagicFlat()
 		got := victim.take(dmg, op)
-		verdict.DamageDealt += got
+		if got > 0 {
+			if verdict != nil {
+				verdict.DamageDealt += got
+			}
+			logosApplyModXEP(op, victim, got, t)
+		}
 		if got > 0 && !victim.alive() && !victim.pendingReborn() {
 			victim.deathTime = t
 		}
@@ -394,7 +460,10 @@ func logosS2Tick(op *operator, st *LogosBattleState, enemies []*enemy, dt, t flo
 		got := target.take(dmg, op)
 		st.S2Ticks++
 		if got > 0 {
-			verdict.DamageDealt += got
+			if verdict != nil {
+				verdict.DamageDealt += got
+			}
+			logosApplyModXEP(op, target, got, t)
 		}
 		// 移速：`attack@move_speed` 数据里就是**每层的负比例**（-0.06），
 		// 直接相加即可（10 层 ⇒ -0.6 ⇒ 移速 40%）。乘上负号会变成加速——

@@ -408,16 +408,13 @@ func mustLogosCfg(t *testing.T, src *LogosSourceSpec) *LogosRuntimeConfig {
 	return cfg
 }
 
-// TestLogosGapsNameEveryUnconsumedMechanism 缺口必须**具名**：
-// 技能三的敌方子弹、模组X 的元素条件分支、两个模组的隐藏天赋，一个都不许被静默吞掉。
-//
-// ★ 第一天赋的概率链**不在**这一栏：V-2 裁定后它走 seed 精确抽样，
-// 所以这里还要反向断言"概率缺口已经不存在"——否则旧缺口会以"等 V-2"的名义
-// 继续把整场拒掉，而没人看得出裁定没落地。
+// TestLogosGapsNameEveryUnconsumedMechanism 逻各斯全部 4 个残余缺口闭环后：
+// 1) 技能三 + 模组Y、技能三 + 模组X 在 `logosRemainingGapsFromSpec` 下均产出 0 缺口；
+// 2) 仍保留负对照：配置解码错误、未知黑板键与未实现通用干员仍会具名拦截。
 func TestLogosGapsNameEveryUnconsumedMechanism(t *testing.T) {
 	chdirRepoRootForData(t)
 
-	// 模组Y（提供 sp 特性与 emit_count=2）+ 技能三（提供 projectile_move_scale）
+	// 正对照 1：模组Y + 技能三 ⇒ 0 缺口
 	st := &OperatorStats{
 		CharID: logosCharID, Elite: 2, Level: 60, Potential: 1,
 		Module: logosModule2ID, ModuleLevel: 3,
@@ -426,29 +423,11 @@ func TestLogosGapsNameEveryUnconsumedMechanism(t *testing.T) {
 	if err != nil {
 		t.Fatalf("buildLogosSourceSpec: %v", err)
 	}
-	gaps := logosRemainingGapsFromSpec(src, "逻各斯", 0)
-	want := map[string]bool{
-		"logos.skill3.projectile": true,
-		"logos.module.trait_sp":   true,
-	}
-	got := map[string]bool{}
-	for _, g := range gaps {
-		got[g.ID] = true
-		if g.Reason == "" {
-			t.Fatalf("缺口 %s 没有理由：缺口必须是可读的具名项", g.ID)
-		}
-		if g.ID == "logos.talent1.prob_v2" {
-			t.Fatalf("V-2 已裁定、概率链已精确抽样，不该再报这条缺口：%s", g.Reason)
-		}
-	}
-	for id := range want {
-		if !got[id] {
-			t.Fatalf("缺口 %s 没被上报；实得 %v", id, got)
-		}
+	if gaps := logosRemainingGapsFromSpec(src, "逻各斯", 0); len(gaps) != 0 {
+		t.Fatalf("模组Y + 技能三闭环后不应再有缺口，实得 %+v", gaps)
 	}
 
-	// 模组X：凋亡损伤（隐藏天赋）与「爆发期间」元素分支各一条缺口，
-	// 且**只在**装了模组X 时出现。
+	// 正对照 2：模组X + 技能三 ⇒ 0 缺口
 	stX := &OperatorStats{
 		CharID: logosCharID, Elite: 2, Level: 60, Potential: 1,
 		Module: logosModule1ID, ModuleLevel: 3,
@@ -457,20 +436,24 @@ func TestLogosGapsNameEveryUnconsumedMechanism(t *testing.T) {
 	if err != nil {
 		t.Fatalf("buildLogosSourceSpec(module X): %v", err)
 	}
-	foundEP, foundCond := false, false
-	for _, g := range logosRemainingGapsFromSpec(srcX, "逻各斯", 0) {
-		switch g.ID {
-		case "logos.module.trait_ep_damage":
-			foundEP = true
-		case "logos.talent1.element_conditional":
-			foundCond = true
-		}
+	if gaps := logosRemainingGapsFromSpec(srcX, "逻各斯", 0); len(gaps) != 0 {
+		t.Fatalf("模组X + 技能三闭环后不应再有缺口，实得 %+v", gaps)
 	}
-	if !foundEP {
-		t.Fatal("模组X 的凋亡损伤缺口没被上报")
+
+	// 负对照 1：未知黑板键仍被具名拦截
+	badKeySrc := *src
+	badKeySrc.OperatorSkill.Raw = []byte(`{"blackboard":[{"key":"atk","value":3.0},{"key":"attack@max_target","value":4},{"key":"projectile_move_scale","value":0.05},{"key":"unexpected_extra_key","value":1}]}`)
+	gaps := logosRemainingGapsFromSpec(&badKeySrc, "逻各斯", 0)
+	if len(gaps) != 1 || gaps[0].ID != "logos.unknown_key.unexpected_extra_key" {
+		t.Fatalf("未知黑板键应被具名拦截，实得 %+v", gaps)
 	}
-	if !foundCond {
-		t.Fatal("模组X 的「爆发期间元素伤害」条件分支缺口没被上报")
+
+	// 负对照 2：配置解码错误仍被拦截
+	badJSONSrc := *src
+	badJSONSrc.OperatorSkill.Raw = []byte(`{invalid`)
+	gaps = logosRemainingGapsFromSpec(&badJSONSrc, "逻各斯", 0)
+	if len(gaps) != 1 || gaps[0].ID != "logos.config.decode" {
+		t.Fatalf("配置解码错误应被具名拦截，实得 %+v", gaps)
 	}
 }
 

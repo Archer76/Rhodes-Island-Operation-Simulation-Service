@@ -4323,153 +4323,196 @@ func enemiesAttackMode(ops []*operator, enemies []*enemy, dt, t float64, spec *S
 		if times < 1 {
 			times = 1
 		}
-		// 连击逐段结算：两段的防御/法抗各减一次。把 atk 乘 2 再打一次会少减
-		// 一次防御，对高防目标能差出成倍的伤害（原版 2909-2920 的正文）。
-		// 防御/法抗取**这一刻**的数（技能给防御的，敌人打上来时就得吃到）。
-		dealt := 0.0
-		for seg := 0; seg < times; seg++ {
-			// 阿斯卡纶技能 3 命中率抽样与闪避判定（V-2 规范）
-			if op.spec.CharID == asclnCharID && op.asclnRuntime != nil {
-				isPhysical := (e.spec.DamageType == "PHYSICAL")
-				cx, cy := e.cell()
-				inRange := inCells(op.targetRange(), [2]int{cx, cy})
-				isGround := !e.spec.IsFlying
-				hit, reason := op.asclnRuntime.SampleHitChance(isPhysical, inRange, isGround)
-				if !hit {
-					// 触发未命中或闪避：结算生命回复
-					heal := op.asclnRuntime.OnEvadeOrMiss(op.maxHP())
-					if heal > 0 {
-						op.hp = math.Min(op.maxHP(), op.hp+heal)
-					}
-					if traceOn {
-						trace("ASCLN-EVADE t=%.4f op=%s reason=%s heal=%.1f hp=%.1f", t, op.spec.Name, reason, heal, op.hp)
-					}
-					continue
-				}
+		if e.blockedBy == nil && e.spec.ApplyWay == "RANGED" {
+			if logosTrySpawnEnemyProjectile(ops, e, op, t, verdict) {
+				continue
 			}
+		}
+		resolveEnemyAttackHits(e, op, ops, enemies, -1, times, e.spec.DamageType, e.rebornChargeBonus(), t, verdict)
+	}
+}
 
-			// 赤刃明霄陈第二天赋/技2闪避判定
-			if op.spec.CharID == chen3CharID && op.chen3State != nil {
-				isPhysOrMagic := (e.spec.DamageType == "PHYSICAL" || e.spec.DamageType == "MAGIC")
-				if op.chen3State.CheckAndConsumeDodgeWithRNG(isPhysOrMagic, op.ensureProbRNG()) {
-					if verdict != nil {
-						verdict.Events = append(verdict.Events, Event{
-							T: t, Kind: "chen3_dodge", Who: op.spec.Name,
-						})
-					}
-					continue
-				}
+func computeEnemyAttackATK(e *enemy, ops []*operator) float64 {
+	enemyATK := e.atk()
+	// 冻河第二天赋虚弱攻击力降低
+	for _, other := range ops {
+		if other != nil && other.spec.CharID == tockaCharID && other.tockaRuntime != nil {
+			if mod := other.tockaRuntime.EnemyAtkModifier(e.index); mod != 0 {
+				enemyATK *= (1.0 + mod)
 			}
+			break
+		}
+	}
+	// 机械师三技能虚弱光环降低敌人攻击力
+	for _, other := range ops {
+		if other != nil && other.spec.CharID == mcnistCharID && other.mcnistRuntime != nil {
+			if mod := other.mcnistRuntime.EnemyAtkModifier(e.index); mod != 0 {
+				enemyATK *= (1.0 + mod)
+			}
+			break
+		}
+	}
+	return enemyATK
+}
 
-			// 冻河第二天赋虚弱攻击力降低
-			enemyATK := e.atk()
-			for _, other := range ops {
-				if other != nil && other.spec.CharID == tockaCharID && other.tockaRuntime != nil {
-					if mod := other.tockaRuntime.EnemyAtkModifier(e.index); mod != 0 {
-						enemyATK *= (1.0 + mod)
-					}
-					break
+func resolveEnemyAttackHits(
+	e *enemy,
+	op *operator,
+	ops []*operator,
+	enemies []*enemy,
+	atkOverride float64,
+	times int,
+	dmgType string,
+	rebornBonus float64,
+	t float64,
+	verdict *Verdict,
+) {
+	if op == nil || !op.alive() {
+		return
+	}
+	if times < 1 {
+		times = 1
+	}
+	// 连击逐段结算：两段的防御/法抗各减一次。把 atk 乘 2 再打一次会少减
+	// 一次防御，对高防目标能差出成倍的伤害（原版 2909-2920 的正文）。
+	// 防御/法抗取**这一刻**的数（技能给防御的，敌人打上来时就得吃到）。
+	dealt := 0.0
+	for seg := 0; seg < times; seg++ {
+		// 阿斯卡纶技能 3 命中率抽样与闪避判定（V-2 规范）
+		if e != nil && op.spec.CharID == asclnCharID && op.asclnRuntime != nil {
+			isPhysical := (dmgType == "PHYSICAL")
+			cx, cy := e.cell()
+			inRange := inCells(op.targetRange(), [2]int{cx, cy})
+			isGround := !e.spec.IsFlying
+			hit, reason := op.asclnRuntime.SampleHitChance(isPhysical, inRange, isGround)
+			if !hit {
+				// 触发未命中或闪避：结算生命回复
+				heal := op.asclnRuntime.OnEvadeOrMiss(op.maxHP())
+				if heal > 0 {
+					op.hp = math.Min(op.maxHP(), op.hp+heal)
 				}
-			}
-			// 机械师三技能虚弱光环降低敌人攻击力
-			for _, other := range ops {
-				if other != nil && other.spec.CharID == mcnistCharID && other.mcnistRuntime != nil {
-					if mod := other.mcnistRuntime.EnemyAtkModifier(e.index); mod != 0 {
-						enemyATK *= (1.0 + mod)
-					}
-					break
+				if traceOn {
+					trace("ASCLN-EVADE t=%.4f op=%s reason=%s heal=%.1f hp=%.1f", t, op.spec.Name, reason, heal, op.hp)
 				}
+				continue
 			}
+		}
 
-			// 冻河 S1 受击响应：持有 S1 协同标记受到攻击时获得衰减屏障并眩晕攻击者
+		// 赤刃明霄陈第二天赋/技2闪避判定
+		if op.spec.CharID == chen3CharID && op.chen3State != nil {
+			isPhysOrMagic := (dmgType == "PHYSICAL" || dmgType == "MAGIC")
+			if op.chen3State.CheckAndConsumeDodgeWithRNG(isPhysOrMagic, op.ensureProbRNG()) {
+				if verdict != nil {
+					verdict.Events = append(verdict.Events, Event{
+						T: t, Kind: "chen3_dodge", Who: op.spec.Name,
+					})
+				}
+				continue
+			}
+		}
+
+		enemyATK := atkOverride
+		if enemyATK < 0 && e != nil {
+			enemyATK = computeEnemyAttackATK(e, ops)
+		}
+		if enemyATK < 0 {
+			enemyATK = 0
+		}
+
+		// 冻河 S1 受击响应：持有 S1 协同标记受到攻击时获得衰减屏障并眩晕攻击者
+		if e != nil {
 			for _, other := range ops {
 				if other != nil && other.spec.CharID == tockaCharID && other.tockaRuntime != nil {
 					other.tockaRuntime.HandleAllyDamaged(op, e, other, ops)
 					break
 				}
 			}
+		}
 
-			// 国度（char_4246_dminon）技能三「无人之国度」受击响应
-			if !e.spec.IsFlying {
-				for _, other := range ops {
-					if other != nil && other.spec.CharID == dminonCharID && other.dminonRuntime != nil && other.alive() {
-						dminonRt := other.dminonRuntime
-						opCell := [2]int{int(math.RoundToEven(op.cell[0])), int(math.RoundToEven(op.cell[1]))}
-						if dminonRt.SkillActive && dminonRt.Config.Slot == 3 && dminonRt.IsOnRealm(opCell) {
-							ecell := [2]int{int(math.RoundToEven(e.position[0])), int(math.RoundToEven(e.position[1]))}
-							if _, ok := dminonRt.TryS3Counter(ecell); ok {
-								counterDmg := other.atk() * dminonRt.Config.S3AoeAtkScale
-								def := e.def()
-								actualCounterDmg := math.Max(counterDmg*0.05, counterDmg-def)
-								dealtCounter := e.take(actualCounterDmg, other)
-								dminonRt.TotalCounterDamage += dealtCounter
+		// 国度（char_4246_dminon）技能三「无人之国度」受击响应
+		if e != nil && e.alive() && !e.spec.IsFlying {
+			for _, other := range ops {
+				if other != nil && other.spec.CharID == dminonCharID && other.dminonRuntime != nil && other.alive() {
+					dminonRt := other.dminonRuntime
+					opCell := [2]int{int(math.RoundToEven(op.cell[0])), int(math.RoundToEven(op.cell[1]))}
+					if dminonRt.SkillActive && dminonRt.Config.Slot == 3 && dminonRt.IsOnRealm(opCell) {
+						ecell := [2]int{int(math.RoundToEven(e.position[0])), int(math.RoundToEven(e.position[1]))}
+						if _, ok := dminonRt.TryS3Counter(ecell); ok {
+							counterDmg := other.atk() * dminonRt.Config.S3AoeAtkScale
+							def := e.def()
+							actualCounterDmg := math.Max(counterDmg*0.05, counterDmg-def)
+							dealtCounter := e.take(actualCounterDmg, other)
+							dminonRt.TotalCounterDamage += dealtCounter
+							if verdict != nil {
 								verdict.DamageDealt += dealtCounter
-								if !e.alive() && verdict != nil {
+								if !e.alive() {
 									verdict.Kills++
 									verdict.Events = append(verdict.Events, Event{
 										T: t, Kind: "kill", Who: e.spec.Name + " (无人之国度反击)",
 									})
 								}
-								if verdict != nil {
-									verdict.Events = append(verdict.Events, Event{
-										T: t, Kind: "dminon_s3_counter", Who: other.spec.Name,
-									})
-								}
+								verdict.Events = append(verdict.Events, Event{
+									T: t, Kind: "dminon_s3_counter", Who: other.spec.Name,
+								})
 							}
 						}
-						break
 					}
+					break
 				}
 			}
+		}
 
-			dmg := resolveDamage(enemyATK, e.spec.DamageType, 1.0,
-				op.defense(), op.res(), op.dodgeVs(e.spec.DamageType))
-			// 塔露拉技能二「阂断骤雪」受击减伤与反击吸血
-			if op.spec.CharID == oxiCharID && op.oxiRuntime != nil && op.oxiRuntime.Config != nil && op.oxiRuntime.Config.Slot == 2 {
-				dmg = op.oxiRuntime.OnTakeDamage(t, e, dmg, op, enemies, verdict)
-			}
-			// 圣聆初雪第二天赋受击反击寒冷
-			if op.spec.CharID == sbell2CharID && op.sbell2Runtime != nil {
-				op.sbell2Runtime.OnTakeDamage(e, true)
-			}
-			dealt += op.take(dmg)
-			if traceOn {
-				// `ecell` 不是装饰：同一个名字的敌人有好几只（HS-EX-8 上「勿玷」
-				// 一度同时有六七只），只记名字会把它们全归到同一个键上，于是
-				// "某一只多打了一笔"从痕迹上根本看不出来——对拍时两边笔数不同
-				// 却找不到是哪一只，只能干猜。同一族痕迹（SKILLATK）早就带了它，
-				// 这里补齐。
-				cx, cy := e.cell()
-				trace("ENEMYATK t=%.4f enemy=%s ecell=%d,%d atk=%.1f target=%s seg=%d/%d dmg=%.3f",
-					t, e.spec.Name, cx, cy, enemyATK, op.spec.Name, seg+1, times, dmg)
-			}
-			if !op.alive() {
-				op.deathTime = t
+		dmg := resolveDamage(enemyATK, dmgType, 1.0,
+			op.defense(), op.res(), op.dodgeVs(dmgType))
+		// 塔露拉技能二「阂断骤雪」受击减伤与反击吸血
+		if op.spec.CharID == oxiCharID && op.oxiRuntime != nil && op.oxiRuntime.Config != nil && op.oxiRuntime.Config.Slot == 2 {
+			dmg = op.oxiRuntime.OnTakeDamage(t, e, dmg, op, enemies, verdict)
+		}
+		// 圣聆初雪第二天赋受击反击寒冷
+		if op.spec.CharID == sbell2CharID && op.sbell2Runtime != nil {
+			op.sbell2Runtime.OnTakeDamage(e, true)
+		}
+		dealt += op.take(dmg)
+		if traceOn && e != nil {
+			// `ecell` 不是装饰：同一个名字的敌人有好几只（HS-EX-8 上「勿玷」
+			// 一度同时有六七只），只记名字会把它们全归到同一个键上，于是
+			// "某一只多打了一笔"从痕迹上根本看不出来——对拍时两边笔数不同
+			// 却找不到是哪一只，只能干猜。同一族痕迹（SKILLATK）早就带了它，
+			// 这里补齐。
+			cx, cy := e.cell()
+			trace("ENEMYATK t=%.4f enemy=%s ecell=%d,%d atk=%.1f target=%s seg=%d/%d dmg=%.3f",
+				t, e.spec.Name, cx, cy, enemyATK, op.spec.Name, seg+1, times, dmg)
+		}
+		if !op.alive() {
+			op.deathTime = t
+			if verdict != nil {
 				verdict.Events = append(verdict.Events,
 					Event{T: t, Kind: "death", Who: op.spec.Name})
-				break
 			}
+			break
 		}
-		// 受击回复的技力：这一下**真的掉血了**才回（原版 3301-3306）
-		spOnHit(op, dealt)
+	}
+	// 受击回复的技力：这一下**真的掉血了**才回（原版 3301-3306）
+	spOnHit(op, dealt)
 
-		// 【怀黍离】重生后的普攻附加伤害（瘴 / 鄙瘴）：「普通攻击附加攻击力
-		// (10×充能层数)%的无途径法术普通伤害」（原版 3447-3465）。
-		//
-		// 「无途径」= 不受攻击方式/途径影响，所以这里独立结算：攻击力 × 比例
-		// × 层数，**按法术算**（吃目标法抗），并同样吃闪避期望。
-		// ⚠ 它是**附加**在普攻上的，不是替代——上面那次已经结算完了。
-		if bonus := e.rebornChargeBonus(); bonus > 0.0 && op.alive() {
-			extra := resolveDamage(bonus, "MAGIC", 1.0, op.defense(), op.res(),
-				op.dodgeVs("MAGIC"))
-			dmg := op.take(extra)
-			if traceOn {
-				trace("ENEMYATK-BONUS t=%.4f enemy=%s target=%s bonus=%.3f dmg=%.3f",
-					t, e.spec.Name, op.spec.Name, bonus, dmg)
-			}
-			spOnHit(op, dmg)
-			if !op.alive() {
-				op.deathTime = t
+	// 【怀黍离】重生后的普攻附加伤害（瘴 / 鄙瘴）：「普通攻击附加攻击力
+	// (10×充能层数)%的无途径法术普通伤害」（原版 3447-3465）。
+	//
+	// 「无途径」= 不受攻击方式/途径影响，所以这里独立结算：攻击力 × 比例
+	// × 层数，**按法术算**（吃目标法抗），并同样吃闪避期望。
+	// ⚠ 它是**附加**在普攻上的，不是替代——上面那次已经结算完了。
+	if rebornBonus > 0.0 && op.alive() {
+		extra := resolveDamage(rebornBonus, "MAGIC", 1.0, op.defense(), op.res(),
+			op.dodgeVs("MAGIC"))
+		dmg := op.take(extra)
+		if traceOn && e != nil {
+			trace("ENEMYATK-BONUS t=%.4f enemy=%s target=%s bonus=%.3f dmg=%.3f",
+				t, e.spec.Name, op.spec.Name, rebornBonus, dmg)
+		}
+		spOnHit(op, dmg)
+		if !op.alive() {
+			op.deathTime = t
+			if verdict != nil {
 				verdict.Events = append(verdict.Events,
 					Event{T: t, Kind: "death", Who: op.spec.Name})
 			}

@@ -304,12 +304,10 @@ func attachLogosSkillRange(spec *LogosSourceSpec, direction string, pos [2]int) 
 // 离散事件（`logosTalent1OnAttack`），因此不再有概率缺口。
 // 原来那条 `logos.talent1.prob_v2`（"在等 V-2 裁定"）随裁定一起撤销。
 //
-// 仍然具名上报的是**另外三类**，它们都不是概率问题：
-//
-//   - 技能三的 `projectile_move_scale`（敌方子弹减速/清空）：本仓没有敌方弹道实体；
-//   - 模组X 的 `element_atk_scale`：需要"目标处于凋亡损伤爆发期间"，而元素损伤
-//     没有战斗调用点，这个条件判不出来；
-//   - 两个模组的隐藏天赋：元素损伤未接线、敌人没有精英/领袖分类。
+// 其余四条闭环缺口（技能三敌方弹道 `logos.skill3.projectile`、模组X 元素条件分支
+// `logos.talent1.element_conditional`、模组X 凋亡损伤 `logos.module.trait_ep_damage`、
+// 模组Y 精英/领袖回技力 `logos.module.trait_sp`）均已接入主战斗循环，
+// 仅保留配置解码错误与未知黑板键审计。
 func logosRemainingGapsFromSpec(source *LogosSourceSpec, opName string, instance int) []mechanisms.Gap {
 	if source == nil {
 		return nil
@@ -337,31 +335,5 @@ func logosRemainingGapsFromSpec(source *LogosSourceSpec, opName string, instance
 			"逻各斯的该黑板键没有运行期消费者；未消费即具名登记，不作静默忽略")
 	}
 
-	// 技能三：敌方子弹减速/清空没有落点。
-	if cfg.Slot == 3 && cfg.S3ProjectileMoveScale > 0 {
-		add("logos.skill3.projectile", "skill", "projectile_move_scale",
-			"技能三「延异视阈」的「使范围内敌方子弹飞行速度大幅降低、技能结束时全部清除」未建模："+
-				"本仓没有敌方弹道实体，该键没有落点")
-	}
-
-	// 第一天赋的**元素条件分支**（只有模组X 会给这个键）：
-	// 概率那一半已精确建模，这一半缺的是"凋亡损伤爆发期间"这个状态。
-	if cfg.Talent1ElementScale > 0 {
-		add("logos.talent1.element_conditional", "talent", "element_atk_scale",
-			"第一天赋（模组X 改写）的「若该随机目标处于凋亡损伤爆发期间则同时造成元素伤害」未建模："+
-				"元素损伤状态机存在但没有战斗调用点，判不出「爆发期间」这个条件；概率那一半已按 seed 精确抽样")
-	}
-
-	// 模组隐藏天赋各自的落点缺口。
-	if cfg.ModTraitEPDamageRatio > 0 {
-		add("logos.module.trait_ep_damage", "module", "ep_damage_ratio",
-			"模组「来自河谷的笔盒」的隐藏天赋「造成法术伤害时附带 N% 的凋亡损伤」未接线："+
-				"元素损伤状态机（`element.go`）已存在但尚无战斗调用点，本档不冒充已消费")
-	}
-	if cfg.ModTraitSP != 0 {
-		add("logos.module.trait_sp", "module", "sp",
-			"模组「《语义范式百科》」的「普通攻击命中精英或领袖敌人时获得 N 点技力」未接线："+
-				"敌人规格里没有精英/领袖分类字段，找不到判据")
-	}
 	return gaps
 }

@@ -1226,6 +1226,8 @@ func buildOperatorOutWithInputs(r DeployRow, covered map[string]int, healMode st
 		gaps = entelechiaRemainingGapsFromSpec(out.EntelechiaSource, out.Name, r.PlanIdx, skillActivates)
 	} else if out.LingSource != nil && out.LingSource.ConsumerImplemented {
 		gaps = lingRemainingGapsFromSpec(out.LingSource, out.Name, r.PlanIdx)
+	} else if out.LogosSource != nil && out.LogosSource.ConsumerImplemented {
+		gaps = logosRemainingGapsFromSpec(out.LogosSource, out.Name, r.PlanIdx)
 	} else {
 		gaps, err = operatorMechanismGapsWithInputs(r, st, talents, inputs)
 		if err != nil {
