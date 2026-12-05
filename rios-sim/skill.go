@@ -188,6 +188,10 @@ func skillTickMode(ops []*operator, dt, t float64, spec *Spec, cost *float64, ve
 		if op.spec.CharID == asclnCharID && op.asclnRuntime != nil && op.asclnRuntime.Config != nil && op.asclnRuntime.Config.Slot == 1 {
 			want = false
 		}
+		// 隐德来希 S1「玫影觅迹」为攻击回复强击技能，仅在出手时消费技力并触发 2 连击。
+		if op.spec.CharID == entelechiaCharID && op.entelechiaRuntime != nil && op.entelechiaRuntime.Slot == 1 {
+			want = false
+		}
 		if ready && want {
 			activate(op, t, spec, cost, verdict, false)
 		}

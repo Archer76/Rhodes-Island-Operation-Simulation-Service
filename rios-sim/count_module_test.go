@@ -97,7 +97,7 @@ func TestCountModuleProductionExactContextAndRemainingGaps(t *testing.T) {
 			if op.Active.AttackTiming.BaseAttackTime != wantBAT || op.Active.AttackTiming.ASPD != op.AttackTiming.ASPD+mods.AttackSpeed || op.Active.Interval != timingInterval(op.Active.AttackTiming, 0) {
 				t.Fatal("active raw context dropped/double-counted module or skill ASPD")
 			}
-			if ml == 1 {
+			if ml == 1 && id.char != "char_4010_etlchi" {
 				requireSemanticGap(t, op.Placeholders, "module.conditional_attack_speed", id.module)
 				spec := deploymentPrimitiveSpec(1)
 				spec.Operators = []OperatorSpec{op}
@@ -107,7 +107,7 @@ func TestCountModuleProductionExactContextAndRemainingGaps(t *testing.T) {
 					t.Fatal("partial source/unknown enemy bypassed")
 				}
 			} else {
-				// Production mod 2/3 populates *SourceSpec (ConsumerImplemented=true);
+				// Production mod 2/3 (and Entelechia mod 1) populates *SourceSpec (ConsumerImplemented=true);
 				// omitting count visibility or stripping *SourceSpec still triggers IncompleteError.
 				rawOp := op
 				rawOp.SakikoSource = nil

@@ -38,7 +38,7 @@ func newEntelechiaStealStore(o *operator) (*entelechiaStealStore, error) {
 	if e != nil || r == nil || !reflect.DeepEqual(r, p) {
 		return nil, fmt.Errorf("萃血偷取来源载荷不一致")
 	}
-	if o.spec.Active != nil || !o.alive() || !validEntelechiaHP(o.spec.MaxHP, o.hp) {
+	if (o.spec.Active != nil && o.spec.Active.MaxHP != nil) || !o.alive() || !validEntelechiaHP(o.spec.MaxHP, o.hp) {
 		return nil, fmt.Errorf("萃血偷取其它生命上限通道或来源状态未覆盖")
 	}
 	return &entelechiaStealStore{owner: o, source: r, base: o.spec.MaxHP, expected: o.spec.MaxHP, targets: map[*enemy]entelechiaStealTarget{}}, nil
@@ -62,7 +62,7 @@ func (s *entelechiaStealStore) beforeDamage(t float64, target *enemy, class ente
 	if class != entelechiaStealEligible {
 		return 0, nil
 	}
-	if !exclusive || s.owner.spec.Active != nil || s.owner.spec.MaxHP != s.expected {
+	if !exclusive || (s.owner.spec.Active != nil && s.owner.spec.Active.MaxHP != nil) || s.owner.spec.MaxHP != s.expected {
 		return 0, fmt.Errorf("萃血偷取多来源或其它上限通道未覆盖")
 	}
 	if target == nil || !target.alive() {
