@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 )
 
 // UlpiaRuntimeConfig 把乌尔比安的全部黑板键解析为强类型字段。
@@ -24,6 +25,7 @@ type UlpiaRuntimeConfig struct {
 	Talent2AbyssalMaxStack  int     `json:"talent2_abyssal_max_stack"`  // ulpia_t_1[abyssal].max_stack_cnt: 9 / 10
 	Talent2ModAddBlockCnt   int     `json:"talent2_mod_add_block_cnt"`  // block_cnt: 1 (模组Y2/Y3)
 	Talent2ModAddBlockStack int     `json:"talent2_mod_add_block_stack"`// add_block_cnt_stack_cnt: 9 (模组Y2/Y3)
+	Talent2OnAnyAbyssalKill bool    `json:"talent2_on_any_abyssal_kill"` // 模组Y2/Y3：场上任意【深海猎人】击倒均叠层
 
 	// ---- 模组特性覆写 ----
 	ModTraitHealScale   float64 `json:"mod_trait_heal_scale"`   // 模组X: 受治疗效果提升 (1.2)
@@ -166,9 +168,10 @@ func decodeUlpiaRuntimeConfig(s *UlpiaSourceSpec) (*UlpiaRuntimeConfig, error) {
 
 	for _, candRaw := range s.ModuleCandidates {
 		var cand struct {
-			TalentIndex int             `json:"talentIndex"`
-			Name        string          `json:"name"`
-			Blackboard  json.RawMessage `json:"blackboard"`
+			TalentIndex        int             `json:"talentIndex"`
+			Name               string          `json:"name"`
+			UpgradeDescription string          `json:"upgradeDescription"`
+			Blackboard         json.RawMessage `json:"blackboard"`
 		}
 		if err := json.Unmarshal(candRaw, &cand); err != nil {
 			continue
@@ -225,6 +228,9 @@ func decodeUlpiaRuntimeConfig(s *UlpiaSourceSpec) (*UlpiaRuntimeConfig, error) {
 			}
 			if v, ok := nums["add_block_cnt_stack_cnt"]; ok {
 				cfg.Talent2ModAddBlockStack = int(v)
+			}
+			if strings.Contains(cand.UpgradeDescription, "【深海猎人】每次击倒") || cfg.Talent2ModAddBlockCnt > 0 {
+				cfg.Talent2OnAnyAbyssalKill = true
 			}
 			cfg.auditBlackboard(nums, strs, used)
 		}

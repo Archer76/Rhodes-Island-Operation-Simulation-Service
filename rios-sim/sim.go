@@ -371,6 +371,14 @@ func (e *enemy) rebornChargeBonus() float64 {
 // 这件事**有名字**——写成裸 0 会让下一个人以为这里漏了。
 func (e *enemy) dodgeVs(string) float64 { return 0 }
 
+func (e *enemy) p3rImmune(slot string) bool {
+	if e == nil || e.spec.P3RArmed == nil || !*e.spec.P3RArmed || len(e.spec.P3R) == 0 {
+		return false
+	}
+	aff, ok := e.spec.P3R[slot]
+	return ok && (aff == 2 || aff == 3)
+}
+
 // summonFrom 是**机制造出来的敌人**（天桩链的甲/乙/天标）。
 //
 // 与出怪表里的敌人共用同一个 `enemy` 结构，只有两点不同：
@@ -635,7 +643,9 @@ type operator struct {
 	logosState *LogosBattleState
 
 	// ---- 乌尔比安（char_4145_ulpia）机制状态
-	ulpiaState *UlpiaBattleState
+	ulpiaState     *UlpiaBattleState
+	ulpiaAuraMaxHP float64
+	ulpiaAuraAtk   float64
 
 	// ---- 阿斯卡纶（char_4132_ascln）机制状态
 	asclnRuntime *AsclnRuntime
@@ -3489,38 +3499,45 @@ func operatorsAttackMode(ops []*operator, enemies []*enemy, dt, t float64, spec 
 						break
 					}
 				}
-				dmg := resolveDamage(atkBase, dmgType, hitScale,
-					targetDEF, targetRES, effectiveDodge)
-				// 连击的 `ComboDamageScale` **乘在这里**：原版是
-				// `self._damage_enemy(target, dmg.final * combo_dmg_scale, ...)`
-				// （`sim.py:4135`），也就是**算完防御/法抗之后**再整笔缩放。
-				// 乘进 `hitScale`（结算之前）会得到完全不同的数——那是法抗/
-				// 防御也一起被缩放，症状是"伤害偏低且随目标防御变化"。
-				dmg *= comboDmgScale
-				// 提丰模组 Y：远距离伤害加成（最高 12%）
-				if op.spec.CharID == typhonCharID && op.typhonRuntime != nil {
-					dmg *= op.typhonRuntime.CheckModY([2]float64{float64(op.cell[0]), float64(op.cell[1])}, target.position)
+				var dmg float64
+				usedType := dmgType
+				if op.spec.CharID == chen3CharID && op.chen3State != nil && op.chen3State.Config.Talent1Weak {
+					dmg, usedType = chen3ResolveWeaknessDamage(atkBase, hitScale, comboDmgScale, target, targetDEF, targetRES, target.dodgeVs("PHYSICAL"), target.dodgeVs("MAGIC"))
+				} else {
+					dmg = resolveDamage(atkBase, dmgType, hitScale,
+						targetDEF, targetRES, effectiveDodge)
+					// 连击的 `ComboDamageScale` **乘在这里**：原版是
+					// `self._damage_enemy(target, dmg.final * combo_dmg_scale, ...)`
+					// （`sim.py:4135`），也就是**算完防御/法抗之后**再整笔缩放。
+					// 乘进 `hitScale`（结算之前）会得到完全不同的数——那是法抗/
+					// 防御也一起被缩放，症状是"伤害偏低且随目标防御变化"。
+					dmg *= comboDmgScale
+					// 提丰模组 Y：远距离伤害加成（最高 12%）
+					if op.spec.CharID == typhonCharID && op.typhonRuntime != nil {
+						dmg *= op.typhonRuntime.CheckModY([2]float64{float64(op.cell[0]), float64(op.cell[1])}, target.position)
+					}
+					// 乌尔比安模组Y：对被阻挡的敌人造成的伤害提升至 damage_scale (1.1) 倍
+					if op.spec.CharID == ulpiaCharID && op.ulpiaState != nil {
+						dmg *= op.ulpiaDamageScale(target)
+					}
+					// 塔露拉（char_4247_oxi）：第一天赋法术增伤
+					if op.spec.CharID == oxiCharID && op.oxiRuntime != nil {
+						dmg *= op.oxiRuntime.GetArcaneDamageMultiplier()
+					}
+					// 圣聆初雪（char_1046_sbell2）：模组 Y 范围内敌人越多伤害越高
+					if op.spec.CharID == sbell2CharID && op.sbell2Runtime != nil {
+						dmg *= op.sbell2Runtime.DamageMultiplier(len(targets))
+					}
+					//: 逻各斯天赋二「剜魂具辞」的另一半：「受到的法术伤害提高 N 点」。
+					//: 它是**平坦值**，加在防御/法抗结算**之后**（正文说的是"受到的
+					//: 法术伤害"，不是"法术攻击力"）。加在结算之前会顺带被法抗削一遍，
+					//: 症状是"对高法抗目标这条天赋几乎不生效"。
+					if dmgType == "MAGIC" {
+						dmg += target.logosMagicFlat()
+						dmg = applyEnemyMagicFragile(target, dmgType, dmg)
+					}
 				}
-				// 乌尔比安模组Y：对被阻挡的敌人造成的伤害提升至 damage_scale (1.1) 倍
-				if op.spec.CharID == ulpiaCharID && op.ulpiaState != nil {
-					dmg *= op.ulpiaDamageScale(target)
-				}
-				// 塔露拉（char_4247_oxi）：第一天赋法术增伤
-				if op.spec.CharID == oxiCharID && op.oxiRuntime != nil {
-					dmg *= op.oxiRuntime.GetArcaneDamageMultiplier()
-				}
-				// 圣聆初雪（char_1046_sbell2）：模组 Y 范围内敌人越多伤害越高
-				if op.spec.CharID == sbell2CharID && op.sbell2Runtime != nil {
-					dmg *= op.sbell2Runtime.DamageMultiplier(len(targets))
-				}
-				//: 逻各斯天赋二「剜魂具辞」的另一半：「受到的法术伤害提高 N 点」。
-				//: 它是**平坦值**，加在防御/法抗结算**之后**（正文说的是"受到的
-				//: 法术伤害"，不是"法术攻击力"）。加在结算之前会顺带被法抗削一遍，
-				//: 症状是"对高法抗目标这条天赋几乎不生效"。
-				if dmgType == "MAGIC" {
-					dmg += target.logosMagicFlat()
-					dmg = applyEnemyMagicFragile(target, dmgType, dmg)
-				}
+				_ = usedType
 				targetInvincible := target.invincible || (target.sim != nil && target.sim.time != nil && *target.sim.time < target.invincibleUntil)
 				if op.spec.CharID == "char_4010_etlchi" && op.entelechiaSteal != nil && !targetInvincible && dmg > 0 {
 					_, _ = op.entelechiaSteal.beforeDamage(t, target, entelechiaStealEligible, true)
@@ -4483,7 +4500,7 @@ func (o *operator) hasCamouflage() bool {
 
 // enemyTarget 敌人该打谁（`_enemy_target`，sim.py 2851）。
 //
-// ① 挡住自己的干员最优先；② 否则射程内**最后部署**的那一个（不是最近的）。
+// ① 挡住自己的干员最优先；② 否则射程内嘲讽等级最高且**最后部署**的那一个（同嘲讽值下后下优先）。
 func enemyTarget(e *enemy, ops []*operator, ranged bool) *operator {
 	if e.blockedBy != nil && e.blockedBy.alive() {
 		return e.blockedBy
@@ -4493,13 +4510,18 @@ func enemyTarget(e *enemy, ops []*operator, ranged bool) *operator {
 		return nil
 	}
 	var picked *operator
+	bestTaunt := math.Inf(-1)
 	for _, op := range ops { // 列表顺序 = 部署顺序，越靠后越晚
 		if !op.alive() || (op.hasCamouflage() && camouflageBlocks(selProjectile, false)) {
 			continue
 		}
 		if num.Hypot(e.position[0]-op.cell[0], e.position[1]-op.cell[1]) <=
 			e.spec.AttackRange {
-			picked = op
+			tl := op.tauntLevel()
+			if picked == nil || tl >= bestTaunt {
+				picked = op
+				bestTaunt = tl
+			}
 		}
 	}
 	return picked
@@ -4510,9 +4532,23 @@ func resolve(enemies []*enemy, cost *float64, life *int, t float64,
 	verdict *Verdict) {
 	for _, e := range enemies {
 		if e.hp <= 0 && !e.leaked && !e.costAwarded {
-			// 乌尔比安天赋二「血脉的哺养」：击倒敌人时叠加层数
-			if e.lastHitBy != nil && e.lastHitBy.spec.CharID == ulpiaCharID && e.lastHitBy.ulpiaState != nil {
-				ulpiaTalent2OnKill(e.lastHitBy, e, t, verdict)
+			// 乌尔比安天赋二「血脉的哺养」：击倒敌人时叠加层数（Mod Y Lv2/3 下任意【深海猎人】击倒均叠加）
+			if e.lastHitBy != nil {
+				if e.lastHitBy.spec.CharID == ulpiaCharID && e.lastHitBy.ulpiaState != nil {
+					ulpiaTalent2OnKill(e.lastHitBy, e, t, verdict)
+					if e.lastHitBy.sim != nil && e.lastHitBy.sim.ops != nil {
+						ulpiaRefreshAbyssalAura(*e.lastHitBy.sim.ops)
+					}
+				} else if e.lastHitBy.spec.GroupID == "abyssal" && e.lastHitBy.sim != nil && e.lastHitBy.sim.ops != nil {
+					ops := *e.lastHitBy.sim.ops
+					for _, u := range ops {
+						if u != nil && u.spec.CharID == ulpiaCharID && u.ulpiaState != nil && u.alive() &&
+							u.ulpiaState.Config != nil && u.ulpiaState.Config.Talent2OnAnyAbyssalKill {
+							ulpiaTalent2OnKill(u, e, t, verdict)
+						}
+					}
+					ulpiaRefreshAbyssalAura(ops)
+				}
 			}
 			//: 两笔账**分开算、都要加**：
 			//:   ① 敌人自己的 `kill_cost`（敌方天赋 `Talent1.cost`，`enemy_derive.go` 读的）；

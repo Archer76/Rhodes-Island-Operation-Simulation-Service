@@ -253,7 +253,7 @@ func asclnBuildSpecForTest(t *testing.T, pos [2]int, dir string, skill int, maxT
 // TestAsclnProductionT2HighgroundPrecomputeAndInterval 验证生产 BuildSpecFull 路径下：
 // 1. 四邻高台判定在构建阶段预计算进 AsclnSource，OnDeploy 不依赖 spec.Stage 读盘；
 // 2. T2 常驻攻速不重复计算，四邻有高台时准确叠加 +6 攻速；
-// 3. S3 的 -1.5s 基础攻击间隔与 y-10 范围生效，且 taunt_level 具名进 Gap。
+// 3. S3 的 -1.5s 基础攻击间隔与 y-10 范围生效，且 taunt_level 闭环释放后不再上报 ascln.skill3.taunt_level。
 func TestAsclnProductionT2HighgroundPrecomputeAndInterval(t *testing.T) {
 	// [2,2] 在 main_01-07 上相邻 [2,1] 与 [1,2] 均为 HIGHLAND
 	_, specHigh := asclnBuildSpecForTest(t, [2]int{2, 2}, "Right", 3, 60.0)
@@ -262,19 +262,15 @@ func TestAsclnProductionT2HighgroundPrecomputeAndInterval(t *testing.T) {
 		t.Fatalf("expected AdjacentHighground=true at [2,2], got %+v", opHighSpec.AsclnSource)
 	}
 
-	// 验证 S3 taunt_level 在 asclnRemainingGapsFromSpec 具名上报
+	// 验证 S3 taunt_level 已闭环释放，不再上报 ascln.skill3.taunt_level
 	opHighSpecNoPlaceholders := opHighSpec
 	opHighSpecNoPlaceholders.Placeholders = nil
 	s3Spec := Spec{Operators: []OperatorSpec{opHighSpecNoPlaceholders}}
 	s3Gaps := specMechanismGaps(&s3Spec)
-	foundTauntGap := false
 	for _, g := range s3Gaps {
 		if g.ID == "ascln.skill3.taunt_level" {
-			foundTauntGap = true
+			t.Fatalf("expected ascln.skill3.taunt_level gap to be released, got %+v", s3Gaps)
 		}
-	}
-	if !foundTauntGap {
-		t.Fatalf("expected ascln.skill3.taunt_level gap in S3, got %+v", s3Gaps)
 	}
 
 	// 清空 specHigh.Stage 验证 OnDeploy 零读盘也能还原 AdjacentHighground
@@ -462,5 +458,88 @@ func TestAsclnProductionS2CorpseExplosionEndToEnd(t *testing.T) {
 	// 旁观靶距 (6,3) 为 1.1 <= 1.3，尸爆给它挂上 1 层 T1 DoT (10% * 2.3*ATK ≈ 230+/s * 9s ≈ 2000+)
 	if v.DamageDealt < 1500.0 {
 		t.Fatalf("expected bystander outside attack range to take T1 DoT from S2 corpse explosion (DamageDealt=%f)", v.DamageDealt)
+	}
+}
+
+// TestAsclnS3TauntPriorityEndToEnd 验证阿斯卡纶 S3「降临」嘲讽等级选靶优先级与退技恢复：
+// 1. 常态下伏击客基础嘲讽值为 -1，远程敌人优先攻击射程内 0 嘲讽友方（即便友方早于或晚于阿斯卡纶部署）；
+// 2. 开启 S3 后嘲讽值变为 -1 + 2 = +1，远程敌人改打阿斯卡纶，保护后部署的残血友方不被集火；
+// 3. S3 主动关闭或结束后嘲讽值恢复为 -1，远程敌人重新选靶攻击 0 嘲讽友方。
+func TestAsclnS3TauntPriorityEndToEnd(t *testing.T) {
+	_, spec := asclnBuildSpecForTest(t, [2]int{4, 3}, "Right", 3, 15.0)
+	asclnSpec := spec.Operators[0]
+	asclnSpec.Placeholders = nil
+	asclnSpec.Skill.AutoTrigger = false
+	asclnSpec.Skill.InitSP = asclnSpec.Skill.SPCost
+
+	// 1. 直接核对 enemyTarget 选靶优先级（阿斯卡纶早于友方部署）
+	asclnOp := &operator{spec: asclnSpec, hp: asclnSpec.MaxHP, cell: [2]float64{4, 3}}
+	if err := (asclnHandler{}).OnDeploy(asclnOp, &spec, 0, &Verdict{}); err != nil {
+		t.Fatalf("OnDeploy failed: %v", err)
+	}
+	allyOp := &operator{
+		spec: OperatorSpec{Name: "普通干员", CharID: "dummy_ally", Cell: [2]int{3, 3}, MaxHP: 550, ATK: 0, BlockCnt: 1, DamageType: "PHYSICAL"},
+		hp:   550, cell: [2]float64{3, 3},
+	}
+	ranged := &enemy{
+		index: 1, hp: 1e6, position: [2]float64{6, 3},
+		spec: SpawnSpec{Name: "远程狙击", ApplyWay: "RANGED", AttackRange: 5.0, ATK: 100},
+	}
+	ops := []*operator{asclnOp, allyOp}
+	if got := asclnOp.tauntLevel(); got != -1 {
+		t.Fatalf("idle Ascalon tauntLevel expected -1, got %v", got)
+	}
+	if tgt := enemyTarget(ranged, ops, true); tgt != allyOp {
+		t.Fatalf("idle enemyTarget expected allyOp (taunt 0 > -1), got %v", tgt)
+	}
+	asclnOp.skillActive = true
+	if got := asclnOp.tauntLevel(); got != 1 {
+		t.Fatalf("S3 active Ascalon tauntLevel expected 1 (-1+2), got %v", got)
+	}
+	if tgt := enemyTarget(ranged, ops, true); tgt != asclnOp {
+		t.Fatalf("S3 active enemyTarget expected asclnOp (taunt 1 > 0 over later-deployed ally), got %v", tgt)
+	}
+	asclnOp.skillActive = false
+	if tgt := enemyTarget(ranged, ops, true); tgt != allyOp {
+		t.Fatalf("post-S3 enemyTarget expected revert to allyOp, got %v", tgt)
+	}
+
+	// 2. 端到端主循环验证：
+	//    t=0.0 部署阿斯卡纶，t=0.5 部署残血友方（MaxHP=550，DEF=0）；
+	//    远程怪（ATK=100，Interval=1.0）于 t=0.0 出现在 (6,3)，t=1,2,3,4 共打中友方 4 下（剩 150 HP）；
+	//    t=4.5 开启阿斯卡纶 S3 至 t=9.5 关技：期间远程怪全部改打阿斯卡纶，友方存活；
+	//    t=9.5 关技恢复后，远程怪改回打友方并在 t>=10.0 击杀友方。
+	e2eSpec := Spec{
+		FPS:           30,
+		MaxTime:       15.0,
+		Life:          3,
+		CostInit:      99,
+		RangedEnemies: true,
+		Operators:     []OperatorSpec{asclnSpec, allyOp.spec},
+		Deploys: []DeploySpec{
+			{Time: 0.0, CharID: asclnCharID, Index: 0, AutoSkill: false},
+			{Time: 0.5, CharID: "dummy_ally", Index: 1, AutoSkill: false},
+		},
+		SkillUses:  []SkillUseSpec{{Time: 4.5, Cell: [2]int{4, 3}}},
+		SkillStops: []SkillStopSpec{{Time: 9.5, Operator: asclnSpec.Name}},
+		Spawns: []SpawnSpec{{
+			EnemyID: "ranged_sniper", Name: "远程测试手", Time: 0.0, HP: 1e6, ATK: 100, DEF: 0, RES: 0,
+			DamageType: "PHYSICAL", ApplyWay: "RANGED", AttackRange: 5.0, Interval: 1.0, Weight: 1, MoveSpeed: 0,
+			Legs:            []LegSpec{{Kind: "static", Points: [][2]float64{{6, 3}}}},
+			CountVisibility: &CountVisibility{Hidden: false, Camouflage: false},
+		}},
+	}
+	v, err := runSimContext(context.Background(), &e2eSpec)
+	if err != nil {
+		t.Fatalf("runSimContext Ascalon S3 taunt E2E failed: %v", err)
+	}
+	allyDeathTime := -1.0
+	for _, ev := range v.Events {
+		if ev.Kind == "death" && ev.Who == "普通干员" {
+			allyDeathTime = ev.T
+		}
+	}
+	if allyDeathTime < 9.5 {
+		t.Fatalf("expected 普通干员 protected during S3 [4.5, 9.5] and dying only after S3 ends (>=9.5s), got deathTime=%.3f events=%+v", allyDeathTime, v.Events)
 	}
 }

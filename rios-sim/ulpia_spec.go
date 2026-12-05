@@ -326,7 +326,7 @@ func attachUlpiaStageCells(spec *UlpiaSourceSpec, walkable, deployable [][2]int)
 //
 // 零近似原则：
 //   - 技能一 force 拖拽与技能三船锚位移/返航已接入通用位移框架 M-X2，不再上报位移缺口；
-//   - 第二天赋中对其他【深海猎人】干员的增益（ulpia_t_1[abyssal].*），因目前无跨干员深海猎人阵营全局广播，仍具名上报。
+//   - 第二天赋对其他【深海猎人】干员的跨干员阵营光环已接入运行期，不再上报光环缺口。
 func ulpiaRemainingGapsFromSpec(source *UlpiaSourceSpec, opName string, instance int) []mechanisms.Gap {
 	if source == nil {
 		return nil
@@ -352,12 +352,6 @@ func ulpiaRemainingGapsFromSpec(source *UlpiaSourceSpec, opName string, instance
 	for _, key := range cfg.UnusedKeys {
 		add("ulpia.unknown_key."+key, "skill", key,
 			"乌尔比安的该黑板键没有运行期消费者；未消费即具名登记，不作静默忽略")
-	}
-
-	// 第二天赋：深海猎人全队光环增益
-	if cfg.Talent2Enabled && cfg.Talent2AbyssalMaxHP > 0 {
-		add("ulpia.talent2.abyssal_aura", "talent", "ulpia_t_1[abyssal].max_hp",
-			"第二天赋「血脉的哺养」对其他【深海猎人】干员的增益效果（ulpia_t_1[abyssal].*）尚未接入跨干员阵营广播，具名上报")
 	}
 
 	return gaps

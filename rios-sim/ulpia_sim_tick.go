@@ -6,6 +6,7 @@ package main
 //   - 技能激活状态同步与留痕；
 //   - 阻挡状态与多目标攻击校验；
 func ulpiaTick(ops []*operator, enemies []*enemy, dt, t float64, verdict *Verdict) {
+	ulpiaRefreshAbyssalAura(ops)
 	for _, op := range ops {
 		if op == nil || op.spec.CharID != ulpiaCharID || op.ulpiaState == nil || !op.alive() {
 			continue

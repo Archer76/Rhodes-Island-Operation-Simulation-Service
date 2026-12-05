@@ -99,6 +99,12 @@ type RESModifier interface {
 	ModifyRES(o *operator, cur float64) float64
 }
 
+// TauntLevelModifier 修正干员当前的嘲讽等级。
+type TauntLevelModifier interface {
+	OperatorHandler
+	ModifyTauntLevel(o *operator, cur float64) float64
+}
+
 // Deployer 在干员部署成功时初始化干员专属运行态与环境交互。
 type Deployer interface {
 	OperatorHandler

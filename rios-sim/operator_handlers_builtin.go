@@ -434,8 +434,14 @@ func (chen3Handler) Tick(ops []*operator, enemies []*enemy, dt, t float64, spec 
 					if e == nil || !e.alive() || e.leaked || e.offMap {
 						continue
 					}
-					dmg := resolveDamage(ev.Damage, "MAGIC", 1.0, e.def(), e.res(), e.dodgeVs("MAGIC"))
-					dmg += e.logosMagicFlat()
+					var dmg float64
+					if st.Config.Talent1Weak {
+						dmg, _ = chen3ResolveWeaknessDamage(ev.Damage, 1.0, 1.0, e, e.def(), e.res(), e.dodgeVs("PHYSICAL"), e.dodgeVs("MAGIC"))
+					} else {
+						dmg = resolveDamage(ev.Damage, "MAGIC", 1.0, e.def(), e.res(), e.dodgeVs("MAGIC"))
+						dmg += e.logosMagicFlat()
+						dmg = applyEnemyMagicFragile(e, "MAGIC", dmg)
+					}
 					dealt := e.take(dmg, op)
 					if dealt > 0 && verdict != nil {
 						verdict.DamageDealt += dealt
@@ -994,6 +1000,17 @@ func (asclnHandler) ModifyInterval(o *operator, cur float64) float64 {
 	}
 	return math.Max(opsMinInterval, cur)
 }
+func (asclnHandler) ModifyTauntLevel(o *operator, cur float64) float64 {
+	if o.asclnRuntime == nil || o.asclnRuntime.Config == nil {
+		return cur
+	}
+	cfg := o.asclnRuntime.Config
+	tl := cur + cfg.BaseTauntLevel
+	if o.skillActive && cfg.Slot == 3 {
+		tl += cfg.S3TauntLevel
+	}
+	return tl
+}
 
 type logosHandler struct{}
 
@@ -1463,6 +1480,14 @@ func (ulpiaHandler) ModifyATK(o *operator, cur float64) float64 {
 		return cur + atkBonus
 	}
 	return cur
+}
+func (ulpiaHandler) OnExit(op *operator, t float64, verdict *Verdict) {
+	if op != nil && op.ulpiaState != nil {
+		op.ulpiaState.KillStack = 0
+		if op.sim != nil && op.sim.ops != nil {
+			ulpiaRefreshAbyssalAura(*op.sim.ops)
+		}
+	}
 }
 
 type radianHandler struct{}

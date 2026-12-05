@@ -264,8 +264,14 @@ func (c *chen3CombatState) TickS2(dt float64, op *operator, enemies []*enemy, ra
 			continue
 		}
 		target := c.S2Target
-		dmg := resolveDamage(op.atk(), "MAGIC", c.Config.S2AtkScale, target.def(), target.res(), target.dodgeVs("MAGIC"))
-		dmg += target.logosMagicFlat()
+		var dmg float64
+		if c.Config.Talent1Weak {
+			dmg, _ = chen3ResolveWeaknessDamage(op.atk(), c.Config.S2AtkScale, 1.0, target, target.def(), target.res(), target.dodgeVs("PHYSICAL"), target.dodgeVs("MAGIC"))
+		} else {
+			dmg = resolveDamage(op.atk(), "MAGIC", c.Config.S2AtkScale, target.def(), target.res(), target.dodgeVs("MAGIC"))
+			dmg += target.logosMagicFlat()
+			dmg = applyEnemyMagicFragile(target, "MAGIC", dmg)
+		}
 		dealt := target.take(dmg, op)
 		c.S2StrikesLeft--
 		if dealt > 0 && verdict != nil {
@@ -312,4 +318,25 @@ func (c *chen3CombatState) EffectiveASPD(blockedCount int) float64 {
 		aspd += c.Config.ModuleUnblockedASPD
 	}
 	return aspd
+}
+
+// chen3ResolveWeaknessDamage 按赤刃明霄陈天赋一「形意洞照」的弱点伤害口径结算：
+// 物理与法术各算一遍（包含对应闪避、连击系数、法术附伤/脆弱与 P3R 相性免疫），取最终伤害更高的那一系。
+func chen3ResolveWeaknessDamage(atkBase, hitScale, comboDmgScale float64, target *enemy, targetDEF, targetRES, dodgePhys, dodgeMagic float64) (float64, string) {
+	phys := resolveDamage(atkBase, "PHYSICAL", hitScale, targetDEF, targetRES, dodgePhys) * comboDmgScale
+	if target != nil && target.p3rImmune("physical") {
+		phys = 0
+	}
+	magic := resolveDamage(atkBase, "MAGIC", hitScale, targetDEF, targetRES, dodgeMagic) * comboDmgScale
+	if target != nil {
+		magic += target.logosMagicFlat()
+		magic = applyEnemyMagicFragile(target, "MAGIC", magic)
+		if target.p3rImmune("magical") {
+			magic = 0
+		}
+	}
+	if magic > phys {
+		return magic, "MAGIC"
+	}
+	return phys, "PHYSICAL"
 }
