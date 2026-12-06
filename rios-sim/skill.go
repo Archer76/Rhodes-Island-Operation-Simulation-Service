@@ -77,6 +77,18 @@ func skillTickMode(ops []*operator, dt, t float64, spec *Spec, cost *float64, ve
 				op.freezeTimer = math.Max(0.0, op.freezeTimer-dt)
 			}
 		}
+		if op.dozeTimer > 0 {
+			if frameMode {
+				op.dozeTimer = op.dozeClock.StepTime(op.dozeTimer, -1)
+				if op.dozeClock.TimeAtMost(0) {
+					op.dozeTimer = 0
+					op.dozeClock.Reset()
+				}
+			} else {
+				op.dozeClock.Reset()
+				op.dozeTimer = math.Max(0.0, op.dozeTimer-dt)
+			}
+		}
 		// 「每 N 秒获得 1 层护盾」（泥岩「沃土予身」）**与技能无关**，所以必须
 		// 放在下面 `if sk == nil { continue }` **之前**——原版就是这么排的
 		// （`sim.py:2042-2045`，注释里写明"放后面会让没带技能的泥岩整场不长护盾，
@@ -194,7 +206,7 @@ func skillTickMode(ops []*operator, dt, t float64, spec *Spec, cost *float64, ve
 		if op.spec.CharID == entelechiaCharID && op.entelechiaRuntime != nil && op.entelechiaRuntime.Slot == 1 {
 			want = false
 		}
-		if ready && want {
+		if ready && want && op.dozeTimer <= 0 {
 			activate(op, t, spec, cost, verdict, false)
 		}
 		op.skillReq = false

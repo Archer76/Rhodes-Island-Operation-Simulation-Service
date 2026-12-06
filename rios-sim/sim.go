@@ -214,7 +214,9 @@ type enemy struct {
 	//: 冻结与停顿**不是**一回事：停顿只是走得慢，冻结是**这一帧既不走也不出手**
 	//: （`advance` 与 `_enemies_attack` 两处都拦）。目前唯一的来源是圣聆初雪的
 	//: 「圣山的祝福」免死那一下——她攻击范围内的敌人被冻 `c2e_freeze` 秒。
-	freezeTimer float64
+	freezeTimer    float64
+	dozeTimer      float64
+	actedThisFrame bool
 	freezeClock timing.Accumulator
 	//: 上面这段冻结是**友方冻结**还是**敌方冻结**。
 	//:
@@ -261,6 +263,7 @@ type enemy struct {
 	fearCheckpoint     [2]float64
 	hasFearCheckpoint  bool
 	fearMoved          bool
+	act56              *act56EnemyState
 	fearRNGState       uint64
 
 	//: 造它的那个模拟器——挨打效果（蜕皮加病害）要问机制层，机制层挂在
@@ -463,6 +466,7 @@ func newEnemy(spec SpawnSpec, index int, position [2]float64, c *simCtx) *enemy 
 			e.rebornSummonAt[i] = -1.0
 		}
 	}
+	initAct56Enemy(e)
 	return e
 }
 
@@ -489,6 +493,7 @@ type operator struct {
 	skillClock  timing.Accumulator
 	spClock     timing.Accumulator
 	freezeClock timing.Accumulator
+	dozeClock   timing.Accumulator
 
 	hp                float64
 	cell              [2]float64
@@ -508,7 +513,9 @@ type operator struct {
 	//: `spec.BlessingSelfFreeze`，但没有任何地方读它——"没有消费点的字段
 	//: 就是假完成"，判决上只表现为"某一门干员比原版多出手几次"。
 	//: 来源：`hurt`（圣山祝福的自冻结）；递减：`skillTick`。
-	freezeTimer float64
+	freezeTimer    float64
+	dozeTimer      float64
+	actedThisFrame bool
 	//: 【增益治疗】（天赋「医者丰碑」）剩余秒数。**从吃到那一刻起算**，
 	//: 与光环主人是否还活着**无关**——原版把这句话写在 `RegenAura.tick` 里：
 	//: 「增益已经挂在身上了，就算光环本人倒掉也照样跳完」（`talents.py:689`；
@@ -551,7 +558,8 @@ type operator struct {
 	//: **这一次部署**的身份号（每次部署递增）。原版每次落地都是新的
 	//: `OperatorUnit` 对象，明识形态的"标记退场"记的是对象身份；Go 侧一名
 	//: 干员复用同一个结构体，用这个号代替——"撤了再下同一个人"因此不算同一个。
-	deploySeq int
+	deploySeq  int
+	dreamCells map[[2]int]bool
 	// M-X1 通用召唤物/装置归属与离场清理字段
 	isSummon      bool
 	owner         *operator
@@ -1131,7 +1139,7 @@ func sakikoTick(ops []*operator, enemies []*enemy, dt, t float64, verdict *Verdi
 
 // canBlock 对应 `OperatorUnit.can_block`：飞行单位挡不住，阻挡位满也挡不住。
 func (o *operator) canBlock(e *enemy) bool {
-	if e.spec.IsFlying {
+	if e.spec.IsFlying || o.dozeTimer > 0 {
 		return false
 	}
 	limit := o.spec.BlockCnt
@@ -1238,6 +1246,21 @@ func runSimContext(cancelCtx context.Context, spec *Spec) (*Verdict, error) {
 		time: &t, frame: &frameNo, verdict: verdict, cost: &cost,
 		//: 召唤物的下标发号从**出怪表之后**开始。见 `simCtx.nextEnemyIndex`。
 		nextEnemyIndex: len(spec.Spawns)}
+	if rawDream, ok := spec.MechConfig[string(mech.Act56DreamID)]; ok && len(rawDream) > 0 {
+		var dspec mech.Act56DreamSpec
+		if err := json.Unmarshal(rawDream, &dspec); err == nil {
+			ctx.dreamCells = make(map[[2]int]bool, len(dspec.DreamCells)+len(dspec.BeaconCells)*5)
+			for _, c := range dspec.DreamCells {
+				ctx.dreamCells[c] = true
+			}
+			dirs := [][2]int{{0, 0}, {1, 0}, {-1, 0}, {0, 1}, {0, -1}}
+			for _, bc := range dspec.BeaconCells {
+				for _, d := range dirs {
+					ctx.dreamCells[[2]int{bc[0] + d[0], bc[1] + d[1]}] = true
+				}
+			}
+		}
+	}
 	// 干员在这里才拿得到 ctx（对象数组比 ctx 先建），所以回填一次。
 	for _, o := range objs {
 		if o != nil {
@@ -1337,6 +1360,9 @@ func runSimContext(cancelCtx context.Context, spec *Spec) (*Verdict, error) {
 			}
 			op.freezeTimer = 0
 			op.freezeClock.Reset()
+			op.dozeTimer = 0
+			op.dozeClock.Reset()
+			op.actedThisFrame = false
 			op.blessingUsed = false
 			op.blessingFreeze = 0
 			op.deathLogged = false
@@ -1850,6 +1876,7 @@ func runSimContext(cancelCtx context.Context, spec *Spec) (*Verdict, error) {
 			// 挪到帧末会让天标的每秒伤害晚一整帧到账。
 			mechanisms.PileTick(ctx, dt)
 		}
+		ctx.tickAct56Enemies(dt, t)
 
 		// 出怪表刷出来的天桩-乙**不在** `mechanisms` 的记账里（那边只管装置
 		// 召唤的甲/乙/天标），但它们照样要跑 `_pile_diver_tick`——原版
@@ -2044,7 +2071,8 @@ type simCtx struct {
 	verdict    *Verdict
 	cost       *float64
 	//: 部署身份号的发号器（见 `operator.deploySeq`）
-	deploySeq int
+	deploySeq  int
+	dreamCells map[[2]int]bool
 
 	//: 本场被请求的推进速度乘区（**出怪顺序下标** → 乘区）。机制只提请求，
 	//: 主循环在推进那一步施加。没被请求过的敌人乘区是 1.0。
@@ -2348,6 +2376,64 @@ func (c *simCtx) ApplyEnemyCold(index int, seconds float64, friendly bool) {
 	if e := c.enemyAt(index); e != nil && e.alive() && !e.leaked && !e.offMap {
 		e.applyCold(seconds, friendly)
 	}
+}
+
+func (c *simCtx) OperatorAddSP(index int, delta float64) {
+	objs := *c.objs
+	if index < 0 || index >= len(objs) {
+		return
+	}
+	op := objs[index]
+	if !op.alive() || op.spec.Skill == nil || op.spec.Skill.Passive || op.skillActive {
+		return
+	}
+	sk := op.spec.Skill
+	cap := sk.SPCost * math.Max(1, float64(sk.MaxCharge))
+	if delta >= 0 {
+		op.sp = op.spClock.AddNumeric(op.sp, delta, cap)
+	} else {
+		op.sp = math.Max(0, op.sp+delta)
+		op.spClock.Reset()
+	}
+}
+
+func (c *simCtx) OperatorActedThisFrame(index int) bool {
+	objs := *c.objs
+	if index < 0 || index >= len(objs) {
+		return false
+	}
+	return objs[index].actedThisFrame
+}
+
+func (c *simCtx) OperatorRangeCells(index int) [][2]int {
+	objs := *c.objs
+	if index < 0 || index >= len(objs) {
+		return nil
+	}
+	return objs[index].targetRange()
+}
+
+func (c *simCtx) SetOperatorDoze(index int, duration float64) {
+	objs := *c.objs
+	if index < 0 || index >= len(objs) {
+		return
+	}
+	op := objs[index]
+	if !op.alive() || duration <= 0 {
+		return
+	}
+	if duration > op.dozeTimer {
+		op.dozeTimer = duration
+		op.dozeClock.Reset()
+	}
+}
+
+func (c *simCtx) OperatorSP(index int) float64 {
+	objs := *c.objs
+	if index < 0 || index >= len(objs) {
+		return 0
+	}
+	return objs[index].sp
 }
 
 // HitOperator 施加机制发起的一次**分类型**伤害（原版 `resolve_damage` 那一路）。
@@ -2766,7 +2852,7 @@ func advance(e *enemy, dt, speedScale, speedMult float64) {
 	//: Go 算成 `7.5000000`（落格 8、不在范围、只能当溅射受害者），
 	//: 判决因此差出 杀 +1 / 用时 +12.7s。排查全过程见
 	//: `AK-TACTIC-进度.md` §3.12–§3.15。
-	speed := e.spec.MoveSpeed * speedScale * speedMult * e.haste * e.sluggishFactor()
+	speed := e.spec.MoveSpeed * speedScale * speedMult * e.haste * e.sluggishFactor() * e.act56MoveSpeedMul()
 	if e.wangSlows != nil && e.sim != nil && e.sim.time != nil {
 		speed = e.wangSlows.speed(speed, *e.sim.time)
 	}
@@ -3016,20 +3102,11 @@ func operatorsAttackFrame(ops []*operator, enemies []*enemy, t float64, spec *Sp
 }
 func operatorsAttackMode(ops []*operator, enemies []*enemy, dt, t float64, spec *Spec, verdict *Verdict, frameMode bool) error {
 	for _, op := range ops {
+		op.actedThisFrame = false
 		if !op.alive() {
 			continue
 		}
-		// ⚠ **干员【冻结】= 缴械，冻结期间不出手**（原版 `_operators_attack`
-		// 的开头，`sim.py:3978`：`if op.freeze_timer > 0: continue`）。
-		//
-		// 位置是定的：这道闸门在 `op.attack_timer += dt` **之前**，所以冻结
-		// 的那几秒**连出手计时器都不走**——解冻后不是"立刻补一发"，而是接着
-		// 之前攒到的地方继续。把它写在 `attack_timer += dt` 之后，出手节奏
-		// 会整体提前，症状与"没有这道闸门"完全不同。
-		//
-		// 目前唯一的来源是「圣山的祝福」的自冻结（`spec.BlessingSelfFreeze`）；
-		// 晕眩 `stun_timer` 与闭锁 `locked_timer` 仍未移植，理由见 `hurt`。
-		if op.freezeTimer > 0 {
+		if op.freezeTimer > 0 || op.dozeTimer > 0 {
 			continue
 		}
 		//: 逻各斯技能二「提喻」：攻击**改为**锁定一个目标的周期性法术伤害，
@@ -3240,6 +3317,7 @@ func operatorsAttackMode(ops []*operator, enemies []*enemy, dt, t float64, spec 
 				if healed {
 					op.attackTimer = 0
 					op.attackClock.Reset()
+					op.actedThisFrame = true
 					spOnAttack(op)
 				}
 			}
@@ -3267,6 +3345,7 @@ func operatorsAttackMode(ops []*operator, enemies []*enemy, dt, t float64, spec 
 		}
 		op.attackTimer = 0
 		op.attackClock.Reset()
+		op.actedThisFrame = true
 		// 丰川祥子（char_4182_oblvns）：无模组/Mod 1 基础音符、S2 音色与 S3 双音色齐射
 		if sakikoShouldInterceptAttack(op) {
 			sakikoExecuteAttack(op, targets, enemies, t, verdict)
@@ -4603,6 +4682,7 @@ func resolveEnemyAttackHits(
 			}
 		}
 	}
+	act56OnEnemyAttackHit(e, op, ops, verdict, t)
 }
 
 func (o *operator) hasCamouflage() bool {
@@ -4623,7 +4703,7 @@ func enemyTarget(e *enemy, ops []*operator, ranged bool) *operator {
 	var picked *operator
 	bestTaunt := math.Inf(-1)
 	for _, op := range ops { // 列表顺序 = 部署顺序，越靠后越晚
-		if !op.alive() || (op.hasCamouflage() && camouflageBlocks(selProjectile, false)) {
+		if !op.alive() || op.dozeTimer > 0 || (op.hasCamouflage() && camouflageBlocks(selProjectile, false)) {
 			continue
 		}
 		if num.Hypot(e.position[0]-op.cell[0], e.position[1]-op.cell[1]) <=
@@ -4678,6 +4758,9 @@ func resolve(enemies []*enemy, cost *float64, life *int, t float64,
 				}
 			}
 			e.costAwarded = true
+			if e.sim != nil && e.sim.ops != nil {
+				act56OnEnemyDeath(e, *e.sim.ops, t)
+			}
 		}
 		if e.hp > 0 && !e.leaked && !e.offMap && e.reachedEnd() {
 			e.leaked = true
@@ -4831,6 +4914,7 @@ func (e *enemy) take(amount float64, src *operator) float64 {
 		return 0
 	}
 	amount = applyEnemyFragile(e, amount, src)
+	amount = act56FilterDamage(e, amount, src)
 	dealt := math.Min(e.hp, math.Max(0, amount))
 	e.hp -= dealt
 	//: 记「最后打中它的是谁」——只给「击杀得费」那一族用（见 `enemy.lastHitBy`）。
@@ -5194,6 +5278,9 @@ func (c *simCtx) polluteFromEnemy(e *enemy, amount float64, radius float64) floa
 }
 
 func (o *operator) take(amount float64) float64 {
+	if o.dozeTimer > 0 {
+		return 0
+	}
 	amount = math.Max(0, amount)
 	// 隐德来希（char_4010_etlchi）充盈天赋：触发后获得物理伤害减免
 	if o.spec.CharID == "char_4010_etlchi" && o.entelechiaLowHPTrigger {

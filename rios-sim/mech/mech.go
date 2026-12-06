@@ -354,6 +354,15 @@ type EnemyColdApplier interface {
 	ApplyEnemyCold(index int, seconds float64, friendly bool)
 }
 
+// OperatorDreamCtx lets act56side.dream read operator range/action status and apply SP changes.
+type OperatorDreamCtx interface {
+	OperatorAddSP(index int, delta float64)
+	OperatorActedThisFrame(index int) bool
+	OperatorRangeCells(index int) [][2]int
+	SetOperatorDoze(index int, duration float64)
+	OperatorSP(index int) float64
+}
+
 // OpView 是一名干员在这一帧的样子（只读）。
 type OpView struct {
 	Index  int

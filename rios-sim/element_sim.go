@@ -206,14 +206,14 @@ func (e *enemy) def() float64 {
 	if e == nil {
 		return 0
 	}
-	return math.Max(0.0, e.spec.DEF-e.elemDefDown)
+	return math.Max(0.0, e.spec.DEF+e.act56DefDelta()-e.elemDefDown)
 }
 
 func (e *enemy) atk() float64 {
 	if e == nil {
 		return 0
 	}
-	return e.spec.ATK * e.elemAtkMultiplier()
+	return math.Max(0.0, (e.spec.ATK+e.act56AtkDelta())*e.act56AtkMul()*e.elemAtkMultiplier())
 }
 
 func (e *enemy) elemAtkMultiplier() float64 {

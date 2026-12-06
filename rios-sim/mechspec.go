@@ -668,6 +668,15 @@ func MechSpecBuild(level, path string, q MechQuery) (MechOut, error) {
 		out.Scanned["env_rune"] = 0
 	}
 	if !hasEnv {
+		if dreamCfg, ok := buildAct56DreamSpec(st, raw, difficulty); ok {
+			cfg, err := json.Marshal(dreamCfg)
+			if err != nil {
+				return out, fmt.Errorf("act56side.dream 规格序列化失败：%v", err)
+			}
+			out.Mechanisms = append(out.Mechanisms, string(mech.Act56DreamID))
+			out.MechConfig[string(mech.Act56DreamID)] = cfg
+			out.Scanned["act56_dream"] = 1
+		}
 		//: 没有环境系统 ⇒ `inp.farmland is None` ⇒ 田地那一条不给。
 		//: 这一支在 26 个主线关卡上真会被走到（判据里有计数）。
 		out.Scanned["farmland"] = 0
@@ -1056,3 +1065,64 @@ func parseFloatStrict(s string) (float64, error) {
 // 正是本项目立过规矩要防的事（两份必然有一天不一致，且不一致时两边都看着对）。
 // ⇒ 删掉自己那份：`loadStageWithRaw(level, path, difficulty)` 返回的
 // `(*Stage, raw, error)` 正好是这里要的两样。
+
+// buildAct56DreamSpec 从关卡 runes / tiles / predefines 提取「星星不愿入睡」(act56side.dream) 机制规格。
+func buildAct56DreamSpec(st *Stage, raw map[string]json.RawMessage, difficulty string) (mech.Act56DreamSpec, bool) {
+	runes, err := parseRunes(raw["runes"])
+	if err != nil {
+		return mech.Act56DreamSpec{}, false
+	}
+	r := findRune(runes, "env_system_new", difficulty)
+	if r == nil {
+		return mech.Act56DreamSpec{}, false
+	}
+	key, _ := mechBBText(r.Blackboard, "key")
+	if !strings.Contains(key, "act56side") && !strings.Contains(key, "dreamkeeper") {
+		return mech.Act56DreamSpec{}, false
+	}
+	spec := mech.Act56DreamSpec{
+		SPDepletionPerSec: -0.5,
+		DisableSPBurst:    true,
+		SPRecoveryPerSec:  0.5,
+		DreamerPeriodicSP: 1.0,
+		Interval:          4.0,
+	}
+	if v := bbNumber(r.Blackboard, "sp_depletion_per_sec"); v != nil {
+		spec.SPDepletionPerSec = *v
+	}
+	if v := bbNumber(r.Blackboard, "disable_sp_burst"); v != nil {
+		spec.DisableSPBurst = *v > 0
+	}
+	if st != nil {
+		for y, row := range st.Map.Tiles {
+			for x, tile := range row {
+				if tile.Key == "tile_act56side_dream_road" || tile.Key == "tile_act56side_dream_wall" {
+					spec.DreamCells = append(spec.DreamCells, [2]int{x, y})
+				}
+			}
+		}
+		// 扫描 predefines.tokenInsts 中的 trap_340_dctnode 觉醒道标
+		var pre struct {
+			TokenInsts []struct {
+				Position struct {
+					Row int `json:"row"`
+					Col int `json:"col"`
+				} `json:"position"`
+				Inst struct {
+					CharacterKey string `json:"characterKey"`
+				} `json:"inst"`
+			} `json:"tokenInsts"`
+		}
+		if rawPre, ok := raw["predefines"]; ok && len(rawPre) > 0 {
+			if err := json.Unmarshal(rawPre, &pre); err == nil {
+				H := st.Map.Height
+				for _, tk := range pre.TokenInsts {
+					if tk.Inst.CharacterKey == "trap_340_dctnode" {
+						spec.BeaconCells = append(spec.BeaconCells, [2]int{tk.Position.Col, H - 1 - tk.Position.Row})
+					}
+				}
+			}
+		}
+	}
+	return spec, true
+}
