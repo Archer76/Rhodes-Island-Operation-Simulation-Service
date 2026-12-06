@@ -286,6 +286,15 @@ func LoadStageFromPack(packPath string, stageID string, difficulty string, enemy
 				sp.EpResistance = *stats.EpResistance
 			}
 		}
+		if base, _ := act56BaseKind(enemyID); base == act56EnemyDctwch {
+			sp.IsFlying = true
+			sp.ApplyWay = "RANGED"
+			sp.DamageType = "magic"
+		} else if base == act56EnemyDctapm || base == act56EnemyDctmst {
+			sp.ApplyWay = "RANGED"
+		} else if base == act56EnemyDctthf {
+			sp.LifeCost = 0
+		}
 
 		spec.Spawns = append(spec.Spawns, sp)
 	}
@@ -345,7 +354,7 @@ func LoadStageObjectFromPack(packPath string, query string, difficulty string) (
 			if scanErr := tileRows.Scan(&col, &row, &k, &b); scanErr == nil {
 				if row >= 0 && row < mapH && col >= 0 && col < mapW {
 					passable := "NONE"
-					if k != "tile_hole" && k != "tile_wall" && k != "tile_fence_bound" && k != "tile_forbidden" {
+					if k != "tile_hole" && k != "tile_wall" && k != "tile_fence_bound" && k != "tile_forbidden" && k != "tile_act56side_dream_wall" {
 						passable = "ALL"
 					}
 					// 战壕地块：支持地面干员部署且敌人可通行
@@ -491,6 +500,7 @@ func TryLoadStageFromPacks(query string) (*Stage, bool, error) {
 	knownPacks := []string{
 		"stages_act31side.sqlite",
 		"stages_act55side.sqlite",
+		"stages_act56side.sqlite",
 	}
 
 	for _, dataDir := range cands {

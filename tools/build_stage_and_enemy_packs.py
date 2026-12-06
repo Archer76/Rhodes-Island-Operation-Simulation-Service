@@ -395,15 +395,309 @@ def build_stage_pack(gamedata_root: pathlib.Path, out_db: pathlib.Path):
     conn.close()
     print(f"Stage pack build complete: {len(all_stages)} stages written to {out_db}.")
 
+def build_act56side_pack(gamedata_root: pathlib.Path, out_db: pathlib.Path):
+    print(f"Building act56side stage pack -> {out_db}...")
+    if out_db.exists():
+        out_db.unlink()
+
+    conn = sqlite3.connect(str(out_db))
+    cur = conn.cursor()
+
+    cur.execute("""
+    CREATE TABLE manifest (
+        key TEXT PRIMARY KEY,
+        value TEXT
+    )
+    """)
+
+    cur.execute("""
+    CREATE TABLE stage (
+        stage_id TEXT,
+        difficulty TEXT,
+        code TEXT,
+        name TEXT,
+        map_width INTEGER,
+        map_height INTEGER,
+        life INTEGER,
+        cost_init REAL,
+        cost_max REAL,
+        cost_time REAL,
+        deploy_limit INTEGER,
+        speed_scale REAL,
+        fps INTEGER,
+        mechanisms TEXT,
+        mech_config TEXT,
+        required_enemies TEXT,
+        branches TEXT,
+        PRIMARY KEY (stage_id, difficulty)
+    )
+    """)
+
+    cur.execute("""
+    CREATE TABLE stage_tiles (
+        stage_id TEXT,
+        difficulty TEXT,
+        col INTEGER,
+        row INTEGER,
+        tile_key TEXT,
+        buildable_type TEXT
+    )
+    """)
+    cur.execute("CREATE INDEX idx_tiles_stage ON stage_tiles(stage_id, difficulty)")
+
+    cur.execute("""
+    CREATE TABLE stage_routes (
+        stage_id TEXT,
+        difficulty TEXT,
+        route_index INTEGER,
+        start_col REAL,
+        start_row REAL,
+        end_col REAL,
+        end_row REAL,
+        checkpoints TEXT
+    )
+    """)
+    cur.execute("CREATE INDEX idx_routes_stage ON stage_routes(stage_id, difficulty)")
+
+    cur.execute("""
+    CREATE TABLE stage_tokens (
+        stage_id TEXT,
+        difficulty TEXT,
+        token_index INTEGER,
+        character_key TEXT,
+        col INTEGER,
+        row INTEGER,
+        direction TEXT,
+        blackboard TEXT
+    )
+    """)
+    cur.execute("CREATE INDEX idx_tokens_stage ON stage_tokens(stage_id, difficulty)")
+
+    cur.execute("""
+    CREATE TABLE stage_spawns (
+        stage_id TEXT,
+        difficulty TEXT,
+        spawn_index INTEGER,
+        enemy_id TEXT,
+        time REAL,
+        level INTEGER,
+        route_index INTEGER,
+        overwritten_data TEXT
+    )
+    """)
+    cur.execute("CREATE INDEX idx_spawns_stage ON stage_spawns(stage_id, difficulty)")
+
+    stage_table_path = gamedata_root / "raw.githubusercontent.com" / "excel" / "stage_table.json"
+    stage_table = json.loads(stage_table_path.read_text(encoding="utf-8")).get("stages", {})
+
+    all_stages = [
+        ("act56side_tr01", "DS-TR-1", "NORMAL", "level_act56side_tr01"),
+        ("act56side_01", "DS-1", "NORMAL", "level_act56side_01"),
+        ("act56side_02", "DS-2", "NORMAL", "level_act56side_02"),
+        ("act56side_03", "DS-3", "NORMAL", "level_act56side_03"),
+        ("act56side_04", "DS-4", "NORMAL", "level_act56side_04"),
+        ("act56side_05", "DS-5", "NORMAL", "level_act56side_05"),
+        ("act56side_06", "DS-6", "NORMAL", "level_act56side_06"),
+        ("act56side_07", "DS-7", "NORMAL", "level_act56side_07"),
+        ("act56side_08", "DS-8", "NORMAL", "level_act56side_08"),
+    ]
+
+    cur.execute("INSERT INTO manifest VALUES ('activity_id', 'act56side')")
+    cur.execute("INSERT INTO manifest VALUES ('activity_name', '星星不愿入睡')")
+    cur.execute("INSERT INTO manifest VALUES ('stage_count', ?)", (str(len(all_stages)),))
+    cur.execute("INSERT INTO manifest VALUES ('version', '1.0.0')")
+
+    levels_dir = gamedata_root / "map.ark-nights.com" / "levels" / "activities" / "act56side"
+
+    for stage_id, code, diff, file_prefix in all_stages:
+        file_path = levels_dir / f"{file_prefix}.json"
+        raw_level = json.loads(file_path.read_text(encoding="utf-8"))
+
+        opts = raw_level.get("options", {})
+        map_data = raw_level.get("mapData", {})
+        map_grid = map_data.get("map", [])
+        tiles_meta = map_data.get("tiles", [])
+        H = len(map_grid)
+        W = len(map_grid[0]) if H > 0 else 0
+
+        dream_cells = []
+        sp_recovery_per_sec = 0.5
+        dreamer_periodic_sp = 1.0
+        dreamer_interval = 4.0
+
+        for row_idx, row in enumerate(map_grid):
+            for col_idx, tile_idx in enumerate(row):
+                tm = tiles_meta[tile_idx]
+                tkey = tm.get("tileKey", "tile_road")
+                btype = tm.get("buildableType", "ALL")
+                cur.execute("""
+                INSERT INTO stage_tiles (stage_id, difficulty, col, row, tile_key, buildable_type)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """, (stage_id, diff, col_idx, row_idx, tkey, btype))
+                if tkey in ("tile_act56side_dream_road", "tile_act56side_dream_wall"):
+                    dream_cells.append([col_idx, row_idx])
+                    for entry in (tm.get("blackboard") or []):
+                        ek = entry.get("key")
+                        if ek == "sp_recovery_per_sec":
+                            sp_recovery_per_sec = float(entry.get("value", 0.5))
+                        elif ek == "dreamer_periodic_sp":
+                            dreamer_periodic_sp = float(entry.get("value", 1.0))
+                        elif ek == "interval":
+                            dreamer_interval = float(entry.get("value", 4.0))
+
+        routes = raw_level.get("routes", [])
+        for r_idx, r in enumerate(routes):
+            if not r:
+                continue
+            sp = r.get("startPosition", {})
+            ep = r.get("endPosition", {})
+            start_col = float(sp.get("col", 0))
+            start_row = float(H - 1 - sp.get("row", 0))
+            end_col = float(ep.get("col", 0))
+            end_row = float(H - 1 - ep.get("row", 0))
+
+            cps = []
+            for cp in r.get("checkpoints") or []:
+                pos = cp.get("position", {})
+                cps.append({
+                    "type": cp.get("type", 0),
+                    "time": cp.get("time", 0.0),
+                    "col": float(pos.get("col", 0)),
+                    "row": float(H - 1 - pos.get("row", 0))
+                })
+
+            cur.execute("""
+            INSERT INTO stage_routes (stage_id, difficulty, route_index, start_col, start_row, end_col, end_row, checkpoints)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """, (stage_id, diff, r_idx, start_col, start_row, end_col, end_row, json.dumps(cps)))
+
+        beacon_cells = []
+        tokens = raw_level.get("predefines", {}).get("tokenInsts", [])
+        for t_idx, t in enumerate(tokens):
+            ckey = t.get("inst", {}).get("characterKey", "")
+            pos = t.get("position", {})
+            col = int(pos.get("col", 0))
+            row = int(H - 1 - pos.get("row", 0))
+            direction = t.get("direction", "Right")
+            bb = t.get("overrideSkillBlackboard", [])
+            if ckey == "trap_340_dctnode":
+                beacon_cells.append([col, row])
+
+            cur.execute("""
+            INSERT INTO stage_tokens (stage_id, difficulty, token_index, character_key, col, row, direction, blackboard)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """, (stage_id, diff, t_idx, ckey, col, row, direction, json.dumps(bb)))
+
+        waves = raw_level.get("waves", [])
+        spawns = []
+        start_time = 0.0
+        for w in waves:
+            fstart = start_time + w.get("preDelay", 0.0)
+            for f in w.get("fragments", []):
+                fstart += f.get("preDelay", 0.0)
+                acts = [a for a in f.get("actions", []) if a.get("actionType") == "SPAWN"]
+                for a in acts:
+                    cnt = a.get("count", 1)
+                    interval = a.get("interval", 1.0)
+                    pre_delay = a.get("preDelay", 0.0)
+                    key = a.get("key", "")
+                    route_idx = a.get("routeIndex", 0)
+                    overwritten = a.get("overwrittenData")
+
+                    for i in range(cnt):
+                        spawn_t = fstart + pre_delay + i * interval
+                        spawns.append((spawn_t, key, 0, route_idx, json.dumps(overwritten) if overwritten else None))
+
+                span = max((a.get("preDelay", 0.0) + (a.get("count", 1) - 1) * a.get("interval", 1.0) for a in acts), default=0.0)
+                fstart += span
+            start_time = fstart + w.get("postDelay", 0.0)
+
+        spawns.sort(key=lambda x: x[0])
+        req_enemies = set()
+        for s_idx, (st_time, ekey, lvl, r_idx, ow) in enumerate(spawns):
+            req_enemies.add(ekey)
+            cur.execute("""
+            INSERT INTO stage_spawns (stage_id, difficulty, spawn_index, enemy_id, time, level, route_index, overwritten_data)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """, (stage_id, diff, s_idx, ekey, st_time, lvl, r_idx, ow))
+
+        branches_raw = raw_level.get("branches") or {}
+        branches_out = {}
+        for bname, bobj in branches_raw.items():
+            phases_out = []
+            for ph in (bobj.get("phases") or []):
+                acts_out = []
+                for a in (ph.get("actions") or []):
+                    acts_out.append({
+                        "actionType": a.get("actionType"),
+                        "key": a.get("key", ""),
+                        "count": a.get("count", 1),
+                        "preDelay": a.get("preDelay", 0.0),
+                        "interval": a.get("interval", 0.0),
+                        "routeIndex": a.get("routeIndex", 0),
+                    })
+                phases_out.append({"preDelay": ph.get("preDelay", 0.0), "actions": acts_out})
+            branches_out[bname] = {"phases": phases_out}
+
+        sp_depletion = -0.5
+        disable_sp_burst = True
+        for r in (raw_level.get("runes") or []):
+            if r.get("key") == "env_system_new":
+                for e in (r.get("blackboard") or []):
+                    if e.get("key") == "sp_depletion_per_sec":
+                        sp_depletion = float(e.get("value", -0.5))
+                    elif e.get("key") == "disable_sp_burst":
+                        disable_sp_burst = float(e.get("value", 1)) > 0
+
+        s_info = stage_table.get(stage_id, {})
+        life = int(opts.get("maxLifePoint", 3))
+        cost_init = float(opts.get("initialCost", 10.0))
+        cost_max = float(opts.get("maxCost", 99.0))
+        cost_time = float(opts.get("costIncreaseTime", 1.0))
+        deploy_limit = int(opts.get("characterLimit", 8))
+        speed_scale = 0.5
+        fps = 30
+        mechanisms = ["act56side.dream"]
+        mech_config = {
+            "act56side.dream": {
+                "sp_depletion_per_sec": sp_depletion,
+                "disable_sp_burst": disable_sp_burst,
+                "sp_recovery_per_sec": sp_recovery_per_sec,
+                "dreamer_periodic_sp": dreamer_periodic_sp,
+                "interval": dreamer_interval,
+                "dream_cells": dream_cells,
+                "beacon_cells": beacon_cells,
+            }
+        }
+
+        cur.execute("""
+        INSERT INTO stage (
+            stage_id, difficulty, code, name, map_width, map_height,
+            life, cost_init, cost_max, cost_time, deploy_limit, speed_scale,
+            fps, mechanisms, mech_config, required_enemies, branches
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """, (
+            stage_id, diff, code, s_info.get("name", code), W, H,
+            life, cost_init, cost_max, cost_time, deploy_limit, speed_scale,
+            fps, json.dumps(mechanisms), json.dumps(mech_config),
+            json.dumps(sorted(list(req_enemies))), json.dumps(branches_out)
+        ))
+
+    conn.commit()
+    conn.close()
+    print(f"Stage pack build complete: {len(all_stages)} stages written to {out_db}.")
+
 def main():
     root = pathlib.Path("data/gamedata")
     out_dir = pathlib.Path("data")
 
     enemy_db_path = out_dir / "enemydb_pure.sqlite"
     stage_pack_path = out_dir / "stages_act31side.sqlite"
+    act56_pack_path = out_dir / "stages_act56side.sqlite"
 
     build_enemy_db(root, enemy_db_path)
     build_stage_pack(root, stage_pack_path)
+    build_act56side_pack(root, act56_pack_path)
 
 if __name__ == "__main__":
     main()
