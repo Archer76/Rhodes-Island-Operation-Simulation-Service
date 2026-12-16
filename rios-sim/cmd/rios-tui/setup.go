@@ -8,9 +8,10 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
+
+	"rios-sim/app/bootstrap"
 )
 
 // # 首次运行准备（`-setup`）：把「装完 Python 之后的事」一次做完
@@ -63,117 +64,36 @@ const pythonURL = "https://www.python.org/downloads/"
 // ⇒ 判据取**保守**的一侧：**只把实测过的 3.11 当作「确定能跑」**，低于它给一条具名提示
 // 而**不拦**（3.10 很可能也行，但我没有那个解释器实测 —— 未核就不许说成「支持」）。
 const (
-	pythonTestedMinMajor = 3
-	pythonTestedMinMinor = 11
+	pythonTestedMinMajor = bootstrap.PythonTestedMinMajor
+	pythonTestedMinMinor = bootstrap.PythonTestedMinMinor
 )
 
-// parsePyVersion 把 `3.11.9` 这类版本串拆成主次版本号。
-func parsePyVersion(v string) (int, int, bool) {
-	digits := func(s string) (int, bool) {
-		t := strings.TrimFunc(s, func(r rune) bool { return r < '0' || r > '9' })
-		if t == "" {
-			return 0, false
-		}
-		n, err := strconv.Atoi(t)
-		return n, err == nil
-	}
-	parts := strings.Split(strings.TrimSpace(v), ".")
-	if len(parts) < 2 {
-		return 0, 0, false
-	}
-	maj, ok1 := digits(parts[0])
-	min, ok2 := digits(parts[1])
-	if !ok1 || !ok2 {
-		return 0, 0, false
-	}
-	return maj, min, true
-}
+func parsePyVersion(v string) (int, int, bool) { return bootstrap.ParsePyVersion(v) }
+func pythonTooOld(version string) bool         { return bootstrap.PythonTooOld(version) }
 
-// pythonTooOld 判「比实测过的还旧」。**解析不出来时返回 false** —— 不拿猜的东西当判据。
-func pythonTooOld(version string) bool {
-	maj, min, ok := parsePyVersion(version)
-	if !ok {
-		return false
-	}
-	if maj != pythonTestedMinMajor {
-		return maj < pythonTestedMinMajor
-	}
-	return min < pythonTestedMinMinor
-}
-
-// setupStep 是准备计划里的一步。
 type setupStep struct {
-	key  string // python / data / derived
-	what string // 给人看的一句话
-	why  string // 缺的是什么（具名）
+	key  string
+	what string
+	why  string
 }
 
-// setupPlanFrom 是**纯函数**：给定三项的在位情况，给出这次要做什么。
-//
-// 单独抽出来是为了能被判据直接喂四种组合走一遍 —— 真跑一遍 `-setup` 会下载 94 MB，
-// 那是「长等待」，不该塞进无终端自检里。
-// `pythonOld` 单独一项而不是并进 `pythonOK`：**「没有」与「太旧」是两回事** ——
-// 前者非装不可，后者只是「很可能跑得动、但没实测过」。混成一个布尔，提示就只能说一句
-// 含糊话；而本仓的口径是缺件要具名到「缺什么、怎么办」。
-func setupPlanFrom(pythonOK, pythonOld, dataOK, derivedOK bool) []setupStep {
-	out := []setupStep{}
-	switch {
-	case !pythonOK:
-		out = append(out, setupStep{key: "python", what: "装 Python 解释器",
-			why: "没找到可用的解释器（登录、名册、建库三条路都靠它）"})
-	case pythonOld:
-		out = append(out, setupStep{key: "python", what: "换一个新一点的 Python",
-			why: fmt.Sprintf("本机版本低于实测过的 %d.%d（实测跑通的是 3.11 与 3.14）",
-				pythonTestedMinMajor, pythonTestedMinMinor)})
-	}
-	if !dataOK {
-		out = append(out, setupStep{key: "data", what: "取游戏数据（关卡／敌人／干员表）",
-			why: "没找到 data/gamedata/_level_index.json"})
-	}
-	if !derivedOK {
-		out = append(out, setupStep{key: "derived", what: "建派生库（干员库／敌人库／范围索引）",
-			why: "没找到 data/akdb.sqlite"})
+func fromBootstrapSteps(in []bootstrap.SetupStep) []setupStep {
+	out := make([]setupStep, 0, len(in))
+	for _, s := range in {
+		out = append(out, setupStep{key: s.Key, what: s.What, why: s.Why})
 	}
 	return out
 }
 
-// setupPlan 读真实环境，给出这次要做什么。
-func setupPlan() []setupStep {
-	py, ver := probeInterpreter()
-	ddir, _ := findDataDir()
-	dataOK := ddir != "" && fileExists(filepath.Join(ddir, "gamedata", "_level_index.json"))
-	derivedOK := ddir != "" && fileExists(filepath.Join(ddir, "akdb.sqlite"))
-	return setupPlanFrom(py != "", py != "" && pythonTooOld(ver), dataOK, derivedOK)
+func setupPlanFrom(pythonOK, pythonOld, dataOK, derivedOK bool) []setupStep {
+	return fromBootstrapSteps(bootstrap.SetupPlanFrom(pythonOK, pythonOld, dataOK, derivedOK))
 }
-
-// probeInterpreter 探一次解释器：能用就返回它的路径（或名字）与版本号，否则都空。
-func probeInterpreter() (string, string) {
-	py := interpreterName()
-	if ver, _, err := probePython(py); err == nil {
-		return py, ver
-	}
-	return "", ""
-}
-
-// engRoot 给出「工程侧 Python 的根」：`tools/` 的上一层。
-//
-// 开发树里它是仓库根，发布树里它是 `eng/`（迁移图 §12.2）—— 靠**桥脚本的位置**推出来，
-// 而不是各写一套判断（那两套迟早会漂）。
-func engRoot() string {
-	if script, _ := findBridgeScript(); script != "" {
-		return filepath.Dir(filepath.Dir(script))
-	}
-	return ""
-}
-
-// rebuildScript 是那条「把数据与派生库一次做齐」的命令。
-func rebuildScript() string {
-	root := engRoot()
-	if root == "" {
-		return ""
-	}
-	return filepath.Join(root, "tools", "rebuild_data.py")
-}
+func requiredGamedataFiles(ddir string) []string { return bootstrap.RequiredGamedataFiles(ddir) }
+func missingGamedataFile(ddir string) string     { return bootstrap.MissingGamedataFile(ddir) }
+func setupPlan() []setupStep                     { return fromBootstrapSteps(bootstrap.NewService().SetupPlan(nil)) }
+func probeInterpreter() (string, string)         { return bootstrap.ProbeInterpreter() }
+func engRoot() string                            { return bootstrap.EngRoot() }
+func rebuildScript() string                      { return bootstrap.RebuildScript() }
 
 // runSetup 是 `-setup` 的入口。返回码即判据：0 = 可以起界面。
 func runSetup() int {

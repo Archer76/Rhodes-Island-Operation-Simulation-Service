@@ -219,9 +219,11 @@ type OperatorOut struct {
 	McnistSource     *McnistSourceSpec     `json:"mcnist_source,omitempty"`
 	UlpiaSource      *UlpiaSourceSpec      `json:"ulpia_source,omitempty"`
 	RadianSource     *RadianSourceSpec     `json:"radian_source,omitempty"`
-	DminonSource     *DminonSourceSpec     `json:"dminon_source,omitempty"`
-	Sbell2Source     *Sbell2SourceSpec     `json:"sbell2_source,omitempty"`
-	Skill            *SkillSpec            `json:"skill,omitempty"`
+	DminonSource     *DminonSourceSpec          `json:"dminon_source,omitempty"`
+	Sbell2Source     *Sbell2SourceSpec          `json:"sbell2_source,omitempty"`
+	CustomSources    map[string]json.RawMessage `json:"custom_sources,omitempty"`
+	BlockCamo        *MechBlockCamoConfig       `json:"block_camo,omitempty"`
+	Skill            *SkillSpec                 `json:"skill,omitempty"`
 	Active           *Profile              `json:"active,omitempty"`
 
 	//: **只在本进程内用**：这一位干员的技能黑板里落在首发表之外的键。
@@ -1127,7 +1129,27 @@ func buildOperatorOutWithInputs(r DeployRow, covered map[string]int, healMode st
 				}
 			}
 		}
+		if adj, ok := operatorHandlerFor(e.CharID).(SkillSpecAdjuster); ok {
+			if err := adj.AdjustBoundSkill(&out, st, r, meta, sk, act); err != nil {
+				return OperatorOut{}, err
+			}
+		}
 		out.Skill, out.Active = sk, act
+		// Populate skill-sourced block_override and camouflage rules into out.BlockCamo.
+		if meta != nil {
+			if bRules, ok := ParseBlockOverrideRules("skill", meta.RawDescription, meta.Blackboard); ok {
+				if out.BlockCamo == nil {
+					out.BlockCamo = &MechBlockCamoConfig{}
+				}
+				out.BlockCamo.BlockOverrides = append(out.BlockCamo.BlockOverrides, bRules...)
+			}
+			if cRules, ok := ParseCamouflageRules("skill", meta.RawDescription, meta.Blackboard); ok {
+				if out.BlockCamo == nil {
+					out.BlockCamo = &MechBlockCamoConfig{}
+				}
+				out.BlockCamo.CamouflageRules = append(out.BlockCamo.CamouflageRules, cRules...)
+			}
+		}
 		if len(unknown) > 0 {
 			covered["skill_unknown_key_instances"] += len(unknown)
 			if out.SkillUnknownKeys == nil {
@@ -1218,24 +1240,57 @@ func buildOperatorOutWithInputs(r DeployRow, covered map[string]int, healMode st
 		covered["talent_unknown_key_instances"] += len(st.TalentUnknownKeys)
 		out.TalentUnknownKeys = append([]string{}, st.TalentUnknownKeys...)
 	}
+	// Populate talent-sourced block_override, camouflage, and conditional_panel rules into out.BlockCamo.
+	for _, t := range talents {
+		if bRules, ok := ParseBlockOverrideRules("talent", t.RawDescription, t.Blackboard); ok {
+			if out.BlockCamo == nil {
+				out.BlockCamo = &MechBlockCamoConfig{}
+			}
+			out.BlockCamo.BlockOverrides = append(out.BlockCamo.BlockOverrides, bRules...)
+		}
+		if cRules, ok := ParseCamouflageRules("talent", t.RawDescription, t.Blackboard); ok {
+			if out.BlockCamo == nil {
+				out.BlockCamo = &MechBlockCamoConfig{}
+			}
+			out.BlockCamo.CamouflageRules = append(out.BlockCamo.CamouflageRules, cRules...)
+		}
+		if t.Name != tfTeamAuraName {
+			if pRules, _ := ParseConditionalPanelRules(t.RawDescription, t.Blackboard); len(pRules) > 0 {
+				if out.BlockCamo == nil {
+					out.BlockCamo = &MechBlockCamoConfig{}
+				}
+				out.BlockCamo.ConditionalPanels = append(out.BlockCamo.ConditionalPanels, pRules...)
+			}
+		}
+	}
 	var gaps []mechanisms.Gap
 	skillActivates := r.AutoSkill || (out.Skill != nil && (out.Skill.AutoTrigger || out.Skill.Passive))
-	if out.SakikoSource != nil && out.SakikoSource.ConsumerImplemented {
-		gaps = sakikoRemainingGapsFromSpec(out.SakikoSource, out.Name, r.PlanIdx, skillActivates)
-	} else if out.EntelechiaSource != nil && out.EntelechiaSource.ConsumerImplemented {
-		gaps = entelechiaRemainingGapsFromSpec(out.EntelechiaSource, out.Name, r.PlanIdx, skillActivates)
-	} else if out.LingSource != nil && out.LingSource.ConsumerImplemented {
-		gaps = lingRemainingGapsFromSpec(out.LingSource, out.Name, r.PlanIdx)
-	} else if out.LogosSource != nil && out.LogosSource.ConsumerImplemented {
-		gaps = logosRemainingGapsFromSpec(out.LogosSource, out.Name, r.PlanIdx)
-	} else if out.TockaSource != nil && out.TockaSource.ConsumerImplemented {
-		gaps = tockaRemainingGapsFromSpec(out.TockaSource, out.Name, r.PlanIdx)
-	} else if out.DminonSource != nil && out.DminonSource.ConsumerImplemented {
-		gaps = dminonRemainingGapsFromSpec(out.DminonSource, out.Name, r.PlanIdx)
-	} else {
+	handled := false
+	if bgc, ok := operatorHandlerFor(r.Entry.CharID).(BuildGapCollector); ok {
+		gaps, handled = bgc.BuildGaps(&out, r, skillActivates)
+	}
+	if !handled {
 		gaps, err = operatorMechanismGapsWithInputs(r, st, talents, inputs)
 		if err != nil {
 			return OperatorOut{}, err
+		}
+	}
+	if len(out.CustomSources) > 0 && len(gaps) > 0 {
+		var caps SummonFormGapCapabilities
+		if raw, ok := out.CustomSources[mechSummonCustomSourceKey]; ok && len(raw) > 0 {
+			var sc MechSummonConfig
+			if json.Unmarshal(raw, &sc) == nil && sc.ConsumerReady() {
+				caps.Summon = &sc
+			}
+		}
+		if raw, ok := out.CustomSources[mechFormCustomSourceKey]; ok && len(raw) > 0 {
+			var fc MechFormConfig
+			if json.Unmarshal(raw, &fc) == nil && fc.ConsumerReady() {
+				caps.Form = &fc
+			}
+		}
+		if caps.Summon != nil || caps.Form != nil {
+			gaps = FilterSummonFormConsumedGaps(gaps, caps)
 		}
 	}
 	for i := range gaps {

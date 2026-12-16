@@ -247,6 +247,9 @@ func activate(op *operator, t float64, spec *Spec, cost *float64,
 	if sa, ok := operatorHandlerFor(op.spec.CharID).(SkillActivator); ok {
 		sa.OnSkillActivate(op, t, passive, verdict)
 	}
+	if op.blockCamo != nil {
+		op.blockCamo.OnSkillActivate(op, passive, t)
+	}
 	// 冻河 S3 协同响应：持有 S3 标记的干员开启技能时触发加成与标记转移
 	if op.sim != nil && op.sim.objs != nil {
 		for _, other := range *op.sim.objs {
@@ -266,6 +269,16 @@ func activate(op *operator, t float64, spec *Spec, cost *float64,
 		op.powerAttackLeft = float64(op.spec.PowerAttackCount)
 	}
 	op.spCharges++
+	if op.formState != nil {
+		op.formState.OnSkillActivate(op, t, verdict)
+	}
+	if sk.Displacement != nil {
+		var enemies []*enemy
+		if op.sim != nil && op.sim.enemies != nil {
+			enemies = *op.sim.enemies
+		}
+		MechDispOnSkillActivate(op, sk.Displacement, "", nil, enemies, op.sim, nil, t, verdict)
+	}
 	// 技能给的生命上限（原版 `sim.py:2498` → `unit.py:947`）：
 	// 「上限和当前血量一起涨」——`hp += 基准 × pct`，这里用绝对值反推：
 	// `pct × 基准 = 新上限 − 基准`。少了这一句，"开技能翻倍生命上限"的干员
@@ -324,6 +337,23 @@ func deactivate(op *operator) {
 	if op.wisdelState != nil {
 		op.wisdelState.EndSkill()
 	}
+	if op.blockCamo != nil {
+		op.blockCamo.OnSkillDeactivate(op)
+	}
+	var deactT float64
+	var deactVerdict *Verdict
+	if op.sim != nil {
+		if op.sim.time != nil {
+			deactT = *op.sim.time
+		}
+		deactVerdict = op.sim.verdict
+	}
+	if op.spec.Skill != nil && op.spec.Skill.Displacement != nil {
+		MechDispOnSkillDeactivate(op, op.spec.Skill.Displacement, deactT, deactVerdict)
+	}
+	if op.formState != nil {
+		op.formState.OnSkillDeactivate(op, deactT, deactVerdict)
+	}
 	// 生命上限还原（原版 `revert_max_hp_bonus`，unit.py:956）：上限回到基准，
 	// 当前血量按新上限夹一次——**不是**把涨上去那部分再扣掉。
 	op.hp = math.Min(op.hp, op.spec.MaxHP)
@@ -345,6 +375,23 @@ func (o *operator) maxHP() float64 {
 	base += o.ulpiaAuraMaxHP
 	if mh, ok := operatorHandlerFor(o.spec.CharID).(MaxHPModifier); ok {
 		base = mh.ModifyMaxHP(o, base)
+	}
+	if o.formState != nil {
+		base = o.formState.ModifyMaxHP(o, base)
+	}
+	if o.blockCamo != nil && len(o.blockCamo.Config.ConditionalPanels) > 0 {
+		var simOps []*operator
+		var simEnemies []*enemy
+		if o.sim != nil {
+			if o.sim.ops != nil {
+				simOps = *o.sim.ops
+			}
+			if o.sim.enemies != nil {
+				simEnemies = *o.sim.enemies
+			}
+		}
+		mods := EvalConditionalPanels(o, simOps, simEnemies, o.blockCamo)
+		base = ApplyConditionalMaxHP(o, base, mods)
 	}
 	return base
 }
@@ -466,6 +513,23 @@ func (o *operator) atk() float64 {
 			}
 		}
 	}
+	if o.formState != nil {
+		res = o.formState.ModifyATK(o, res)
+	}
+	if o.blockCamo != nil && len(o.blockCamo.Config.ConditionalPanels) > 0 {
+		var simOps []*operator
+		var simEnemies []*enemy
+		if o.sim != nil {
+			if o.sim.ops != nil {
+				simOps = *o.sim.ops
+			}
+			if o.sim.enemies != nil {
+				simEnemies = *o.sim.enemies
+			}
+		}
+		mods := EvalConditionalPanels(o, simOps, simEnemies, o.blockCamo)
+		res = ApplyConditionalATK(o, res, mods)
+	}
 	return res
 }
 
@@ -485,6 +549,26 @@ func (o *operator) defense() float64 {
 			res += base * st.Deployment.Config.S1DefBuff
 		}
 	}
+	if o.elemDefDown != 0 {
+		res = math.Max(0, res-o.elemDefDown)
+	}
+	if o.formState != nil {
+		res = o.formState.ModifyDEF(o, res)
+	}
+	if o.blockCamo != nil && len(o.blockCamo.Config.ConditionalPanels) > 0 {
+		var simOps []*operator
+		var simEnemies []*enemy
+		if o.sim != nil {
+			if o.sim.ops != nil {
+				simOps = *o.sim.ops
+			}
+			if o.sim.enemies != nil {
+				simEnemies = *o.sim.enemies
+			}
+		}
+		mods := EvalConditionalPanels(o, simOps, simEnemies, o.blockCamo)
+		res = ApplyConditionalDEF(o, res, mods)
+	}
 	return res
 }
 
@@ -495,6 +579,12 @@ func (o *operator) res() float64 {
 	}
 	if rm, ok := operatorHandlerFor(o.spec.CharID).(RESModifier); ok {
 		base = rm.ModifyRES(o, base)
+	}
+	if o.elemResDown != 0 {
+		base -= o.elemResDown
+	}
+	if o.formState != nil {
+		base = o.formState.ModifyRES(o, base)
 	}
 	return base
 }
@@ -553,6 +643,12 @@ func (o *operator) interval() float64 {
 		panic("敌数攻速必须使用显式实时场景intervalForEnemies")
 	}
 	extraAspd := o.shuAspd
+	if b := o.elemAspdBonus(); b != 0 {
+		extraAspd += b
+	}
+	if o.formState != nil {
+		extraAspd += o.formState.ExtraASPDFor(o)
+	}
 	// 友方干员受冻河 S2 协同攻速加成
 	if o.sim != nil && o.sim.objs != nil {
 		for _, other := range *o.sim.objs {
@@ -593,12 +689,31 @@ func (o *operator) interval() float64 {
 	if im, ok := operatorHandlerFor(o.spec.CharID).(IntervalModifier); ok {
 		interval = im.ModifyInterval(o, interval)
 	}
+	if o.blockCamo != nil && len(o.blockCamo.Config.ConditionalPanels) > 0 {
+		var simOps []*operator
+		var simEnemies []*enemy
+		if o.sim != nil {
+			if o.sim.ops != nil {
+				simOps = *o.sim.ops
+			}
+			if o.sim.enemies != nil {
+				simEnemies = *o.sim.enemies
+			}
+		}
+		mods := EvalConditionalPanels(o, simOps, simEnemies, o.blockCamo)
+		interval = ApplyConditionalInterval(o, interval, mods)
+	}
 	return interval
 }
 
 func (o *operator) damageType() string {
 	if dt, ok := operatorHandlerFor(o.spec.CharID).(DamageTypeOverride); ok {
 		if typ, hit := dt.DamageType(o); hit {
+			return typ
+		}
+	}
+	if o.formState != nil {
+		if typ, ok := o.formState.OverrideDamageType(); ok {
 			return typ
 		}
 	}
@@ -625,7 +740,7 @@ func (o *operator) maxTarget() int {
 	//: ⚠ 只在她**真的挡住两个以上**时才放宽（`n > 1`）：`n` 取 0 会让
 	//: `pickTargets` 空手而归 ⇒ 这位干员在没挡住人的时候**一次都不出手**；
 	//: 而「没挡住人的近战打不到人」看起来与「机制没接」一模一样。
-	if o.spec.AttacksAllBlocked {
+	if o.spec.AttacksAllBlocked || (o.formState != nil && o.formState.AttacksAllBlocked()) {
 		if n := len(o.blocking); n > 1 {
 			return n
 		}

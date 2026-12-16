@@ -208,9 +208,10 @@ type OperatorSpec struct {
 	McnistSource     *McnistSourceSpec     `json:"mcnist_source,omitempty"`
 	UlpiaSource      *UlpiaSourceSpec      `json:"ulpia_source,omitempty"`
 	RadianSource     *RadianSourceSpec     `json:"radian_source,omitempty"`
-	DminonSource     *DminonSourceSpec     `json:"dminon_source,omitempty"`
-	Sbell2Source     *Sbell2SourceSpec     `json:"sbell2_source,omitempty"`
-	Placeholders     []mechanisms.Gap      `json:"mechanism_placeholders,omitempty"`
+	DminonSource     *DminonSourceSpec          `json:"dminon_source,omitempty"`
+	Sbell2Source     *Sbell2SourceSpec          `json:"sbell2_source,omitempty"`
+	CustomSources    map[string]json.RawMessage `json:"custom_sources,omitempty"`
+	Placeholders     []mechanisms.Gap           `json:"mechanism_placeholders,omitempty"`
 	CharID           string                `json:"char_id"`
 	Name             string                `json:"name"`
 	Cell             [2]int                `json:"cell"`
@@ -417,7 +418,8 @@ type OperatorSpec struct {
 	//: 规格没写（0）时按 `defaultProbRNGSeed`（写死的 1）走——**不是**隐式随机。
 	RNGSeed uint64 `json:"rng_seed,omitempty"`
 
-	Skill *SkillSpec `json:"skill,omitempty"`
+	BlockCamo *MechBlockCamoConfig `json:"block_camo,omitempty"`
+	Skill     *SkillSpec           `json:"skill,omitempty"`
 	//: **技能开启期间**的那一套数值。`Skill != nil` 时必须有。
 	//: 与 `OperatorSpec` 顶层的（＝未开启的那一套）成对使用：Go 只负责在
 	//: 技能开/关的那一刻整套换过去，**不算任何一个数**。
@@ -515,7 +517,8 @@ type SkillSpec struct {
 	CostGain float64 `json:"cost_gain"`
 	// Instant own healing on successful activation, fraction of current max HP.
 	// Not attack healing, regen or lifesteal; the producer claims exact sources.
-	SelfHealMaxHPRatio float64 `json:"self_heal_max_hp_ratio,omitempty"`
+	SelfHealMaxHPRatio float64               `json:"self_heal_max_hp_ratio,omitempty"`
+	Displacement       *MechDisplacementSpec `json:"displacement,omitempty"`
 }
 
 // SkillUseSpec 是一次**手动开技能**的请求。

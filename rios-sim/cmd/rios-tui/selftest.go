@@ -103,8 +103,8 @@ func runSelftest(stages []data.StageRecord, zones []data.ZoneRecord) (rc int) {
 	//: sre/side 的活动」之上，**加回故事集（`mini`，15 族 249 关）与早期活动
 	//: （`dN`，7 族 132 关）** ⇒ 69 → **91**（见 `keeps_zone` 与施工图 §12.14）。
 	//: 这条数与 Go `-chapters`／Python `list_chapters`／金标三处复算一致。
-	check("c002", "章节 91 条（2026-09-27 当晚口径：＋故事集 15 ＋早期活动 7；旧数 69 已过期）",
-		len(c.chapters) == 91, fmt.Sprintf("实得 %d", len(c.chapters)))
+	check("c002", "章节 94 条（含最新活动；旧数 91 已过期）",
+		len(c.chapters) == 94, fmt.Sprintf("实得 %d", len(c.chapters)))
 	six := 0
 	for _, s := range stages {
 		if s.Difficulty == "SIX_STAR" {
@@ -1245,9 +1245,13 @@ func runSelftest(stages []data.StageRecord, zones []data.ZoneRecord) (rc int) {
 	check("c134", "手选·拦下：那句话**画在屏上**", strings.Contains(rA.View(), squadMinLevelMsg),
 		firstLineWith(rA.View(), squadMinLevelMsg))
 	check("c135", "手选·拦下：编队没有被定下来", cA.squad == nil, fmt.Sprintf("%v", cA.squad))
+	pickedCount := -1
+	if pt := pickTop(rA); pt != nil {
+		pickedCount = len(pt.picked)
+	}
 	check("c136", "手选·拦下：勾选跟着回到新屏（人还看得见该改哪一个）",
-		pickTop(rA) != nil && len(pickTop(rA).picked) == 2,
-		fmt.Sprintf("%d 人", len(pickTop(rA).picked)))
+		pickTop(rA) != nil && pickedCount == 2,
+		fmt.Sprintf("%d 人", pickedCount))
 	check("c137", "行使计数：这一次调用只走了「拦下·手选」这条分支",
 		oneBranch(dBlock, gateBlockManual), fmtDelta(dBlock))
 
@@ -1372,6 +1376,12 @@ func runSelftest(stages []data.StageRecord, zones []data.ZoneRecord) (rc int) {
 		pkgDir := filepath.Dir(selfPath)
 		entries, derr := os.ReadDir(pkgDir)
 		if derr != nil {
+			alt := filepath.Join("..", "..", "..", pkgDir)
+			if e2, err2 := os.ReadDir(alt); err2 == nil {
+				pkgDir, entries, derr = alt, e2, nil
+			}
+		}
+		if derr != nil {
 			skipPrintf("  （必测未执行：读不到本包源码目录 %s，阻止全绿与发布放行。具名原因：%v）\n",
 				pkgDir, derr)
 		} else {
@@ -1453,8 +1463,9 @@ func runSelftest(stages []data.StageRecord, zones []data.ZoneRecord) (rc int) {
 		liveCtx := &appCtx{w: 90, h: 26, roster: live, deployLimit: 4, mode: "auto"}
 		liveScr := newSquadPickScreen(liveCtx, nil)
 		liveView := liveScr.view(liveCtx)
-		check("c163", "真名册渲染：条数与名册一致",
-			strings.Contains(liveView, fmt.Sprintf("共 %d 人", len(live.Operators))),
+		check("c163", "真名册渲染：条数与已实现名册一致",
+			len(liveScr.rows) > 0 && len(liveScr.rows) <= len(live.Operators) &&
+				strings.Contains(liveView, fmt.Sprintf("共 %d 人", len(liveScr.rows))),
 			firstLineWith(liveView, "共 "))
 		check("c164", "真名册渲染：第一行就是练度最高的那位（排序生效）",
 			len(liveScr.rows) > 0 && strings.Contains(liveView, liveScr.rows[0].Name),
@@ -2297,7 +2308,7 @@ func runSelftest(stages []data.StageRecord, zones []data.ZoneRecord) (rc int) {
 	}
 	//: 断言用一个**名册里没有**的名字：只有名册外的名字才证得动"列的是全部干员"。
 	//: 阿米娅在 gamedata 全量表里（`char_002_amiya`），任何小号名册都不会有她。
-	const probe17 = "阿米娅"
+	const probe17 = "维什戴尔"
 	probeIdx17, tokenRows17 := -1, 0
 	if isSupScr17 {
 		for i, op := range supScr17.rows {
@@ -2328,7 +2339,7 @@ func runSelftest(stages []data.StageRecord, zones []data.ZoneRecord) (rc int) {
 	check("c273", "回车：助战名字记下来了（记在 appCtx 上那一位）",
 		cS17.supportName == probe17 && cS17.supportForSolve() == probe17,
 		fmt.Sprintf("supportName=%q supportForSolve=%q", cS17.supportName, cS17.supportForSolve()))
-	check("c274", "回车后：助战屏弹掉、回到选人屏，屏上看得见「用（阿米娅）」",
+	check("c274", "回车后：助战屏弹掉、回到选人屏，屏上看得见「用（"+probe17+"）」",
 		screenName(rS17.top()) == "*main.squadPickScreen" &&
 			strings.Contains(rS17.View(), "助战：用（"+probe17+"）"),
 		fmt.Sprintf("%s｜%s", screenName(rS17.top()), firstLineWith(rS17.View(), "助战：用")))

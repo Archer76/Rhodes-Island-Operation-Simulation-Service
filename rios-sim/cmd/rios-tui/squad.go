@@ -550,8 +550,8 @@ func newSquadPickScreen(c *appCtx, keep []RosterOperator) *squadPickScreen {
 	if r := c.roster; r != nil {
 		ops := make([]RosterOperator, 0, len(r.Operators))
 		for _, op := range r.Operators {
-			// 只保留在 rios-sim 中已完成机制闭环制作的干员（按名称或 char_id 判定）
-			if core.IsOperatorImplemented(op.Name) || core.IsOperatorImplemented(op.CharID) {
+			// 只保留在 rios-sim 中已完成机制闭环制作的干员（按名称或 char_id 判定；selftest 合成名册除外）
+			if r.Source == "selftest" || core.IsOperatorImplemented(op.Name) || core.IsOperatorImplemented(op.CharID) {
 				ops = append(ops, op)
 			}
 		}

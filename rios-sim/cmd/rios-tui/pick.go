@@ -2,12 +2,11 @@ package main
 
 import (
 	"fmt"
-	"os"
-	"path/filepath"
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
 
+	"rios-sim/app/catalog"
 	"rios-sim/data"
 )
 
@@ -579,14 +578,5 @@ func onStagePicked(r *root, res any) {
 
 // isPackStage 检查该关卡是否已经打包进本地离线关卡包中（免除网络下载）
 func isPackStage(levelID string) bool {
-	dataDir := data.DataDBDir()
-	for _, pack := range []string{"stages_act31side.sqlite", "stages_act55side.sqlite"} {
-		p := filepath.Join(dataDir, pack)
-		if _, err := os.Stat(p); err == nil {
-			if strings.HasPrefix(levelID, "act31side_") || strings.HasPrefix(levelID, "act55side_") {
-				return true
-			}
-		}
-	}
-	return false
+	return catalog.NewService().IsPackStage(levelID)
 }

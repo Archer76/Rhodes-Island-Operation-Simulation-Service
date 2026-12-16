@@ -1,0 +1,73 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --rios-surface-canvas: #0c0f14;
+  --rios-surface-panel: #12171f;
+  --rios-surface-elevated: #18202b;
+  --rios-surface-inset: #0b0e13;
+
+  --rios-ink-primary: #eff4fa;
+  --rios-ink-secondary: #9fb0c3;
+  --rios-ink-muted: #64748b;
+  --rios-ink-inverse: #041520;
+
+  --rios-line-subtle: #1f2836;
+  --rios-line-strong: #2d3c50;
+  --rios-grid-line: rgba(255, 255, 255, 0.025);
+
+  --rios-accent-primary: #00b8e6;
+  --rios-accent-hover: #22c7f0;
+  --rios-accent-deep: #005f87;
+  --rios-accent-soft: rgba(0, 184, 230, 0.14);
+
+  --rios-cta-hover-bg: #f1f5f9;
+  --rios-cta-hover-ink: #0f172a;
+
+  --rios-status-ok: #34d399;
+  --rios-status-ok-soft: rgba(52, 211, 153, 0.14);
+  --rios-status-warn: #f2c94c;
+  --rios-status-warn-soft: rgba(242, 201, 76, 0.14);
+  --rios-status-danger: #e85d3f;
+  --rios-status-danger-soft: rgba(232, 93, 63, 0.16);
+  --rios-status-info: #38bdf8;
+  --rios-status-info-soft: rgba(56, 189, 248, 0.14);
+
+  --rios-font-sans: "Segoe UI", "Microsoft YaHei UI", "PingFang SC", system-ui, sans-serif;
+  --rios-font-display: "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif;
+  --rios-font-mono: "Cascadia Code", "JetBrains Mono", Consolas, monospace;
+
+  --rios-radius-control: 2px;
+  --rios-radius-panel: 3px;
+  --rios-shadow-panel: 0 2px 8px rgba(0, 0, 0, 0.28);
+  --rios-shadow-elevated: 0 12px 32px rgba(0, 0, 0, 0.48);
+
+  --rios-space-panel: 1rem;
+  --rios-space-gap: 0.75rem;
+}
+
+:root[data-density='compact'] {
+  --rios-space-panel: 0.75rem;
+  --rios-space-gap: 0.5rem;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+}
+
+.rios-grid-bg {
+  background-image:
+    linear-gradient(to right, var(--rios-grid-line) 1px, transparent 1px),
+    linear-gradient(to bottom, var(--rios-grid-line) 1px, transparent 1px);
+  background-size: 32px 32px;
+}
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--rios-line-strong) transparent;
+}

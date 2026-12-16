@@ -1,13 +1,14 @@
 package main
 
 import (
-	"sort"
 	"strings"
 
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
+
+	"rios-sim/app/account"
 )
 
 // R.I.O.S. 控制台视觉系统。仅改变绘制，不改变屏栈、行数或命中坐标。
@@ -72,18 +73,7 @@ func reasonOf(s string) string {
 //
 // ★ 只有这一份：选人屏的显示序与解算屏补人用的池子序是**同一个口径**，两处各写一遍
 // 迟早会漂，而"补进来的人不一样"在下游只表现为"结果不一样"，极难查。
-func sortByLevelDesc(ops []RosterOperator) {
-	sort.SliceStable(ops, func(i, j int) bool {
-		a, b := ops[i], ops[j]
-		if a.Elite != b.Elite {
-			return a.Elite > b.Elite
-		}
-		if a.Level != b.Level {
-			return a.Level > b.Level
-		}
-		return a.CharID < b.CharID
-	})
-}
+func sortByLevelDesc(ops []RosterOperator) { account.SortByLevelDesc(ops) }
 
 // pad 补齐到 w 列（按视觉宽度，见文件头）。
 func pad(s string, w int) string {

@@ -88,6 +88,12 @@ func bindSkillAtLevelWithInputs(charID string, slot, level int, baseATK, baseDEF
 	if ratio, exact := instantSelfHealRatio(*meta); exact {
 		spec.SelfHealMaxHPRatio = ratio
 	}
+	if charID != sbell2CharID && charID != ulpiaCharID && charID != chen3CharID {
+		if dispSpec, _, dispSemOK := ParseMechDisplacementSpec("skill", meta.RawDescription, meta.Blackboard, meta.Duration); dispSemOK && (dispSpec.HasEnemyDisp() || dispSpec.HasSelfDisp()) {
+			d := dispSpec
+			spec.Displacement = &d
+		}
+	}
 	//: ⚠ `MaxCharge` 的缺省是 **1**（`skillmeta.go` 的注释：`or 1`）。
 	//: 落成 0 会让「每秒回一次」变成「永不回」。
 	if spec.MaxCharge < 1 {

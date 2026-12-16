@@ -1,18 +1,11 @@
 package main
 
 import (
-	"bufio"
-	"bytes"
 	"context"
-	"encoding/json"
-	"fmt"
-	"io"
-	"os"
-	"os/exec"
-	"sync"
 	"sync/atomic"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"rios-sim/app/solver"
 	"rios-sim/progress"
 )
 
@@ -77,15 +70,12 @@ func (t *solveTask) next() tea.Cmd {
 		case m := <-t.result:
 			return t.finalMessage(m)
 		case <-t.ctx.Done():
-			// Wait for exec.Wait to reap the process; this wait is outside the UI.
 			<-t.exited
 			return t.finalMessage(<-t.result)
 		}
 	}
 }
 
-// Once the final result is available the producer cannot emit another snapshot.
-// Deliver any pending last snapshot first, then the final result on the next command.
 func (t *solveTask) finalMessage(m solveRoundMsg) tea.Msg {
 	select {
 	case p := <-t.updates:
@@ -96,136 +86,27 @@ func (t *solveTask) finalMessage(m solveRoundMsg) tea.Msg {
 	}
 }
 
-// stderr is a separate, versioned progress stream. Plain diagnostic lines are
-// retained in a bounded tail and never interpreted as stdout responses.
-type progressWriter struct {
-	mu        sync.Mutex
-	pending   []byte
-	tail      []byte
-	requestID int
-	emit      func(progress.Snapshot)
-}
-
-func (w *progressWriter) Write(p []byte) (int, error) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	w.pending = append(w.pending, p...)
-	for {
-		i := bytes.IndexByte(w.pending, '\n')
-		if i < 0 {
-			break
-		}
-		line := w.pending[:i]
-		var event struct {
-			Type     string            `json:"type"`
-			Progress progress.Snapshot `json:"progress"`
-		}
-		if json.Unmarshal(line, &event) == nil && event.Type == "solve_progress" {
-			if event.Progress.RequestID == w.requestID && w.emit != nil {
-				w.emit(event.Progress)
-			}
-		} else {
-			w.tail = append(w.tail, line...)
-			w.tail = append(w.tail, '\n')
-		}
-		w.pending = w.pending[i+1:]
+func toAppSolveParams(p solveParams) solver.SolveParams {
+	return solver.SolveParams{
+		LevelID:    p.levelID,
+		RosterPath: p.rosterPath,
+		Difficulty: p.difficulty,
+		Pool:       p.pool,
+		PerOp:      p.perOp,
+		Beam:       p.beam,
+		Support:    p.support,
 	}
-	if len(w.pending) > 1<<20 {
-		w.tail = append(w.tail, w.pending...)
-		w.pending = nil
-	}
-	if len(w.tail) > 8192 {
-		w.tail = append([]byte(nil), w.tail[len(w.tail)-8192:]...)
-	}
-	return len(p), nil
-}
-func (w *progressWriter) diagnostic() string {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	return string(append(append([]byte(nil), w.tail...), w.pending...))
 }
 
 func solveRequest(p solveParams, depth int) map[string]any {
-	spec := map[string]any{"roster": p.rosterPath, "operators": p.pool,
-		"max_ops": depth, "min_ops": 1, "beam": p.beam, "per_op": p.perOp, "difficulty": p.difficulty}
-	if p.support != "" {
-		spec["support"] = p.support
-	}
-	return map[string]any{"id": 1, "cmd": "solve", "level": p.levelID, "spec": spec}
+	return solver.BuildRequest(toAppSolveParams(p), depth)
 }
 
 func runSolveStreaming(ctx context.Context, p solveParams, depth int, emit func(progress.Snapshot)) (solveOutView, error) {
-	ec, err := newEngineClient()
-	if err != nil {
-		return solveOutView{}, err
-	}
-	return ec.solveStreaming(ctx, p, depth, emit)
-}
-func (e *engineClient) solveStreaming(ctx context.Context, p solveParams, depth int, emit func(progress.Snapshot)) (solveOutView, error) {
-	var out solveOutView
-	line, err := json.Marshal(solveRequest(p, depth))
-	if err != nil {
-		return out, err
-	}
-	c := exec.CommandContext(ctx, e.path, e.args...)
-	c.Dir = e.dir
-	if d := engineDataRoot(); d != "" {
-		c.Env = append(os.Environ(), "RIOS_DATA="+d)
-	}
-	c.Stdin = bytes.NewReader(append(line, '\n'))
-	var stdout bytes.Buffer
-	stderr := &progressWriter{requestID: 1, emit: emit}
-	c.Stdout = &stdout
-	c.Stderr = stderr
-	err = c.Run()
-	if ctx.Err() != nil {
-		return out, ctx.Err()
-	}
-	if err != nil {
-		return out, fmt.Errorf("★ 引擎退出失败：%w；stderr：%s", err, tailLines(stderr.diagnostic(), 6))
-	}
-	// Exactly one final stdout response, regardless of progress volume.
-	scanner := bufio.NewScanner(&stdout)
-	scanner.Buffer(make([]byte, 4096), 1<<26)
-	var responseLine []byte
-	for scanner.Scan() {
-		if len(bytes.TrimSpace(scanner.Bytes())) == 0 {
-			continue
-		}
-		if responseLine != nil {
-			return out, fmt.Errorf("★ 解算收到多条最终应答")
-		}
-		responseLine = append([]byte(nil), scanner.Bytes()...)
-	}
-	if err := scanner.Err(); err != nil {
-		return out, err
-	}
-	if responseLine == nil {
-		return out, fmt.Errorf("★ 引擎没有给出应答：%s", tailLines(stderr.diagnostic(), 6))
-	}
-	var resp struct {
-		ID    int             `json:"id"`
-		OK    bool            `json:"ok"`
-		Error string          `json:"error"`
-		Solve json.RawMessage `json:"solve"`
-	}
-	if err := json.Unmarshal(responseLine, &resp); err != nil {
-		return out, fmt.Errorf("★ 解算应答解析失败：%w", err)
-	}
-	if resp.ID != 1 {
-		return out, fmt.Errorf("★ 解算应答 id 对不上：%d", resp.ID)
-	}
-	if !resp.OK {
-		return out, fmt.Errorf("★ 引擎报错：%s", resp.Error)
-	}
-	if len(resp.Solve) == 0 {
-		return out, fmt.Errorf("★ 引擎应答缺 solve 段")
-	}
-	if err := json.Unmarshal(resp.Solve, &out); err != nil {
-		return out, fmt.Errorf("★ solve 段解不开：%w", err)
-	}
-	return out, nil
+	return solver.NewService().RunRound(ctx, toAppSolveParams(p), depth, emit)
 }
 
-// Assert the writer remains a streaming stderr sink, not a whole-run buffer.
-var _ io.Writer = (*progressWriter)(nil)
+func (e *engineClient) solveStreaming(ctx context.Context, p solveParams, depth int, emit func(progress.Snapshot)) (solveOutView, error) {
+	svc := &solver.Service{Client: e.toRuntime()}
+	return svc.RunRound(ctx, toAppSolveParams(p), depth, emit)
+}

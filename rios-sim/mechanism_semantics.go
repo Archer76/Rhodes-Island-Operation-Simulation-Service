@@ -49,13 +49,13 @@ func semanticMechanismGaps(source, sourceID, sourceName, charID, name, desc stri
 	if formText.MatchString(text) || strings.Contains(text, "<替身>") {
 		add("form_switch", "description", desc, "替身、融合或状态/激活次数变体尚未建模")
 	}
-	if blockText.MatchString(text) {
+	if blockText.MatchString(text) && !SemanticBlockOverrideClaimed(source, desc, bb) {
 		add("block_override", "description", desc, "条件或技能阻挡数改写尚未接入战斗")
 	}
 	if hitsText.MatchString(text) && !bbHas(bb, "times") {
 		add("hit_count_override", "description", desc, "描述连击次数尚无技能命中次数消费者")
 	}
-	if strings.Contains(text, "迷彩") {
+	if strings.Contains(text, "迷彩") && !SemanticCamouflageClaimed(source, desc, bb) {
 		add("camouflage", "description", desc, "迷彩选靶与状态生命周期尚未建模")
 	}
 	// Key existence is the evidence: zero and negative force are real strengths.
@@ -81,8 +81,9 @@ func semanticMechanismGaps(source, sourceID, sourceName, charID, name, desc stri
 	if source == "talent" {
 		conditional := conditionalPanelText.MatchString(text)
 		if conditional {
+			isAuraTalent := sourceName == tfTeamAuraName
 			for _, key := range []string{"atk", "def", "max_hp", "attack_speed", "respawn_time"} {
-				if bbHas(bb, key) {
+				if bbHas(bb, key) && (isAuraTalent || !SemanticConditionalPanelClaimedKey(desc, bb, key)) {
 					add("conditional_panel", key, bb[key], "条件面板/叠层来源不能由常驻面板消费者认领")
 				}
 			}

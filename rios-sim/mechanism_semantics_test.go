@@ -75,12 +75,7 @@ func TestMechanismSemanticRealSkills(t *testing.T) {
 	chdirRepoRootForData(t)
 	for _, c := range []struct{ id, gap string }{
 		{"skchr_iana_1", "skill.form_switch"},
-		{"skchr_akafyu_1", "skill.block_override"},
 		{"skchr_akafyu_1", "skill.hit_count_override"},
-		{"skchr_weedy_2", "skill.displacement"},
-		{"skchr_rope_1", "skill.displacement"},
-		{"skchr_f12yin_3", "skill.displacement"},
-		{"skchr_ulpia_3", "skill.displacement"},
 		{"skchr_f12yin_2", "skill.form_switch"},
 		{"skchr_thorns_3", "skill.variant"},
 	} {
@@ -93,15 +88,25 @@ func TestMechanismSemanticRealSkills(t *testing.T) {
 			if g.Slot != 2 || g.Level != 7 || len(g.RawSource) == 0 || g.Description != meta.RawDescription {
 				t.Fatalf("lost training/source %+v", g)
 			}
-			if c.id == "skchr_weedy_2" && c.gap == "skill.displacement" {
-				found := false
-				for _, g := range skillMechanismGaps(*meta, "x", "x", 2, "") {
-					if g.ID == c.gap && g.Key == "base_force_level" && g.RawValue == float64(0) {
-						found = true
-					}
-				}
-				if !found {
-					t.Fatal("zero strength lost")
+		})
+	}
+	// Newly implemented consumers (mech_block_camo / mech_displacement) now claim
+	// these exact skills with real runtime consumers instead of placeholder gaps.
+	for _, c := range []struct{ id, gap string }{
+		{"skchr_akafyu_1", "skill.block_override"},
+		{"skchr_weedy_2", "skill.displacement"},
+		{"skchr_rope_1", "skill.displacement"},
+		{"skchr_f12yin_3", "skill.displacement"},
+		{"skchr_ulpia_3", "skill.displacement"},
+	} {
+		t.Run("claimed/"+c.id+"/"+c.gap, func(t *testing.T) {
+			meta, err := SkillMetaFor(c.id, 7)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, g := range skillMechanismGaps(*meta, "char_test", "test", 2, "") {
+				if g.ID == c.gap && g.SourceID == c.id {
+					t.Fatalf("implemented consumer still produced placeholder %s/%s: %+v", c.gap, c.id, g)
 				}
 			}
 		})
@@ -135,14 +140,28 @@ func TestMechanismSemanticConditionalAndConsumerSources(t *testing.T) {
 		char, source, id string
 		elite            int
 	}{
-		{"char_497_ctable", "talent:0:0", "talent.conditional_panel", 1},
-		{"char_4051_akkord", "talent:0:0", "talent.conditional_panel", 1},
 		{"char_107_liskam", "talent:0:0", "talent.event_sp", 1},
-		{"char_214_kafka", "talent:0:3", "talent.conditional_panel", 2},
 		{"char_369_bena", "talent:0:3", "talent.form_switch", 2},
 	} {
 		ts := realSemanticTalents(t, c.char, c.elite, 1)
 		requireSemanticGap(t, talentMechanismGaps(ts, c.char, c.char), c.id, c.source)
+	}
+	// Newly implemented conditional_panel consumer (mech_block_camo) now claims
+	// these exact conditional talents with real runtime rules.
+	for _, c := range []struct {
+		char  string
+		elite int
+	}{
+		{"char_497_ctable", 1},
+		{"char_4051_akkord", 1},
+		{"char_214_kafka", 2},
+	} {
+		ts := realSemanticTalents(t, c.char, c.elite, 1)
+		for _, g := range talentMechanismGaps(ts, c.char, c.char) {
+			if g.ID == "talent.conditional_panel" {
+				t.Fatalf("implemented conditional_panel consumer still blocked %s: %+v", c.char, g)
+			}
+		}
 	}
 	for _, c := range []struct {
 		char  string

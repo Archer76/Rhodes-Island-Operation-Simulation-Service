@@ -237,6 +237,12 @@ func processEntityDeploys(ctx *EntityDeployContext, queue []EntityDeploySpec) ([
 				continue
 			}
 		}
+		if owner.summonPool != nil {
+			if _, err := owner.summonPool.TryDeploy(ctx, owner, req, nil); err != nil {
+				return queue, err
+			}
+			continue
+		}
 		if err := deployGenericEntity(ctx, owner, req); err != nil {
 			return queue, err
 		}
@@ -368,6 +374,12 @@ func (o *operator) runExitCleanup(t float64, verdict *Verdict) {
 	}
 	if o.onExit != nil {
 		o.onExit(o, t, verdict)
+	}
+	if o.blockCamo != nil {
+		o.blockCamo.OnExit()
+	}
+	if o.summonPool != nil {
+		o.summonPool.OnOwnerExit(t, verdict)
 	}
 	if !o.isSummon && o.sim != nil && o.sim.ops != nil {
 		for _, s := range *o.sim.ops {

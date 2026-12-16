@@ -248,6 +248,7 @@ func planFromState(stageID string, state []CandidateRow,
 		d := core.DeployOrder{
 			Operator: c.Operator, Position: c.Position,
 			Direction: c.Direction, Skill: c.Skill, Mastery: c.Mastery,
+			AutoSkill: true,
 		}
 		if c.SkillLevel != 0 {
 			v := c.SkillLevel
@@ -303,6 +304,13 @@ func evalStateWithInputsContext(ctx context.Context, level, path string, q Solve
 		return nil, nil, "canceled", err
 	}
 	plan := planFromState(st.LevelID, state, roster)
+	return evalPlanWithInputsContext(ctx, level, path, q, st, plan, inputs)
+}
+
+func evalPlanWithInputsContext(ctx context.Context, level, path string, q SolveQuery, st *Stage, plan core.PlayPlan, inputs *buildInputs) (*core.PlayPlan, *Verdict, string, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, nil, "canceled", err
+	}
 	if err := plan.Validate(); err != nil {
 		return nil, nil, "plan_invalid", err
 	}
@@ -616,7 +624,7 @@ func SolveWithProgress(level, path string, q SolveQuery, notify func(progress.Sn
 	inputs := newBuildInputs(level, path, q.Difficulty)
 	inputs.roster = roster
 	inputs.gateOnce.Do(func() { inputs.gateStage = st })
-	//: 第一层照旧走几何剪枝（同一份实现，不另写）
+	//: 第一层照旧走几何剪枝（同一份实现，不另写），同时拉取全量候选供故障驱动扩展
 	cands, err := CandidatesFor(level, path, q.Difficulty, CandidatesQuery{
 		inputs: inputs,
 		Roster: q.Roster, Operators: q.Operators, PerOp: q.PerOp,
@@ -624,9 +632,28 @@ func SolveWithProgress(level, path string, q SolveQuery, notify func(progress.Sn
 	if err != nil {
 		return out, err
 	}
-	snap.Candidates = len(cands.Rows)
-	emit("candidates", fmt.Sprintf("几何候选 %d", len(cands.Rows)))
-	if len(cands.Rows) == 0 {
+	baseCands := expandMultiSkillCandidates(cands.Rows, q, roster)
+	roles := buildOpRoleIndex(baseCands)
+	respawnByOp := loadOpRespawnTimes(baseCands)
+	baseCands = rescoreCandidatesWithSkillRange(st, inputs, q.SpeedScale, baseCands, roles)
+	altSkills := buildAltSkillsByOp(baseCands, q, roster)
+	if _, rawStage, rerr := inputs.stageData(); rerr == nil && len(rawStage) > 0 {
+		devInv := inspectStageDevices(rawStage, st.Map.Height)
+		if len(devInv.TokenCards) > 0 || len(devInv.TokenInsts) > 0 {
+			out.Params["stage_devices"] = devInv
+		}
+	}
+	var fallbackCands []CandidateRow
+	if fullCands, ferr := CandidatesFor(level, path, q.Difficulty, CandidatesQuery{
+		inputs: inputs,
+		Roster: q.Roster, Operators: q.Operators, PerOp: 24,
+		Skills: q.Skills, SpeedScale: q.SpeedScale}); ferr == nil {
+		rescoredFull := rescoreCandidatesWithSkillRange(st, inputs, q.SpeedScale, expandMultiSkillCandidates(fullCands.Rows, q, roster), roles)
+		fallbackCands = buildExtraFallbackPool(rescoredFull, baseCands, 2)
+	}
+	snap.Candidates = len(baseCands)
+	emit("candidates", fmt.Sprintf("几何候选 %d（补充位 %d）", len(baseCands), len(fallbackCands)))
+	if len(baseCands) == 0 {
 		//: ★ **空名单与"剪枝剪没了"是两回事**，别把原因指错方向
 		if len(q.Operators) == 0 {
 			out.Note = "候选名单是空的：搜索只在给定的名单里挑人，空名单搜不出任何东西。"
@@ -653,32 +680,7 @@ func SolveWithProgress(level, path string, q SolveQuery, notify func(progress.Sn
 	var overall *scoredState
 	for depth := 1; depth <= maxOps; depth++ {
 		stats.Depths++
-		seeds := [][]CandidateRow{nil}
-		if len(beamStates) > 0 {
-			seeds = make([][]CandidateRow, 0, len(beamStates))
-			for _, s := range beamStates {
-				seeds = append(seeds, s.state)
-			}
-		}
-		tried := 0
-		states := [][]CandidateRow{}
-		for _, seed := range seeds {
-			usedOp := map[string]bool{}
-			usedPos := map[[2]int]bool{}
-			for _, c := range seed {
-				usedOp[c.Operator] = true
-				usedPos[c.Position] = true
-			}
-			for _, cand := range cands.Rows {
-				if usedOp[cand.Operator] || usedPos[cand.Position] {
-					continue
-				}
-				tried++
-				next := make([]CandidateRow, 0, len(seed)+1)
-				next = append(next, seed...)
-				states = append(states, append(next, cand))
-			}
-		}
+		states, tried := expandDepthStatesV2(beamStates, baseCands, fallbackCands, roles, altSkills)
 		stats.StatesBuilt += len(states)
 		//: ★★ 2026-09-28 博士裁：「多线程要做，出三星直接给结果」——见 `evalDepthParallel`
 		//: 的注释（并行 ＋ 出三星即收工 ＋ 先串行热一次表缓存）。
@@ -731,7 +733,7 @@ func SolveWithProgress(level, path string, q SolveQuery, notify func(progress.Sn
 		seen := map[string]bool{}
 		uniq := make([]scoredState, 0, len(pool))
 		for _, it := range pool {
-			k := dedupeKey(it.state)
+			k := stateOrderAwareDedupeKey(it.state)
 			if seen[k] {
 				stats.DedupeHit++
 				continue
@@ -739,9 +741,7 @@ func SolveWithProgress(level, path string, q SolveQuery, notify func(progress.Sn
 			seen[k] = true
 			uniq = append(uniq, it)
 		}
-		if len(uniq) > beam {
-			uniq = uniq[:beam]
-		}
+		uniq = selectDiverseBeamV2(uniq, beam, roles)
 		beamStates = uniq
 		snap.Kept = len(uniq)
 		best := uniq[0]
@@ -763,13 +763,54 @@ func SolveWithProgress(level, path string, q SolveQuery, notify func(progress.Sn
 		out.Steps = append(out.Steps, step)
 		out.Depth = depth
 		if starsOf(best.v) == 3 && depth >= minOps {
+			// 3★ 后执行反向删人精简（Ablation），尽可能压缩为少人高效解
+			if len(best.state) > minOps {
+				emit("ablating", fmt.Sprintf("已获 3★（%d 人），尝试反向精简阵容...", len(best.state)))
+				reduced, extraEvals := ablateThreeStarPlan(context.Background(), best, minOps,
+					func(ctx context.Context, s []CandidateRow) (*core.PlayPlan, *Verdict, string, error) {
+						return evalStateWithInputsContext(ctx, level, path, q, st, s, roster, inputs)
+					})
+				stats.Evaluated += extraEvals
+				if len(reduced.state) < len(best.state) {
+					out.Note = fmt.Sprintf("已自动精简阵容：%d 人 → %d 人三星通关", len(best.state), len(reduced.state))
+					best = reduced
+				}
+			}
 			out.OK = true
 			out.Plan = mustJSON(best.plan)
 			out.Verdict = mustJSON(best.v)
 			out.Stars = 3
+			out.Depth = len(best.state)
 			out.Evaluated = stats.Evaluated
 			out.Covered = stats
 			return out, nil
+		}
+	}
+	if overall != nil && starsOf(overall.v) < 3 {
+		seeds := beamStates
+		if len(seeds) == 0 {
+			seeds = []scoredState{*overall}
+		}
+		emit("refining", "静态挂机未达三星，尝试条件撤退与再部署精修...")
+		if refined, extraEvals, label := refineWithTacticalActions(
+			context.Background(), st, seeds, baseCands, fallbackCands, roles, respawnByOp, roster,
+			func(ctx context.Context, p core.PlayPlan) (*core.PlayPlan, *Verdict, string, error) {
+				return evalPlanWithInputsContext(ctx, level, path, q, st, p, inputs)
+			},
+		); extraEvals > 0 {
+			stats.Evaluated += extraEvals
+			if refined != nil && refined.key.better(overall.key) {
+				overall = refined
+				snap.Evaluated = stats.Evaluated
+				snap.BestStars, snap.BestLine = starsOf(overall.v), verdictLine(overall.v, maxLife)
+				emit("refining", fmt.Sprintf("战术精修命中：%s -> %s", label, snap.BestLine))
+				if starsOf(overall.v) == 3 {
+					out.OK = true
+					out.Note = fmt.Sprintf("通过条件战术动作达成三星（%s）", label)
+				} else {
+					out.Note = fmt.Sprintf("战术精修后最优（%s）：%s", label, verdictLine(overall.v, maxLife))
+				}
+			}
 		}
 	}
 	out.Evaluated = stats.Evaluated

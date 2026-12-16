@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"rios-sim/core"
+	"rios-sim/app/solver"
 	"rios-sim/mechanisms"
 	"rios-sim/progress"
 
@@ -32,46 +32,15 @@ import (
 // 输入在本轮固定。计数按后端完成尝试刷新，耗时/转轮独立刷新，不依赖最终响应。
 
 const (
-	//: 候选池上限。**这是候选池，不是出战人数**（博士 2026-09-18 追问过）：它只决定
-	//: "从多少人里挑组合"，与出来的编队有几个人无关，所以界面上不写这个数。
-	autoPool = 24
-	//: 解算深度的起点：先按 4 人找。
-	depthStart = 4
-	//: 自动加深的步长（每深一层都要重跑一遍搜索，所以取 2 而不是 1）。
-	depthStep = 2
-	//: 一支编队最多 12 人（游戏内的编队槽位）。它与**关卡可部署人数**是两回事：
-	//: 场上放不下的人可以撤下来换别人上，所以真正的闸门是可部署人数，12 只是封顶。
-	squadCap = 12
-	//: 一轮解算最多等多久。搜索是分钟级的，给足余量；超时会**具名**报出来。
-	solveTimeout = 30 * time.Minute
+	autoPool     = solver.AutoPool
+	depthStart   = solver.DepthStart
+	depthStep    = solver.DepthStep
+	squadCap     = solver.SquadCap
+	solveTimeout = solver.SolveTimeout
 )
 
-// depthLadder 复刻 `app.py:144` 的 `depth_ladder`：从 4 人起，按 2 加深，到可部署人数。
-//
-// 末端一定落在 `cap` 上（`4、6、8` 而不是 `4、6、7` 里漏掉 8），免得"上限 8 人"那一档
-// 永远试不到。
-func depthLadder(deployLimit int) []int {
-	cap := deployLimit
-	if cap <= 0 {
-		cap = squadCap
-	}
-	if cap > squadCap {
-		cap = squadCap
-	}
-	if cap <= depthStart {
-		return []int{cap}
-	}
-	out := []int{}
-	for d := depthStart; d <= cap; d += depthStep {
-		out = append(out, d)
-	}
-	if out[len(out)-1] != cap {
-		out = append(out, cap)
-	}
-	return out
-}
+func depthLadder(deployLimit int) []int { return solver.DepthLadder(deployLimit) }
 
-// firstN 取前 n 个（日志/提示里只列几个，免得一行爆掉）。
 func firstN(xs []string, n int) []string {
 	if len(xs) <= n {
 		return xs
@@ -79,113 +48,14 @@ func firstN(xs []string, n int) []string {
 	return xs[:n]
 }
 
-// solvePool 复刻 `SolveScreen._pool`（`app.py:2214`）：这一轮解算的**人选池**。
-//
-// 勾的人 ＋（auto 时）名册里按练度补的人，补到 `autoPool` 为止。
-//
-// ★ 这一步非有不可：`candidates_for` 是**按名单遍历**的，空名单一个候选都不产生，
-// 搜索会当场返回"几何剪枝后一个候选都不剩" —— 而那句话把原因指向坐标口径，完全
-// 指错方向。界面上那句「程序还可以再挑人补位」也只有在 mode=auto 时才是真的。
-//
-// ⚠ 一处与 Python 的细微差别（登记）：Python 是拿**计划名册**（文件）判"名册里有没有
-// 这一位"，Go 这边手上只有桥给的那份（同样来自名册，但字段少）。两者不一致时，
-// 引擎会在 `covered.entry_missing` 里**具名**报出来，不会静默少人。
 func solvePool(c *appCtx) ([]string, string) {
-	inRoster := map[string]bool{}
-	if c.roster != nil {
-		for _, op := range c.roster.Operators {
-			inRoster[op.Name] = true
-		}
-	}
-	kept := []string{}
-	missing := []string{}
-	for _, n := range c.squad {
-		if inRoster[n] {
-			kept = append(kept, n)
-		} else {
-			missing = append(missing, n)
-		}
-	}
-	if c.mode == "only" {
-		note := fmt.Sprintf("只用勾的 %d 人", len(kept))
-		if len(missing) > 0 {
-			note += "（名册里没有：" + strings.Join(firstN(missing, 3), "、") + "）"
-		}
-		if len(kept) == 0 {
-			note = "「只用我选的」但一个人都没勾——池子是空的，搜不出东西。" +
-				"回去勾人，或按 M 换成「允许程序补充」。"
-		}
-		return kept, note
-	}
-	extra := []string{}
-	want := autoPool - len(kept)
-	if want < 0 {
-		want = 0
-	}
-	if c.roster != nil && want > 0 {
-		seen := map[string]bool{}
-		for _, n := range kept {
-			seen[n] = true
-		}
-		ops := make([]RosterOperator, 0, len(c.roster.Operators))
-		for _, op := range c.roster.Operators {
-			// 自动补充时仅限已制作完成的干员
-			if core.IsOperatorImplemented(op.Name) || core.IsOperatorImplemented(op.CharID) {
-				ops = append(ops, op)
-			}
-		}
-		sortByLevelDesc(ops)
-		for _, op := range ops {
-			if len(extra) >= want {
-				break
-			}
-			if !seen[op.Name] && inRoster[op.Name] {
-				seen[op.Name] = true
-				extra = append(extra, op.Name)
-			}
-		}
-	}
-	if len(kept) == 0 && len(extra) == 0 {
-		return nil, "名册是空的，池子里一个人都没有。"
-	}
-	note := fmt.Sprintf("勾的 %d 人 + 名册按练度补 %d 人（共 %d 人）",
-		len(kept), len(extra), len(kept)+len(extra))
-	if len(missing) > 0 {
-		note += "　名册里没有：" + strings.Join(firstN(missing, 3), "、")
-	}
-	return append(kept, extra...), note
+	return solver.BuildPool(c.squad, c.mode, c.roster)
 }
 
 // ---------------------------------------------------------------- 引擎那一侧
 
-// solveStepView 是引擎 `solve` 段里的一层摘要。
-type solveStepView struct {
-	Depth  int      `json:"depth"`
-	Tried  int      `json:"tried"`
-	Kept   int      `json:"kept"`
-	Stars  int      `json:"stars"`
-	Line   string   `json:"line"`
-	Who    []string `json:"who"`
-	States int      `json:"states"`
-}
-
-// solveOutView 是引擎 `solve` 段里我们关心的那几栏（其余忽略）。
-type solveOutView struct {
-	Status       string           `json:"status"`
-	Placeholders []mechanisms.Gap `json:"placeholders,omitempty"`
-	OK           bool             `json:"ok"`
-	Plan         json.RawMessage  `json:"plan"`
-	Verdict      json.RawMessage  `json:"verdict"`
-	Stars        int              `json:"stars"`
-	Steps        []solveStepView  `json:"steps"`
-	Depth        int              `json:"depth"`
-	Evaluated    int              `json:"evaluated"`
-	Note         string           `json:"note"`
-	//: 引擎**回声**的助战名（它从 spec 的 `support` 收下、原样放进 `SolveOut.Support`）。
-	//: 这一栏是"界面确实把助战送到了引擎那一步"的**唯一凭据** —— 自检里有一条真往返
-	//: 断言读的就是它（屏上自己记着名字不算数：那只证明界面知道）。
-	Support string `json:"support"`
-}
+type solveStepView = solver.SolveStepView
+type solveOutView = solver.SolveOutView
 
 // solveRoundMsg 是「一轮引擎调用回来了」。
 type solveRoundMsg struct {

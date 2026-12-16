@@ -29,6 +29,7 @@ data/*.sqlite-wal
 # **按具体路径**列的，不是整目录忽略 ⇒ 新文件会以 `?? data/` 露出来，最容易被
 # 顺手 `git add -A` 提交进产品仓（本仓记过同类事故：新内部件没登记就冒充未提交源码）。
 data/datapack.json
+data/yituliu_operator_stats.json
 
 # ---- 隐私：森空岛名册含 uid / 昵称 / 完整练度 ----
 # data/skland/ 是算符口径的 json；docs/roster-*.md 是同一份数据的人读导出。
@@ -68,6 +69,10 @@ rios-sim/rios-sim.exe
 # （`findEngineExe` 是往上走找的，建在 `out/` 会被判成发布树而具名报错），
 # 于是它会落在 `rios-sim/` 里，此前没有这一条就会以 `??` 冒充未提交源码。
 rios-sim/rios-tui.exe
+rios-sim/rios-gui.exe
+rios-sim/cmd/rios-gui/build/
+rios-sim/cmd/rios-gui/frontend/node_modules/
+rios-sim/cmd/rios-gui/frontend/dist/
 rios-sim/*.test.exe
 
 # ---- 会话间交接的内部件：不进仓库 ----

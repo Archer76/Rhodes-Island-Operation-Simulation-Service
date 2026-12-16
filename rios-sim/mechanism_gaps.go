@@ -85,6 +85,17 @@ func skillMechanismGaps(meta SkillMeta, charID, name string, slot int, baseRange
 	if _, exact := instantSelfHealRatio(meta); exact {
 		consumed["heal_scale"] = true
 	}
+	dispSpec, dispKeys, dispSemOK := ParseMechDisplacementSpec("skill", meta.RawDescription, meta.Blackboard, meta.Duration)
+	if dispSpec.HasEnemyDisp() {
+		for _, k := range dispKeys {
+			consumed[k] = true
+		}
+	}
+	if _, ok := ParseBlockOverrideRules("skill", meta.RawDescription, meta.Blackboard); ok {
+		consumed["block_cnt"] = true
+		consumed["block_radius_scale"] = true
+		consumed["attack@block_radius_scale"] = true
+	}
 	missing := map[string]string{"heal_scale": "该来源的治疗、吸血或治疗修正尚无完整战斗消费者", "ability_range_forward_extend": "技能射程前移未接入战斗", "attack@range_scale": "技能溅射范围缩放未接入战斗", "prob": "技能概率事件未完整建模", "attack@prob": "技能概率事件未完整建模", "sp": "技能黑板技力效果未接入战斗", "duration": "黑板持续时间未有来源明确的战斗消费者"}
 	for _, k := range mechanisms.Keys(meta.Blackboard) {
 		if consumed[k] {
@@ -154,6 +165,16 @@ func skillMechanismGaps(meta SkillMeta, charID, name string, slot int, baseRange
 		filtered := semantic[:0]
 		for _, g := range semantic {
 			if g.ID == "skill.displacement" {
+				continue
+			}
+			filtered = append(filtered, g)
+		}
+		semantic = filtered
+	}
+	if dispSemOK || dispSpec.HasEnemyDisp() || dispSpec.HasSelfDisp() {
+		filtered := semantic[:0]
+		for _, g := range semantic {
+			if MechDisplacementClaimsGap(g, dispSpec, dispKeys, dispSemOK) {
 				continue
 			}
 			filtered = append(filtered, g)
@@ -242,6 +263,9 @@ func talentMechanismGaps(talents []resolvedTalent, charID, name string) []mechan
 		}
 		// Baseline panel/redeploy modifiers have dedicated exact consumers.
 		claim("atk", "def", "max_hp", "respawn_time", "attack_speed")
+		if _, ok := ParseBlockOverrideRules("talent", t.RawDescription, bb); ok {
+			claim("block_cnt", "block_radius_scale", "attack@block_radius_scale")
+		}
 		if charID == chen3CharID && (t.GroupIndex == 1 || t.Name == "寒暑觉知") {
 			claim("stack_time", "heal_atk_scale_min", "heal_atk_scale_max")
 		}
@@ -392,7 +416,20 @@ func specMechanismGaps(spec *Spec) []mechanisms.Gap {
 		gaps = mechanisms.Merge(gaps, []mechanisms.Gap{{ID: "spec.unsupported." + reason, Status: "unimplemented", Source: "spec", Key: "unsupported", RawValue: reason, Reason: reason}})
 	}
 	for i, op := range spec.Operators {
-		gaps = mechanisms.Merge(gaps, op.Placeholders, hpTimingGaps(op), exactModuleTalentGaps(op, i))
+		opPlaceholders := op.Placeholders
+		if len(op.CustomSources) > 0 && len(opPlaceholders) > 0 {
+			var caps SummonFormGapCapabilities
+			if sc, ok, err := getOperatorSpecCustomSource[MechSummonConfig](op, mechSummonCustomSourceKey); err == nil && ok && sc != nil && sc.ConsumerReady() {
+				caps.Summon = sc
+			}
+			if fc, ok, err := getOperatorSpecCustomSource[MechFormConfig](op, mechFormCustomSourceKey); err == nil && ok && fc != nil && fc.ConsumerReady() {
+				caps.Form = fc
+			}
+			if caps.Summon != nil || caps.Form != nil {
+				opPlaceholders = FilterSummonFormConsumedGaps(opPlaceholders, caps)
+			}
+		}
+		gaps = mechanisms.Merge(gaps, opPlaceholders, hpTimingGaps(op), exactModuleTalentGaps(op, i))
 		// 逻各斯（char_4133_logos）：全机制已闭环接入主战斗循环
 		// （天赋一精确抽样与模组X 凋亡爆发追加元素伤害、天赋二「剜魂具辞」、
 		// 模组X 凋亡损伤、模组Y 精英/领袖回技力、技能一/二/三含敌方弹道减速与清空），
@@ -577,84 +614,10 @@ func filterConsumedOperatorGaps(charID, module string, slot int, gaps []mechanis
 	if len(gaps) == 0 {
 		return gaps
 	}
-	switch charID {
-	case mcnistCharID:
-		out := gaps[:0]
-		for _, g := range gaps {
-			if mcnistConsumedGap(g) {
-				continue
-			}
-			out = append(out, g)
-		}
-		return out
-	case chen3CharID:
-		out := gaps[:0]
-		for _, g := range gaps {
-			if g.ID == "damage.weakness" {
-				continue
-			}
-			out = append(out, g)
-		}
-		return out
-	case wisdelCharID:
-		out := gaps[:0]
-		for _, g := range gaps {
-			if wisdelConsumedGap(g) {
-				continue
-			}
-			out = append(out, g)
-		}
-		return out
-	case radianCharID:
-		out := gaps[:0]
-		for _, g := range gaps {
-			if g.ID == "trait.summon_entity" || g.ID == "talent.summon_entity" || g.ID == "skill.summon_entity" {
-				continue
-			}
-			out = append(out, g)
-		}
-		return out
-	case wangCharID:
-		consumedIDs := map[string]bool{
-			"trait.trap_placement":                                     true,
-			"talent.summon_entity":                                     true,
-			"skill.summon_entity":                                      true,
-			"talent.blackboard.cnt":                                    true,
-			"talent.blackboard.attack@max_spawn_cnt":                   true,
-			"talent.blackboard.max_cnt":                                true,
-			"talent.blackboard.interval":                               true,
-			"talent.blackboard.attack@per_atk_scale":                   true,
-			"talent.blackboard.attack@per_magic_resist_penetrate_fixed": true,
-			"talent.blackboard.attack@max_trigger_cnt":                 true,
-			"skill.blackboard.cnt":                                     true,
-			"skill.blackboard.attack@atk_scale":                        true,
-			"skill.blackboard.attack@sluggish":                         true,
-			"skill.blackboard.attack@move_speed":                       true,
-			"skill.blackboard.attack@duration":                         true,
-			"skill.blackboard.display_move_speed":                      true,
-			"skill.blackboard.trigger_time":                            true,
-			"skill.blackboard.atk_scale":                               true,
-			"skill.blackboard.ammo_discard_limit_count":                true,
-		}
-		if slot == 3 {
-			consumedIDs["skill.range_override"] = true
-		}
-		if module == wangModuleID {
-			consumedIDs["module.token_attribute.cost"] = true
-			consumedIDs["module.token_attribute.max_deploy_count"] = true
-			consumedIDs["module.wang_non_panel"] = true
-		}
-		out := gaps[:0]
-		for _, g := range gaps {
-			if consumedIDs[g.ID] {
-				continue
-			}
-			out = append(out, g)
-		}
-		return out
-	default:
-		return gaps
+	if f, ok := operatorHandlerFor(charID).(ConsumedGapFilter); ok {
+		return f.FilterConsumedGaps(module, slot, gaps)
 	}
+	return gaps
 }
 
 func mcnistConsumedGap(g mechanisms.Gap) bool {

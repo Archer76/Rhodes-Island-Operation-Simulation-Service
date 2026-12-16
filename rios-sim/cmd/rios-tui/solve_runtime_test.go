@@ -10,6 +10,7 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"rios-sim/app/runtimeenv"
 	"rios-sim/progress"
 )
 
@@ -114,15 +115,15 @@ func TestSolveStaleMessagesAndLiveValues(t *testing.T) {
 
 func TestProgressWriterChunkedAndDiagnostics(t *testing.T) {
 	var got []progress.Snapshot
-	w := &progressWriter{requestID: 1, emit: func(s progress.Snapshot) { got = append(got, s) }}
+	w := runtimeenv.NewProgressWriter(1, func(s progress.Snapshot) { got = append(got, s) })
 	line, _ := json.Marshal(map[string]any{"type": "solve_progress", "progress": progress.Snapshot{RequestID: 1, Evaluated: 5}})
 	w.Write([]byte("plain diagnostic\n"))
 	w.Write(line[:7])
 	w.Write(append(line[7:], '\n'))
 	wrong, _ := json.Marshal(map[string]any{"type": "solve_progress", "progress": progress.Snapshot{RequestID: 2}})
 	w.Write(append(wrong, '\n'))
-	if len(got) != 1 || got[0].Evaluated != 5 || !strings.Contains(w.diagnostic(), "plain diagnostic") {
-		t.Fatalf("got=%v diagnostic=%s", got, w.diagnostic())
+	if len(got) != 1 || got[0].Evaluated != 5 || !strings.Contains(w.Diagnostic(), "plain diagnostic") {
+		t.Fatalf("got=%v diagnostic=%s", got, w.Diagnostic())
 	}
 }
 
