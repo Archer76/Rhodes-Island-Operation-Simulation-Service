@@ -200,19 +200,56 @@ func TestSolverV2_YituliuSkillPriorDistinguishesSingleDualAndTripleCore(t *testi
 }
 
 func TestSolverV2_FailureGuidedSkillSwap(t *testing.T) {
-	coreOp := CandidateRow{Operator: "圣聆初雪", Position: [2]int{5, 6}, Direction: "Left", Skill: 2}
+	coreOp := CandidateRow{Operator: "圣聆初雪", Position: [2]int{5, 6}, Direction: "Left", Skill: 2, Mastery: 3, SkillLevel: 10}
 	seed := scoredState{
 		state: []CandidateRow{coreOp},
 		v:     &Verdict{Won: false, Leaks: 1, LeakEvents: [][3]any{{15.0, "enemy_1", 1}}},
 	}
-	altSkills := map[string][]struct {
-		Skill   int
-		Mastery int
-	}{
-		"圣聆初雪": {{Skill: 2, Mastery: 3}, {Skill: 3, Mastery: 3}},
+	altSkills := map[string][]altSkillChoice{
+		"圣聆初雪": {{Skill: 2, Mastery: 3, SkillLevel: 10}, {Skill: 3, Mastery: 0, SkillLevel: 7}},
 	}
 	states, _ := expandDepthStatesV2([]scoredState{seed}, nil, nil, map[string]opRoleInfo{}, altSkills)
-	if len(states) != 1 || len(states[0]) != 1 || states[0][0].Skill != 3 {
-		t.Fatalf("expected in-place skill swap to S3 on leak, got %+v", states)
+	if len(states) != 1 || len(states[0]) != 1 || states[0][0].Skill != 3 || states[0][0].SkillLevel != 7 || states[0][0].Mastery != 0 {
+		t.Fatalf("expected in-place skill swap to S3 with synced SkillLevel=7 Mastery=0, got %+v", states)
+	}
+}
+
+func TestSolverV2_SkillSwapSyncsSkillLevelWithRoster(t *testing.T) {
+	chars, err := loadCharTable()
+	if err != nil {
+		t.Skipf("char_table unavailable: %v", err)
+	}
+	tockaMeta, ok := loadSolverCharMeta(chars, "char_4244_tocka")
+	if !ok || len(tockaMeta.Skills) < 3 {
+		t.Skip("char_4244_tocka unavailable")
+	}
+	baseLv := 7
+	roster := &core.RosterRead{
+		Entries: []core.RosterEntry{
+			{
+				Name:       "冻河",
+				Elite:      2,
+				SkillLevel: &baseLv,
+				Mastery: map[string]int{
+					tockaMeta.Skills[1].SkillID: 0, // S2 未专精 => Lv7
+					tockaMeta.Skills[2].SkillID: 3, // S3 专三 => Lv10
+				},
+			},
+		},
+	}
+	// 初始候选来自 S3（SkillLevel=10, Mastery=3），展开后切到 S2 时 SkillLevel 必须同步为 7
+	expanded := expandMultiSkillCandidates([]CandidateRow{
+		{Operator: "冻河", CharID: "char_4244_tocka", Position: [2]int{3, 3}, Direction: "Right", Skill: 3, Mastery: 3, SkillLevel: 10},
+	}, SolveQuery{}, roster)
+	if len(expanded) == 0 {
+		t.Fatalf("expected expanded candidates")
+	}
+	for _, c := range expanded {
+		sid := tockaMeta.Skills[c.Skill-1].SkillID
+		lv := c.SkillLevel
+		d := core.DeployOrder{Operator: c.Operator, Skill: c.Skill, Mastery: c.Mastery, MasterySet: true, SkillLevel: &lv}
+		if _, _, err := core.ResolveSkillTraining(d, &roster.Entries[0], sid); err != nil {
+			t.Fatalf("skill training conflict after multi-skill expansion (slot=%d lv=%d m=%d): %v", c.Skill, c.SkillLevel, c.Mastery, err)
+		}
 	}
 }

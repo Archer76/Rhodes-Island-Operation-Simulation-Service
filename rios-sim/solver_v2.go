@@ -482,15 +482,21 @@ func expandMultiSkillCandidates(base []CandidateRow, q SolveQuery, roster *core.
 			out = append(out, c)
 			continue
 		}
-		entry := byName[c.Operator]
-		slots := selectPreferredSkillSlots(priors, skillTable, c.CharID, meta, entry.Elite, offensePriority)
+		var entryPtr *core.RosterEntry
+		var elite int
+		if e, hasEntry := byName[c.Operator]; hasEntry {
+			eCopy := e
+			entryPtr = &eCopy
+			elite = e.Elite
+		}
+		slots := selectPreferredSkillSlots(priors, skillTable, c.CharID, meta, elite, offensePriority)
 		if len(slots) == 0 {
 			out = append(out, c)
 			continue
 		}
 		primary := c
 		primary.Skill = slots[0]
-		primary.Mastery = masteryForSlot(meta, slots[0], entry)
+		primary.SkillLevel, primary.Mastery = skillTrainingForSlot(meta, slots[0], entryPtr)
 		out = append(out, primary)
 
 		if perOpCount[c.Operator] < 2 && len(slots) > 1 {
@@ -498,7 +504,7 @@ func expandMultiSkillCandidates(base []CandidateRow, q SolveQuery, roster *core.
 			for _, slot := range slots[1:] {
 				cp := c
 				cp.Skill = slot
-				cp.Mastery = masteryForSlot(meta, slot, entry)
+				cp.SkillLevel, cp.Mastery = skillTrainingForSlot(meta, slot, entryPtr)
 				extra = append(extra, cp)
 			}
 		}
@@ -622,15 +628,15 @@ func rescoreCandidatesWithSkillRange(
 	return out
 }
 
+type altSkillChoice struct {
+	Skill      int
+	Mastery    int
+	SkillLevel int
+}
+
 // buildAltSkillsByOp 为故障驱动换技能收集每个干员（仅六星）除当前槽之外的高价值备选技能列表。
-func buildAltSkillsByOp(cands []CandidateRow, q SolveQuery, roster *core.RosterRead) map[string][]struct {
-	Skill   int
-	Mastery int
-} {
-	out := map[string][]struct {
-		Skill   int
-		Mastery int
-	}{}
+func buildAltSkillsByOp(cands []CandidateRow, q SolveQuery, roster *core.RosterRead) map[string][]altSkillChoice {
+	out := map[string][]altSkillChoice{}
 	chars, err := loadCharTable()
 	if err != nil {
 		return out
@@ -659,38 +665,46 @@ func buildAltSkillsByOp(cands []CandidateRow, q SolveQuery, roster *core.RosterR
 		if !ok || !isSixStarRarity(meta.Rarity) {
 			continue
 		}
-		entry := byName[c.Operator]
-		slots := selectPreferredSkillSlots(priors, skillTable, c.CharID, meta, entry.Elite, offensePriority)
+		var entryPtr *core.RosterEntry
+		var elite int
+		if e, hasEntry := byName[c.Operator]; hasEntry {
+			eCopy := e
+			entryPtr = &eCopy
+			elite = e.Elite
+		}
+		slots := selectPreferredSkillSlots(priors, skillTable, c.CharID, meta, elite, offensePriority)
 		if len(slots) <= 1 {
 			continue
 		}
-		list := make([]struct {
-			Skill   int
-			Mastery int
-		}, 0, len(slots))
+		list := make([]altSkillChoice, 0, len(slots))
 		for _, s := range slots {
-			list = append(list, struct {
-				Skill   int
-				Mastery int
-			}{Skill: s, Mastery: masteryForSlot(meta, s, entry)})
+			lvl, m := skillTrainingForSlot(meta, s, entryPtr)
+			list = append(list, altSkillChoice{Skill: s, Mastery: m, SkillLevel: lvl})
 		}
 		out[c.Operator] = list
 	}
 	return out
 }
 
-func masteryForSlot(meta solverCharMeta, slot int, entry core.RosterEntry) int {
-	if slot < 1 || slot > len(meta.Skills) || len(entry.Mastery) == 0 {
-		return 0
+// skillTrainingForSlot 与 core.ResolveSkillTraining 同口径地按目标技能槽计算 (skill_level, mastery)，
+// 避免切换技能槽时残留原技能槽的 SkillLevel 导致「请求技能等级与名册实际等级冲突」。
+func skillTrainingForSlot(meta solverCharMeta, slot int, entry *core.RosterEntry) (int, int) {
+	level, mastery := 7, 0
+	if entry != nil {
+		if entry.SkillLevel != nil && *entry.SkillLevel >= 1 && *entry.SkillLevel <= 7 {
+			level = *entry.SkillLevel
+		}
+		if slot >= 1 && slot <= len(meta.Skills) {
+			sid := meta.Skills[slot-1].SkillID
+			if sid != "" && len(entry.Mastery) > 0 {
+				if m, ok := entry.Mastery[sid]; ok && m > 0 {
+					mastery = m
+					level = 7 + m
+				}
+			}
+		}
 	}
-	sid := meta.Skills[slot-1].SkillID
-	if sid == "" {
-		return 0
-	}
-	if m, ok := entry.Mastery[sid]; ok && m > 0 {
-		return m
-	}
-	return 0
+	return level, mastery
 }
 
 // buildExtraFallbackPool 从全量候选表中抽取 per_op 之外的高价值补充候选（含不同朝向），
@@ -747,10 +761,7 @@ func expandDepthStatesV2(
 	baseCands []CandidateRow,
 	fallbackCands []CandidateRow,
 	roles map[string]opRoleInfo,
-	altSkills map[string][]struct {
-		Skill   int
-		Mastery int
-	},
+	altSkills map[string][]altSkillChoice,
 ) ([][]CandidateRow, int) {
 	states := make([][]CandidateRow, 0, maxInt(1, len(seeds))*len(baseCands))
 	seenExact := map[string]bool{}
@@ -832,6 +843,7 @@ func expandDepthStatesV2(
 					swapped := append([]CandidateRow(nil), seed...)
 					swapped[idx].Skill = alt.Skill
 					swapped[idx].Mastery = alt.Mastery
+					swapped[idx].SkillLevel = alt.SkillLevel
 					addState(swapped)
 				}
 			}
