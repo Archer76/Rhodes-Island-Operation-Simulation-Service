@@ -634,6 +634,7 @@ func SolveWithProgress(level, path string, q SolveQuery, notify func(progress.Sn
 	}
 	baseCands := expandMultiSkillCandidates(cands.Rows, q, roster)
 	roles := buildOpRoleIndex(baseCands)
+	allyPool := buildAllyCoveragePool(st, q, roster, roles, baseCands)
 	respawnByOp := loadOpRespawnTimes(baseCands)
 	baseCands = rescoreCandidatesWithSkillRange(st, inputs, q.SpeedScale, baseCands, roles)
 	altSkills := buildAltSkillsByOp(baseCands, q, roster)
@@ -650,6 +651,9 @@ func SolveWithProgress(level, path string, q SolveQuery, notify func(progress.Sn
 		Skills: q.Skills, SpeedScale: q.SpeedScale}); ferr == nil {
 		rescoredFull := rescoreCandidatesWithSkillRange(st, inputs, q.SpeedScale, expandMultiSkillCandidates(fullCands.Rows, q, roster), roles)
 		fallbackCands = buildExtraFallbackPool(rescoredFull, baseCands, 2)
+	}
+	if multiDir := buildMultiDirFallbackPool(st, inputs, q.SpeedScale, baseCands, 2); len(multiDir) > 0 {
+		fallbackCands = append(fallbackCands, multiDir...)
 	}
 	snap.Candidates = len(baseCands)
 	emit("candidates", fmt.Sprintf("几何候选 %d（补充位 %d）", len(baseCands), len(fallbackCands)))
@@ -680,7 +684,7 @@ func SolveWithProgress(level, path string, q SolveQuery, notify func(progress.Sn
 	var overall *scoredState
 	for depth := 1; depth <= maxOps; depth++ {
 		stats.Depths++
-		states, tried := expandDepthStatesV2(beamStates, baseCands, fallbackCands, roles, altSkills)
+		states, tried := expandDepthStatesWithHealers(beamStates, baseCands, fallbackCands, roles, altSkills, allyPool)
 		stats.StatesBuilt += len(states)
 		//: ★★ 2026-09-28 博士裁：「多线程要做，出三星直接给结果」——见 `evalDepthParallel`
 		//: 的注释（并行 ＋ 出三星即收工 ＋ 先串行热一次表缓存）。
@@ -741,7 +745,7 @@ func SolveWithProgress(level, path string, q SolveQuery, notify func(progress.Sn
 			seen[k] = true
 			uniq = append(uniq, it)
 		}
-		uniq = selectDiverseBeamV2(uniq, beam, roles)
+		uniq = selectSurvivalDiverseBeam(uniq, beam, roles)
 		beamStates = uniq
 		snap.Kept = len(uniq)
 		best := uniq[0]
