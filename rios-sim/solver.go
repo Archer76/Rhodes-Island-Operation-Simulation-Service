@@ -635,6 +635,7 @@ func SolveWithProgress(level, path string, q SolveQuery, notify func(progress.Sn
 	baseCands := expandMultiSkillCandidates(cands.Rows, q, roster)
 	roles := buildOpRoleIndex(baseCands)
 	allyPool := buildAllyCoveragePool(st, q, roster, roles, baseCands)
+	leakIdx := buildLeakRouteIndex(st, inputs, q, roster, roles, baseCands)
 	respawnByOp := loadOpRespawnTimes(baseCands)
 	baseCands = rescoreCandidatesWithSkillRange(st, inputs, q.SpeedScale, baseCands, roles)
 	altSkills := buildAltSkillsByOp(baseCands, q, roster)
@@ -684,7 +685,7 @@ func SolveWithProgress(level, path string, q SolveQuery, notify func(progress.Sn
 	var overall *scoredState
 	for depth := 1; depth <= maxOps; depth++ {
 		stats.Depths++
-		states, tried := expandDepthStatesV5(beamStates, baseCands, fallbackCands, roles, altSkills, allyPool)
+		states, tried := expandDepthStatesV5(beamStates, baseCands, fallbackCands, roles, altSkills, allyPool, leakIdx)
 		stats.StatesBuilt += len(states)
 		//: ★★ 2026-09-28 博士裁：「多线程要做，出三星直接给结果」——见 `evalDepthParallel`
 		//: 的注释（并行 ＋ 出三星即收工 ＋ 先串行热一次表缓存）。
@@ -797,7 +798,7 @@ func SolveWithProgress(level, path string, q SolveQuery, notify func(progress.Sn
 		}
 		emit("refining", "静态挂机未达三星，尝试 v5 递增 LNS（顺序重排/1-opt/手动技能轴/撤退再部署）...")
 		if refined, extraEvals, label := refineWithV5LNS(
-			context.Background(), st, seeds, baseCands, fallbackCands, roles, altSkills, allyPool, respawnByOp, roster,
+			context.Background(), st, seeds, baseCands, fallbackCands, roles, altSkills, allyPool, leakIdx, respawnByOp, roster,
 			func(ctx context.Context, p core.PlayPlan) (*core.PlayPlan, *Verdict, string, error) {
 				return evalPlanWithInputsContext(ctx, level, path, q, st, p, inputs)
 			},

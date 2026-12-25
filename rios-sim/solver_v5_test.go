@@ -91,7 +91,7 @@ func TestExpandDepthStatesV5_FrontInsertsHealerBeforeDeath(t *testing.T) {
 			},
 		},
 	}
-	states, _ := expandDepthStatesV5([]scoredState{seed}, nil, nil, roles, nil, allyPool)
+	states, _ := expandDepthStatesV5([]scoredState{seed}, nil, nil, roles, nil, allyPool, nil)
 	foundFrontInsert := false
 	for _, st := range states {
 		if len(st) == 3 && st[0].Operator == "桃金娘" && st[1].Operator == "调香师" && st[2].Operator == "逻各斯" {
@@ -228,11 +228,157 @@ func TestRefineWithV5LNS_MultiRoundImprovementAndEarlyStop(t *testing.T) {
 		return &pCopy, &Verdict{Won: false, Life: 0, Leaks: 2, Kills: 10, OperatorDeaths: 1}, "", nil
 	}
 
-	got, evals, label := refineWithV5LNS(context.Background(), st, []scoredState{seed}, nil, nil, roles, nil, nil, nil, nil, eval)
+	got, evals, label := refineWithV5LNS(context.Background(), st, []scoredState{seed}, nil, nil, roles, nil, nil, nil, nil, nil, eval)
 	if evals == 0 || got == nil {
 		t.Fatalf("expected refinement result, got nil (evals=%d)", evals)
 	}
 	if starsOf(got.v) != 3 {
 		t.Fatalf("expected 3-star via 2-round LNS, got stars=%d label=%q", starsOf(got.v), label)
+	}
+}
+
+func TestLeakRouteIndexDirectBlockAndFlyingDistinction(t *testing.T) {
+	idx := &leakRouteIndex{
+		initialCost:      10,
+		costIncreaseTime: 1.0,
+		byName: map[string][]leakEnemyRoute{
+			"狂暴宿主投掷手": {
+				{
+					enemyName:  "狂暴宿主投掷手",
+					enemyID:    "enemy_1034_lunsbr",
+					route:      0,
+					isFlying:   false,
+					spawnTime:  5.0,
+					arriveTime: 28.0,
+					cellDwell:  map[[2]int]float64{{4, 1}: 1.2, {5, 1}: 1.2, {6, 1}: 1.2},
+				},
+			},
+			"无人机": {
+				{
+					enemyName:  "无人机",
+					enemyID:    "enemy_1005_yokai",
+					route:      1,
+					isFlying:   true,
+					spawnTime:  10.0,
+					arriveTime: 30.0,
+					cellDwell:  map[[2]int]float64{{4, 2}: 1.0, {5, 2}: 1.0},
+				},
+			},
+		},
+		entries: []opLeakCoverEntry{
+			{
+				cand:       CandidateRow{Operator: "星熊", Position: [2]int{5, 1}, Direction: "Left", Skill: 2},
+				coverSet:   map[[2]int]bool{{5, 1}: true, {4, 1}: true},
+				isMelee:    true,
+				deployCost: 23,
+			},
+			{
+				cand:       CandidateRow{Operator: "逻各斯", Position: [2]int{5, 0}, Direction: "Down", Skill: 3},
+				coverSet:   map[[2]int]bool{{4, 1}: true, {5, 1}: true, {6, 1}: true, {4, 2}: true, {5, 2}: true},
+				isMelee:    false,
+				deployCost: 21,
+			},
+		},
+	}
+	roles := map[string]opRoleInfo{
+		"星熊":  {Profession: "TANK", IsMelee: true, DeployCost: 23},
+		"逻各斯": {Profession: "CASTER", DeployCost: 21},
+	}
+
+	// 地面漏怪：直接站在路径上的近战阻挡（星熊）应排首位
+	groundSeed := scoredState{
+		v: &Verdict{Leaks: 1, LeakEvents: [][3]any{{28.1, "狂暴宿主投掷手", 1}}},
+	}
+	gotGround := idx.findInterceptCandidates(groundSeed, roles, map[string]bool{}, map[[2]int]bool{}, "", 2, 4)
+	if len(gotGround) < 2 || gotGround[0].Operator != "星熊" {
+		t.Fatalf("expected melee direct blocker 星熊 first for ground leak, got %+v", gotGround)
+	}
+
+	// 飞行漏怪：近战不触发直接阻挡，覆盖路径的高台输出（逻各斯）应排首位
+	flySeed := scoredState{
+		v: &Verdict{Leaks: 1, LeakEvents: [][3]any{{30.0, "无人机", 1}}},
+	}
+	gotFly := idx.findInterceptCandidates(flySeed, roles, map[string]bool{}, map[[2]int]bool{}, "", 2, 4)
+	if len(gotFly) == 0 || gotFly[0].Operator != "逻各斯" {
+		t.Fatalf("expected ranged interceptor 逻各斯 first for flying leak, got %+v", gotFly)
+	}
+}
+
+func TestExpandDepthStatesV5_EarlyLeakFrontInsertAndOneOptIntercept(t *testing.T) {
+	roles := map[string]opRoleInfo{
+		"桃金娘": {Profession: "PIONEER", IsVanguard: true, IsMelee: true, DeployCost: 10},
+		"逻各斯": {Profession: "CASTER", DeployCost: 21},
+		"星熊":  {Profession: "TANK", IsMelee: true, DeployCost: 23},
+	}
+	idx := &leakRouteIndex{
+		initialCost:      10,
+		costIncreaseTime: 1.0,
+		byName: map[string][]leakEnemyRoute{
+			"疯狂的逐腐兽": {
+				{
+					enemyName:  "疯狂的逐腐兽",
+					route:      0,
+					isFlying:   false,
+					spawnTime:  2.0,
+					arriveTime: 20.8,
+					cellDwell:  map[[2]int]float64{{2, 4}: 1.5, {3, 4}: 1.5},
+				},
+			},
+		},
+		entries: []opLeakCoverEntry{
+			{
+				cand:       CandidateRow{Operator: "星熊", Position: [2]int{3, 4}, Direction: "Left", Skill: 2},
+				coverSet:   map[[2]int]bool{{3, 4}: true, {2, 4}: true},
+				isMelee:    true,
+				deployCost: 23,
+			},
+			{
+				cand:       CandidateRow{Operator: "逻各斯", Position: [2]int{3, 3}, Direction: "Down", Skill: 3},
+				coverSet:   map[[2]int]bool{{2, 4}: true, {3, 4}: true},
+				isMelee:    false,
+				deployCost: 21,
+			},
+		},
+	}
+	seedV := &Verdict{
+		Won:        false,
+		Life:       0,
+		Leaks:      1,
+		LeakEvents: [][3]any{{20.8, "疯狂的逐腐兽", 1}},
+	}
+	seed := scoredState{
+		key: rankOf(seedV),
+		state: []CandidateRow{
+			{Operator: "桃金娘", Position: [2]int{1, 1}, Direction: "Right", Skill: 1},
+			{Operator: "逻各斯", Position: [2]int{8, 8}, Direction: "Right", Skill: 3},
+		},
+		v: seedV,
+	}
+
+	// 1) Beam 扩展：早期漏怪应将星熊既追加队尾，又前插至桃金娘之后（索引 1）
+	states, _ := expandDepthStatesV5([]scoredState{seed}, nil, nil, roles, nil, nil, idx)
+	foundFront := false
+	for _, st := range states {
+		if len(st) == 3 && st[0].Operator == "桃金娘" && st[1].Operator == "星熊" && st[1].Position == [2]int{3, 4} {
+			foundFront = true
+			break
+		}
+	}
+	if !foundFront {
+		t.Fatalf("expected early-leak interceptor 星熊 front-inserted after vanguard, got %d states", len(states))
+	}
+
+	// 2) LNS 1-opt：即使 baseCands/fallbackCands 为空，也应为逻各斯生成漏怪路径拦截换位 [3,3]Down
+	st := &Stage{LevelID: "test_h11_4"}
+	oneOpt := buildOneOptLNSCandidates(st, seed, nil, nil, roles, nil, nil, idx, nil, 8)
+	foundOneOpt := false
+	for _, c := range oneOpt {
+		if len(c.state) == 2 && c.state[1].Operator == "逻各斯" && c.state[1].Position == [2]int{3, 3} && c.state[1].Direction == "Down" {
+			foundOneOpt = true
+			break
+		}
+	}
+	if !foundOneOpt {
+		t.Fatalf("expected 1-opt leak intercept for 逻各斯 -> [3,3]Down, got %+v", oneOpt)
 	}
 }

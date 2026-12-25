@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"rios-sim/core"
 )
@@ -124,8 +125,501 @@ func firstDeathOpIndex(seed scoredState) int {
 	return earliestIdx
 }
 
-// expandDepthStatesV5 在 expandDepthStatesWithHealers 基础上，对阵亡驱动补入的医疗/保活位
-// 额外尝试前插到首位阵亡干员之前，确保治疗/盾牌能在脆皮阵亡前落地。
+// leakEnemyRoute 记录单次出怪的真实路径格与到达时间，供漏怪反查定向拦截使用。
+type leakEnemyRoute struct {
+	enemyName  string
+	enemyID    string
+	route      int
+	isFlying   bool
+	spawnTime  float64
+	arriveTime float64
+	cellDwell  map[[2]int]float64
+}
+
+// opLeakCoverEntry 记录一名干员在某合法部署格×朝向上的真实攻击/技能覆盖格集合。
+type opLeakCoverEntry struct {
+	cand       CandidateRow
+	coverSet   map[[2]int]bool
+	isMelee    bool
+	isMedic    bool
+	isVanguard bool
+	deployCost int
+}
+
+// leakRouteIndex 聚合全关出怪路径与全干员覆盖池，用于突破静态全局 dwell Top-3 的视野盲区。
+type leakRouteIndex struct {
+	byName           map[string][]leakEnemyRoute
+	byID             map[string][]leakEnemyRoute
+	entries          []opLeakCoverEntry
+	initialCost      float64
+	costIncreaseTime float64
+}
+
+// firstLeakInfo 从判决的 LeakEvents 中提取最早一次漏怪的 (时刻, 敌人名)。
+func firstLeakInfo(v *Verdict) (float64, string) {
+	if v == nil || len(v.LeakEvents) == 0 {
+		return 0, ""
+	}
+	bestT := math.MaxFloat64
+	bestName := ""
+	for _, lk := range v.LeakEvents {
+		if len(lk) < 2 {
+			continue
+		}
+		t, ok := numOf(lk[0])
+		if !ok || t <= 0 {
+			continue
+		}
+		if t < bestT {
+			bestT = t
+			bestName = strings.TrimSpace(fmt.Sprint(lk[1]))
+		}
+	}
+	if bestT == math.MaxFloat64 {
+		return 0, ""
+	}
+	return bestT, bestName
+}
+
+// buildLeakRouteIndex 构建全关漏怪路径索引与全干员四朝向覆盖池。
+func buildLeakRouteIndex(
+	st *Stage,
+	inputs *buildInputs,
+	q SolveQuery,
+	roster *core.RosterRead,
+	roles map[string]opRoleInfo,
+	baseCands []CandidateRow,
+) *leakRouteIndex {
+	if st == nil || roster == nil || len(q.Operators) == 0 {
+		return nil
+	}
+	var lib *EnemyLibrary
+	var err error
+	if inputs != nil {
+		lib, err = inputs.enemies()
+	} else {
+		lib, err = LoadEnemyLibrary()
+	}
+	if err != nil || lib == nil {
+		return nil
+	}
+	arrivals, _, err := EnemyArrivals(st, lib, q.SpeedScale, nil)
+	if err != nil || len(arrivals) == 0 {
+		return nil
+	}
+	chars, err := loadCharTable()
+	if err != nil {
+		return nil
+	}
+	rangeTbl, err := LoadRangeTable()
+	if err != nil {
+		return nil
+	}
+	skillTable, _ := LoadSkillTable()
+
+	idx := &leakRouteIndex{
+		byName:           make(map[string][]leakEnemyRoute, 32),
+		byID:             make(map[string][]leakEnemyRoute, 32),
+		initialCost:      st.Options.InitialCost,
+		costIncreaseTime: st.Options.CostIncreaseTime,
+	}
+	if idx.costIncreaseTime <= 0 {
+		idx.costIncreaseTime = 1.0
+	}
+
+	routeFlying := make(map[int]bool, len(st.Routes))
+	for _, rt := range st.Routes {
+		if strings.EqualFold(rt.Mode, "FLY") {
+			routeFlying[rt.Index] = true
+		}
+	}
+
+	allRouteCells := make(map[[2]int]bool, 64)
+	for _, arr := range arrivals {
+		if len(arr.Visits) == 0 {
+			continue
+		}
+		cd := make(map[[2]int]float64, len(arr.Visits))
+		for _, vis := range arr.Visits {
+			dw := vis.Dwell()
+			if dw < 0.05 {
+				dw = 0.05
+			}
+			cd[vis.Cell] += dw
+			allRouteCells[vis.Cell] = true
+		}
+		rec := leakEnemyRoute{
+			enemyName:  strings.TrimSpace(arr.Name),
+			enemyID:    strings.TrimSpace(arr.EnemyID),
+			route:      arr.Route,
+			isFlying:   routeFlying[arr.Route],
+			spawnTime:  arr.Spawn,
+			arriveTime: arr.ArrivesAt,
+			cellDwell:  cd,
+		}
+		if rec.enemyName != "" {
+			idx.byName[rec.enemyName] = append(idx.byName[rec.enemyName], rec)
+		}
+		if rec.enemyID != "" {
+			idx.byID[rec.enemyID] = append(idx.byID[rec.enemyID], rec)
+		}
+	}
+	if len(allRouteCells) == 0 {
+		return nil
+	}
+
+	byName := make(map[string]core.RosterEntry, len(roster.Entries))
+	for _, e := range roster.Entries {
+		byName[e.Name] = e
+	}
+	sampleByOp := make(map[string]CandidateRow, len(baseCands))
+	for _, c := range baseCands {
+		if _, ok := sampleByOp[c.Operator]; !ok {
+			sampleByOp[c.Operator] = c
+		}
+	}
+
+	meleeSpots := st.Map.MeleeSpots()
+	rangedSpots := st.Map.RangedSpots()
+	dirs := SearchDirections
+
+	for _, name := range q.Operators {
+		entry, ok := byName[name]
+		if !ok {
+			continue
+		}
+		cid := entry.CharID
+		if cid == "" {
+			if sc, ok := sampleByOp[name]; ok {
+				cid = sc.CharID
+			} else if v, ok := byNameCharID(name); ok {
+				cid = v
+			}
+		}
+		if cid == "" {
+			continue
+		}
+		meta, ok := loadSolverCharMeta(chars, cid)
+		if !ok {
+			continue
+		}
+		// 纯医疗不用于漏怪路径输出拦截（医疗保活走 allyCoveragePool）
+		if meta.Profession == "MEDIC" {
+			continue
+		}
+		melee, err := isMeleeChar(cid)
+		if err != nil {
+			continue
+		}
+		spotList := rangedSpots
+		if melee {
+			spotList = meleeSpots
+		}
+		code, err := operatorRangeCode(cid, entry.Elite)
+		if err != nil {
+			continue
+		}
+		rawRange, ok := rangeTbl[code]
+		if !ok {
+			continue
+		}
+		coversSelf, _ := operatorCoversSelfCell(cid)
+		baseRel := withSelfCell(rawRange, coversSelf)
+
+		slot := 1
+		if sc, ok := sampleByOp[name]; ok && sc.Skill > 0 {
+			slot = sc.Skill
+		} else if len(meta.Skills) >= 2 && entry.Elite >= 1 {
+			slot = len(meta.Skills)
+		}
+		if q.Skills != nil {
+			if locked, ok := q.Skills[name]; ok && locked[0] > 0 {
+				slot = locked[0]
+			}
+		}
+		eCopy := entry
+		skillLevel, mastery := skillTrainingForSlot(meta, slot, &eCopy)
+
+		var skillRel []Cell
+		if slot >= 1 && slot <= len(meta.Skills) {
+			sid := meta.Skills[slot-1].SkillID
+			if rawSk, ok := skillTable[sid]; ok && len(rawSk) > 0 {
+				var brief skillTableBrief
+				if json.Unmarshal(rawSk, &brief) == nil && len(brief.Levels) > 0 {
+					rid := brief.Levels[len(brief.Levels)-1].RangeID
+					if rid != "" {
+						if r, ok := rangeTbl[rid]; ok {
+							skillRel = r
+						}
+					}
+				}
+			}
+		}
+
+		deployCost := meta.maxDeployCost()
+		if r, ok := roles[name]; ok && r.DeployCost > 0 {
+			deployCost = r.DeployCost
+		}
+		isVan := meta.Profession == "PIONEER"
+
+		for _, sp := range spotList {
+			pos := [2]int{sp[0], sp[1]}
+			for _, dir := range dirs {
+				fp, ferr := Footprint(baseRel, dir, pos[0], pos[1])
+				if ferr != nil {
+					continue
+				}
+				cover := make(map[[2]int]bool, len(fp)+len(skillRel))
+				cells := make([][2]int, 0, len(fp))
+				for _, c := range fp {
+					p := [2]int{c[0], c[1]}
+					if !cover[p] {
+						cover[p] = true
+						cells = append(cells, p)
+					}
+				}
+				if len(skillRel) > 0 {
+					if sfp, err := Footprint(skillRel, dir, pos[0], pos[1]); err == nil {
+						for _, c := range sfp {
+							p := [2]int{c[0], c[1]}
+							if !cover[p] {
+								cover[p] = true
+								cells = append(cells, p)
+							}
+						}
+					}
+				}
+				touchesAny := melee && allRouteCells[pos]
+				if !touchesAny {
+					for p := range cover {
+						if allRouteCells[p] {
+							touchesAny = true
+							break
+						}
+					}
+				}
+				if !touchesAny {
+					continue
+				}
+				idx.entries = append(idx.entries, opLeakCoverEntry{
+					cand: CandidateRow{
+						Operator:   name,
+						CharID:     cid,
+						Position:   pos,
+						Direction:  dir,
+						Skill:      slot,
+						Mastery:    mastery,
+						SkillLevel: skillLevel,
+						Cells:      cells,
+					},
+					coverSet:   cover,
+					isMelee:    melee,
+					isMedic:    false,
+					isVanguard: isVan,
+					deployCost: deployCost,
+				})
+			}
+		}
+	}
+	return idx
+}
+
+// lookupLeakRoute 根据首漏敌人名与漏怪时刻反查该敌人的真实行进格与是否飞行。
+func (idx *leakRouteIndex) lookupLeakRoute(leakTime float64, enemyName string) (map[[2]int]float64, bool) {
+	if idx == nil || enemyName == "" {
+		return nil, false
+	}
+	routes := idx.byName[enemyName]
+	if len(routes) == 0 {
+		routes = idx.byID[enemyName]
+	}
+	if len(routes) == 0 {
+		return nil, false
+	}
+
+	// 优先匹配理论到达时刻最接近 leakTime 的路线（容差 ±18s，兼容减速/短阻挡延迟）
+	var matched []leakEnemyRoute
+	bestDiff := math.MaxFloat64
+	bestRouteIdx := -1
+	for _, r := range routes {
+		if r.spawnTime > leakTime+1.5 {
+			continue
+		}
+		if !math.IsInf(r.arriveTime, 0) && !math.IsNaN(r.arriveTime) {
+			diff := math.Abs(r.arriveTime - leakTime)
+			if diff < bestDiff {
+				bestDiff = diff
+				bestRouteIdx = r.route
+			}
+		}
+	}
+	if bestRouteIdx >= 0 && bestDiff <= 18.0 {
+		for _, r := range routes {
+			if r.route == bestRouteIdx && r.spawnTime <= leakTime+1.5 {
+				matched = append(matched, r)
+			}
+		}
+	}
+	// 回退：合并该敌人在 leakTime 前已出场的全部路线
+	if len(matched) == 0 {
+		for _, r := range routes {
+			if r.spawnTime <= leakTime+1.5 {
+				matched = append(matched, r)
+			}
+		}
+	}
+	if len(matched) == 0 {
+		matched = routes
+	}
+
+	cells := make(map[[2]int]float64, 16)
+	allFlying := true
+	for _, r := range matched {
+		if !r.isFlying {
+			allFlying = false
+		}
+		for c, dw := range r.cellDwell {
+			if dw > cells[c] {
+				cells[c] = dw
+			}
+		}
+	}
+	return cells, allFlying
+}
+
+// findInterceptCandidates 基于首漏敌人路径格，筛选直接地面阻挡与高覆盖攻击拦截落位。
+// allowOp == "" 时仅筛选未上场干员（Beam 扩展）；非空时仅筛选该指定干员（LNS 1-opt 换位）。
+func (idx *leakRouteIndex) findInterceptCandidates(
+	seed scoredState,
+	roles map[string]opRoleInfo,
+	usedOp map[string]bool,
+	usedPos map[[2]int]bool,
+	allowOp string,
+	maxPerOp int,
+	maxTotal int,
+) []CandidateRow {
+	if idx == nil || len(idx.entries) == 0 || seed.v == nil || seed.v.Leaks == 0 {
+		return nil
+	}
+	leakTime, enemyName := firstLeakInfo(seed.v)
+	if leakTime <= 0 || enemyName == "" {
+		return nil
+	}
+	routeCells, isFlying := idx.lookupLeakRoute(leakTime, enemyName)
+	if len(routeCells) == 0 {
+		return nil
+	}
+	if maxPerOp <= 0 {
+		maxPerOp = 2
+	}
+	if maxTotal <= 0 {
+		maxTotal = 4
+	}
+
+	hasVanguard := false
+	for _, c := range seed.state {
+		if roles[c.Operator].IsVanguard {
+			hasVanguard = true
+			break
+		}
+	}
+	costStep := idx.costIncreaseTime
+	if costStep <= 0 {
+		costStep = 1.0
+	}
+	costBudget := idx.initialCost + leakTime/costStep
+	if hasVanguard {
+		costBudget += 10.0
+	}
+
+	type scoredIntercept struct {
+		cand        CandidateRow
+		directBlock bool
+		score       float64
+	}
+	hits := make([]scoredIntercept, 0, 32)
+	for _, e := range idx.entries {
+		if allowOp != "" {
+			if e.cand.Operator != allowOp {
+				continue
+			}
+		} else if usedOp[e.cand.Operator] {
+			continue
+		}
+		if usedPos[e.cand.Position] {
+			continue
+		}
+		directBlock := !isFlying && e.isMelee && routeCells[e.cand.Position] > 0
+		coveredCells := 0
+		coveredDwell := 0.0
+		for c, dw := range routeCells {
+			if e.coverSet[c] {
+				coveredCells++
+				coveredDwell += dw
+			}
+		}
+		if !directBlock && coveredCells == 0 {
+			continue
+		}
+		score := coveredDwell*25.0 + float64(coveredCells)*12.0
+		if directBlock {
+			score += 500.0
+		}
+		if e.deployCost > 0 {
+			if float64(e.deployCost) <= costBudget+2.0 {
+				score += 120.0
+				// 早期漏怪时更偏爱低费可快速落地的拦截位
+				if leakTime < 45.0 {
+					score += math.Max(0, 30.0-float64(e.deployCost))
+				}
+			} else if leakTime < 45.0 && float64(e.deployCost) > costBudget+8.0 {
+				score -= 150.0
+			}
+		}
+		cCopy := e.cand
+		cCopy.Dwell = coveredDwell
+		cCopy.Value = score
+		hits = append(hits, scoredIntercept{
+			cand:        cCopy,
+			directBlock: directBlock,
+			score:       score,
+		})
+	}
+	if len(hits) == 0 {
+		return nil
+	}
+	sort.SliceStable(hits, func(i, j int) bool {
+		if hits[i].score != hits[j].score {
+			return hits[i].score > hits[j].score
+		}
+		return hits[i].directBlock && !hits[j].directBlock
+	})
+
+	out := make([]CandidateRow, 0, maxTotal)
+	perOp := make(map[string]int)
+	seenPosDir := make(map[string]bool)
+	for _, h := range hits {
+		if perOp[h.cand.Operator] >= maxPerOp {
+			continue
+		}
+		pk := fmt.Sprintf("%s@%d,%d:%s", h.cand.Operator, h.cand.Position[0], h.cand.Position[1], h.cand.Direction)
+		if seenPosDir[pk] {
+			continue
+		}
+		seenPosDir[pk] = true
+		perOp[h.cand.Operator]++
+		out = append(out, h.cand)
+		if len(out) >= maxTotal {
+			break
+		}
+	}
+	return out
+}
+
+// expandDepthStatesV5 在 expandDepthStatesWithHealers 基础上：
+//  1. 对阵亡驱动补入的医疗/保活位额外尝试前插到首位阵亡干员之前；
+//  2. 对出现漏怪的种子，通过 leakIdx 反查首漏敌人的真实路线，动态注入定向阻挡/覆盖拦截位
+//     （早期漏怪 < 50s 时同步尝试前插至开局前排，绕开全局 dwell Top-3 剪枝盲区）。
 func expandDepthStatesV5(
 	seeds []scoredState,
 	baseCands []CandidateRow,
@@ -133,31 +627,27 @@ func expandDepthStatesV5(
 	roles map[string]opRoleInfo,
 	altSkills map[string][]altSkillChoice,
 	allyPool *allyCoveragePool,
+	leakIdx *leakRouteIndex,
 ) ([][]CandidateRow, int) {
 	states, tried := expandDepthStatesWithHealers(seeds, baseCands, fallbackCands, roles, altSkills, allyPool)
-	if allyPool == nil || len(seeds) == 0 {
+	if len(seeds) == 0 || (allyPool == nil && leakIdx == nil) {
 		return states, tried
 	}
 	seenExact := make(map[string]bool, len(states))
-	sigOf := func(seq []CandidateRow) string {
-		var sb strings.Builder
-		for i, c := range seq {
-			if i > 0 {
-				sb.WriteByte('|')
-			}
-			fmt.Fprintf(&sb, "%s@%d,%d:%s:s%d", c.Operator, c.Position[0], c.Position[1], c.Direction, c.Skill)
-		}
-		return sb.String()
-	}
 	for _, st := range states {
-		seenExact[sigOf(st)] = true
+		seenExact[exactOrderSig(st)] = true
+	}
+	pushState := func(next []CandidateRow) {
+		k := exactOrderSig(next)
+		if seenExact[k] {
+			return
+		}
+		seenExact[k] = true
+		tried++
+		states = append(states, next)
 	}
 
 	for _, seedWrap := range seeds {
-		deathIdx := firstDeathOpIndex(seedWrap)
-		if deathIdx < 0 {
-			continue
-		}
 		seed := seedWrap.state
 		usedOp := make(map[string]bool, len(seed))
 		usedPos := make(map[[2]int]bool, len(seed))
@@ -165,27 +655,54 @@ func expandDepthStatesV5(
 			usedOp[c.Operator] = true
 			usedPos[c.Position] = true
 		}
-		healers := expandDeathDrivenHealers(seedWrap, allyPool, usedOp, usedPos, 2, 4)
-		for _, h := range healers {
-			// 插入在首位阵亡干员之前（或第 1 位，若已有先锋在第 0 位则保留先锋在第 0 位）
-			insertAt := deathIdx
-			if insertAt == 0 && len(seed) > 0 && roles[seed[0].Operator].IsVanguard {
-				insertAt = 1
+
+		// 1) 阵亡驱动医疗/保活位前插到首位阵亡干员之前
+		if allyPool != nil {
+			if deathIdx := firstDeathOpIndex(seedWrap); deathIdx >= 0 {
+				healers := expandDeathDrivenHealers(seedWrap, allyPool, usedOp, usedPos, 2, 4)
+				for _, h := range healers {
+					insertAt := deathIdx
+					if insertAt == 0 && len(seed) > 0 && roles[seed[0].Operator].IsVanguard {
+						insertAt = 1
+					}
+					if insertAt >= len(seed) {
+						continue
+					}
+					next := make([]CandidateRow, 0, len(seed)+1)
+					next = append(next, seed[:insertAt]...)
+					next = append(next, h)
+					next = append(next, seed[insertAt:]...)
+					pushState(next)
+				}
 			}
-			if insertAt >= len(seed) {
-				continue
+		}
+
+		// 2) 漏怪路径反查定向拦截（追加 + 早期漏怪前插）
+		if leakIdx != nil && seedWrap.v != nil && seedWrap.v.Leaks > 0 {
+			leakTime, _ := firstLeakInfo(seedWrap.v)
+			interceptors := leakIdx.findInterceptCandidates(seedWrap, roles, usedOp, usedPos, "", 2, 4)
+			for _, ic := range interceptors {
+				// 队尾追加
+				tail := make([]CandidateRow, 0, len(seed)+1)
+				tail = append(tail, seed...)
+				tail = append(tail, ic)
+				pushState(tail)
+
+				// 早期漏怪（< 50s）额外前插至开局前排（保留第 0 位先锋），确保来得及拦截
+				if leakTime > 0 && leakTime < 50.0 && len(seed) > 0 {
+					insertAt := 0
+					if roles[seed[0].Operator].IsVanguard {
+						insertAt = 1
+					}
+					if insertAt < len(seed) {
+						front := make([]CandidateRow, 0, len(seed)+1)
+						front = append(front, seed[:insertAt]...)
+						front = append(front, ic)
+						front = append(front, seed[insertAt:]...)
+						pushState(front)
+					}
+				}
 			}
-			next := make([]CandidateRow, 0, len(seed)+1)
-			next = append(next, seed[:insertAt]...)
-			next = append(next, h)
-			next = append(next, seed[insertAt:]...)
-			k := sigOf(next)
-			if seenExact[k] {
-				continue
-			}
-			seenExact[k] = true
-			tried++
-			states = append(states, next)
 		}
 	}
 	return states, tried
@@ -280,7 +797,8 @@ func buildOrderSwapCandidates(
 }
 
 // buildOneOptLNSCandidates 固定其余队友，替换单名干员的站位/朝向/技能槽。
-// 优先替换阵亡干员、医疗保活位（从 allyPool 选覆盖最多队友的朝向）、以及高费核心输出位。
+// 优先替换阵亡干员、医疗保活位（从 allyPool 选覆盖最多队友的朝向）、以及高费核心输出位；
+// 若存在漏怪，同时注入基于漏怪路径反查的定向拦截位（绕开全局 dwell 剪枝）。
 func buildOneOptLNSCandidates(
 	st *Stage,
 	seed scoredState,
@@ -289,6 +807,7 @@ func buildOneOptLNSCandidates(
 	roles map[string]opRoleInfo,
 	altSkills map[string][]altSkillChoice,
 	allyPool *allyCoveragePool,
+	leakIdx *leakRouteIndex,
 	roster *core.RosterRead,
 	maxOut int,
 ) []tacticalCandidate {
@@ -407,10 +926,32 @@ func buildOneOptLNSCandidates(
 			out = append(out, tacticalCandidate{label: label, state: next, plan: p})
 		}
 
-		// B) 切换站位/朝向（每位干员最多试 3 个备选位）
+		// B) 切换站位/朝向：若有漏怪，优先试漏怪路径反查拦截位（最多 2 个），再试常规池（合计最多 4 个）
 		triedPos := 0
+		if leakIdx != nil && seed.v.Leaks > 0 {
+			for _, cand := range leakIdx.findInterceptCandidates(seed, roles, nil, usedPos, cur.Operator, 2, 2) {
+				if len(out) >= maxOut || triedPos >= 2 {
+					break
+				}
+				if cand.Position == cur.Position && cand.Direction == cur.Direction && cand.Skill == cur.Skill {
+					continue
+				}
+				next := append([]CandidateRow(nil), seed.state...)
+				next[idx] = cand
+				k := exactOrderSig(next)
+				if seenState[k] {
+					continue
+				}
+				seenState[k] = true
+				p := planFromState(st.LevelID, next, roster)
+				label := fmt.Sprintf("1-opt拦截 %s -> %v%s", cur.Operator, cand.Position, cand.Direction)
+				p.Title = fmt.Sprintf("%d 人（%s）", n, label)
+				out = append(out, tacticalCandidate{label: label, state: next, plan: p})
+				triedPos++
+			}
+		}
 		for _, cand := range byOp[cur.Operator] {
-			if len(out) >= maxOut || triedPos >= 3 {
+			if len(out) >= maxOut || triedPos >= 4 {
 				break
 			}
 			if usedPos[cand.Position] {
@@ -544,8 +1085,9 @@ func planCacheSignature(p core.PlayPlan) string {
 	return string(b)
 }
 
-// refineWithV5LNS 执行最多 3 轮递增局部邻域搜索（顺序重排 + 1-opt 换位/换技 + 手动技能轴 + 撤退再部署）。
-// 每轮并行求值并复用去重缓存，首个 3★ 立即早停，无严格提升即提前收敛。
+// refineWithV5LNS 执行最多 3 轮递增局部邻域搜索（顺序重排 + 1-opt 换位/拦截/换技 + 手动技能轴 + 撤退再部署）。
+// 每轮并行求值并复用去重缓存，首个 3★ 立即早停，无严格提升即提前收敛；
+// 同时内置慢关卡墙钟预算保护（总墙钟上限 14s，单轮超 4s 自动缩批），避免长时限关卡超时。
 func refineWithV5LNS(
 	parent context.Context,
 	st *Stage,
@@ -555,6 +1097,7 @@ func refineWithV5LNS(
 	roles map[string]opRoleInfo,
 	altSkills map[string][]altSkillChoice,
 	allyPool *allyCoveragePool,
+	leakIdx *leakRouteIndex,
 	respawnByOp map[string]float64,
 	roster *core.RosterRead,
 	evalPlan func(context.Context, core.PlayPlan) (*core.PlayPlan, *Verdict, string, error),
@@ -573,8 +1116,13 @@ func refineWithV5LNS(
 	}
 
 	const maxRounds = 3
-	const maxPerRound = 44
+	const defaultPerRound = 44
+	const slowPerRound = 16
+	const maxLNSWallTime = 14 * time.Second
+	const slowRoundThreshold = 4 * time.Second
 
+	lnsStart := time.Now()
+	maxPerRound := defaultPerRound
 	curSeeds := seeds
 	if len(curSeeds) > 2 {
 		curSeeds = curSeeds[:2]
@@ -584,6 +1132,10 @@ func refineWithV5LNS(
 		if parent.Err() != nil {
 			break
 		}
+		if round > 0 && time.Since(lnsStart) >= maxLNSWallTime {
+			break
+		}
+		roundStart := time.Now()
 		var batch []tacticalCandidate
 		addBatch := func(items []tacticalCandidate) {
 			for _, it := range items {
@@ -602,12 +1154,15 @@ func refineWithV5LNS(
 		}
 
 		for idx, sd := range curSeeds {
-			orderQuota, optQuota, skillQuota, tactQuota := 12, 14, 10, 8
+			orderQuota, optQuota, skillQuota, tactQuota := 12, 16, 8, 8
 			if idx > 0 {
 				orderQuota, optQuota, skillQuota, tactQuota = 4, 6, 4, 4
 			}
+			if maxPerRound < defaultPerRound {
+				orderQuota, optQuota, skillQuota, tactQuota = 5, 6, 3, 2
+			}
 			addBatch(buildOrderSwapCandidates(st, sd, roles, roster, orderQuota))
-			addBatch(buildOneOptLNSCandidates(st, sd, baseCands, fallbackCands, roles, altSkills, allyPool, roster, optQuota))
+			addBatch(buildOneOptLNSCandidates(st, sd, baseCands, fallbackCands, roles, altSkills, allyPool, leakIdx, roster, optQuota))
 			addBatch(buildManualSkillTimingCandidates(st, sd, roles, roster, skillQuota))
 			addBatch(buildTacticalRefinements(st, sd, baseCands, fallbackCands, roles, respawnByOp, roster, tactQuota))
 		}
@@ -615,7 +1170,11 @@ func refineWithV5LNS(
 			break
 		}
 
-		ctx, cancel := context.WithCancel(parent)
+		remaining := maxLNSWallTime + 4*time.Second - time.Since(lnsStart)
+		if remaining < 2*time.Second {
+			remaining = 2 * time.Second
+		}
+		ctx, cancel := context.WithTimeout(parent, remaining)
 		type resItem struct {
 			cand tacticalCandidate
 			plan *core.PlayPlan
@@ -689,6 +1248,9 @@ func refineWithV5LNS(
 		}
 		if !improved {
 			break
+		}
+		if time.Since(roundStart) >= slowRoundThreshold {
+			maxPerRound = slowPerRound
 		}
 		curSeeds = []scoredState{best}
 	}
