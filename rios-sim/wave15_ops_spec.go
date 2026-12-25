@@ -8,17 +8,6 @@ import (
 func init() {
 	for _, d := range []declarativePluginOp{
 		{
-			charID: "char_4232_hbound", name: "旅骨", sourceKey: "hbound_4232_source", instantS1: true, instantS2: true,
-			claim: PluginClaimSpec{
-				AllowedModules: map[string]bool{},
-				TalentKeys:     map[string]bool{"heavy_hitrate": true, "hitrate": true, "value": true},
-				SkillKeys: map[int]map[string]bool{
-					1: map[string]bool{"atk_scale": true, "interval": true, "move_speed": true, "projectile_delay_time": true, "projectile_range": true},
-					2: map[string]bool{"atk_scale": true, "heavy_atk_scale": true, "interval": true, "move_speed": true, "projectile_delay_time": true, "projectile_range": true, "value": true},
-				},
-			},
-		},
-		{
 			charID: "char_4219_yukari", name: "岳羽由加莉", sourceKey: "yukari_4219_source", instantS1: true, instantS2: true,
 			claim: PluginClaimSpec{
 				AllowedModules: map[string]bool{},

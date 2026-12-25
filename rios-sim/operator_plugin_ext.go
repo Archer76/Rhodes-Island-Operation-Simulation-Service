@@ -159,6 +159,18 @@ type SPRateModifier interface {
 	ModifySPRate(op *operator, curRate float64) float64
 }
 
+// EnemyMoveSpeedModifier 允许在场干员对特定敌人的移动速度施加乘算修正（返回 delta，如 -0.5 表示移速 -50%，0 表示无影响）。
+type EnemyMoveSpeedModifier interface {
+	OperatorHandler
+	EnemyMoveSpeedDeltaFor(op *operator, e *enemy) float64
+}
+
+// EnemyHitRateModifier 允许在场干员对特定敌人的物理/法术命中率施加修正（返回 delta，如 -0.15 表示命中率 -15%，0 表示无影响）。
+type EnemyHitRateModifier interface {
+	OperatorHandler
+	EnemyHitRateDeltaFor(op *operator, attacker *enemy, dmgType string) float64
+}
+
 // ---- CustomSources (OperatorOut <-> JSON <-> OperatorSpec) 通用证据载荷存取 ----
 
 func setOperatorOutCustomSource(out *OperatorOut, key string, val any) error {
