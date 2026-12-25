@@ -21,6 +21,7 @@ import (
 type opRoleInfo struct {
 	Profession         string
 	IsVanguard         bool
+	IsFlagBearer       bool // 执旗手/投锋（开技能期间阻挡数为 0，不可作为早漏阻挡拦截位）
 	IsSupport          bool // 医疗 / 辅助 / 重装等保活/功能位
 	IsMelee            bool // 地面近战位（可用于早漏阻挡前插与浅层多样性保护）
 	DeployCost         int  // 满阶段基础部署费用（来自 character_table.json）
@@ -28,10 +29,11 @@ type opRoleInfo struct {
 }
 
 type solverCharMeta struct {
-	Profession string `json:"profession"`
-	Position   string `json:"position"`
-	Rarity     any    `json:"rarity"`
-	Skills     []struct {
+	Profession      string `json:"profession"`
+	SubProfessionID string `json:"subProfessionId"`
+	Position        string `json:"position"`
+	Rarity          any    `json:"rarity"`
+	Skills          []struct {
 		SkillID string `json:"skillId"`
 	} `json:"skills"`
 	Phases []struct {
@@ -98,6 +100,7 @@ func buildOpRoleIndex(cands []CandidateRow) map[string]opRoleInfo {
 		out[c.Operator] = opRoleInfo{
 			Profession:         prof,
 			IsVanguard:         prof == "PIONEER",
+			IsFlagBearer:       strings.EqualFold(meta.SubProfessionID, "bearer"),
 			IsSupport:          prof == "MEDIC" || prof == "SUPPORT" || prof == "TANK",
 			IsMelee:            strings.EqualFold(meta.Position, "MELEE"),
 			DeployCost:         meta.maxDeployCost(),
@@ -829,10 +832,10 @@ func stateOrderAwareDedupeKey(state []CandidateRow) string {
 }
 
 // expandDepthStatesV2 构造本层候选状态：
-// 1. 常规尾部追加（base 候选）；
-// 2. 故障驱动扩展：当 seed 存在漏怪时，补充全量池中排在 per_op 之后的额外格位/朝向，
-//    并对已在场的六星干员生成「原地切换备选技能」动作（线性成本 +k，避免 3^N 爆炸）；
-// 3. 先锋前置插入：当 seed 非空且尚未包含先锋时，尝试把先锋插入队首以提前整队费用落地轴。
+//  1. 常规尾部追加（base 候选）；
+//  2. 故障驱动扩展：当 seed 存在漏怪时，补充全量池中排在 per_op 之后的额外格位/朝向，
+//     并对已在场的六星干员生成「原地切换备选技能」动作（线性成本 +k，避免 3^N 爆炸）；
+//  3. 先锋前置插入：当 seed 非空且尚未包含先锋时，尝试把先锋插入队首以提前整队费用落地轴。
 func expandDepthStatesV2(
 	seeds []scoredState,
 	baseCands []CandidateRow,

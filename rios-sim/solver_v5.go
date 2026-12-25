@@ -780,7 +780,8 @@ func (idx *leakRouteIndex) findInterceptCandidates(
 		if usedPos[e.cand.Position] {
 			continue
 		}
-		directBlock := !isFlying && e.isMelee && routeCells[e.cand.Position] > 0
+		// 执旗手（投锋，如桃金娘/极境/琴柳）开技能期间阻挡数为 0，不作为直接阻挡早漏拦截位
+		directBlock := !isFlying && e.isMelee && !roles[e.cand.Operator].IsFlagBearer && routeCells[e.cand.Position] > 0
 		coveredCells := 0
 		coveredDwell := 0.0
 		for c, dw := range routeCells {

@@ -666,6 +666,7 @@ func SolveWithProgress(level, path string, q SolveQuery, notify func(progress.Sn
 	roles := buildOpRoleIndex(baseCands)
 	allyPool := buildAllyCoveragePool(st, q, roster, roles, baseCands)
 	leakIdx := buildLeakRouteIndex(st, inputs, q, roster, roles, baseCands)
+	baseCands = injectEarlyThreatInterceptCandidates(st, inputs, baseCands, roles, leakIdx)
 	respawnByOp := loadOpRespawnTimes(baseCands)
 	baseCands = rescoreCandidatesWithSkillRange(st, inputs, q.SpeedScale, baseCands, roles)
 	altSkills := buildAltSkillsByOp(baseCands, q, roster)

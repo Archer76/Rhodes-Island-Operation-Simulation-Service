@@ -628,9 +628,9 @@ func MatchSquadForStage(st *Stage, inputs *buildInputs, roster *core.RosterRead,
 		case "medium":
 			maxSquad = 8
 		case "high":
-			maxSquad = 9
-		default:
 			maxSquad = 10
+		default:
+			maxSquad = 12
 		}
 	}
 	if maxSquad > 12 {
@@ -1056,6 +1056,129 @@ func injectSafeCornerCandidatesForGlobalCarries(
 			})
 			injected++
 		}
+	}
+	return out
+}
+
+// injectEarlyThreatInterceptCandidates 在 depth=1 开始前，直接从关卡出怪/路线中识别
+// 最早抵达蓝门的极早威胁路线（<= 32s），从全图合法落位池（leakIdx）为非投锋低费地面阻挡干员
+// 注入直接踩在极早威胁路线上的拦截格，避免 PerOp 剪枝漏掉边路抢拦格。
+func injectEarlyThreatInterceptCandidates(
+	st *Stage,
+	inputs *buildInputs,
+	baseCands []CandidateRow,
+	roles map[string]opRoleInfo,
+	leakIdx *leakRouteIndex,
+) []CandidateRow {
+	if st == nil || leakIdx == nil || len(leakIdx.entries) == 0 || len(st.Routes) == 0 {
+		return baseCands
+	}
+	var lib *EnemyLibrary
+	if inputs != nil {
+		lib, _ = inputs.enemies()
+	}
+	if lib == nil {
+		lib, _ = LoadEnemyLibrary()
+	}
+
+	H := st.Map.Height
+	// 1. 找出 eta <= 32s 的极早威胁路线号及其路径格集合（MAA 坐标）
+	earlyCells := map[[2]int]bool{}
+	for _, sp := range st.Spawns {
+		if isNeutralCivilianID(sp.EnemyID) || sp.RouteIndex < 0 || sp.RouteIndex >= len(st.Routes) {
+			continue
+		}
+		rt := st.Routes[sp.RouteIndex]
+		spd := 0.8
+		isFlying := false
+		if lib != nil {
+			if es, err := lib.At(sp.EnemyID, sp.Level); err == nil && es != nil {
+				if derefFloat(es.MoveSpeed) > 0.05 {
+					spd = derefFloat(es.MoveSpeed)
+				}
+				isFlying = es.IsFlying
+			}
+		}
+		if isFlying {
+			continue
+		}
+		curX, curY := float64(rt.Start[0]), float64(rt.Start[1])
+		dist, wait := 0.0, 0.0
+		pts := [][2]int{{rt.Start[0], H - 1 - rt.Start[1]}}
+		for _, cp := range rt.Checkpoints {
+			switch cp.Type {
+			case "WAIT_FOR_SECONDS":
+				wait += cp.Wait
+			case "MOVE":
+				if cp.Position != nil {
+					dist += math.Hypot(float64(cp.Position[0])-curX, float64(cp.Position[1])-curY)
+					curX, curY = float64(cp.Position[0]), float64(cp.Position[1])
+					pts = append(pts, [2]int{cp.Position[0], H - 1 - cp.Position[1]})
+				}
+			}
+		}
+		dist += math.Hypot(float64(rt.End[0])-curX, float64(rt.End[1])-curY)
+		pts = append(pts, [2]int{rt.End[0], H - 1 - rt.End[1]})
+		eta := sp.FragmentStart + sp.PreDelay + wait + dist/spd
+		if eta > 32.0 {
+			continue
+		}
+		// 沿路径折线插值采样所有经过格
+		for i := 0; i+1 < len(pts); i++ {
+			x0, y0 := pts[i][0], pts[i][1]
+			x1, y1 := pts[i+1][0], pts[i+1][1]
+			steps := int(math.Max(math.Abs(float64(x1-x0)), math.Abs(float64(y1-y0))))
+			if steps == 0 {
+				earlyCells[[2]int{x0, y0}] = true
+				continue
+			}
+			for s := 0; s <= steps; s++ {
+				fx := float64(x0) + float64(x1-x0)*float64(s)/float64(steps)
+				fy := float64(y0) + float64(y1-y0)*float64(s)/float64(steps)
+				earlyCells[[2]int{int(math.Round(fx)), int(math.Round(fy))}] = true
+			}
+		}
+	}
+	if len(earlyCells) == 0 {
+		return baseCands
+	}
+
+	existing := make(map[string]bool, len(baseCands))
+	maxDwell := 10.0
+	for _, c := range baseCands {
+		if c.Dwell > maxDwell {
+			maxDwell = c.Dwell
+		}
+		key := fmt.Sprintf("%s@%d,%d@%s@S%d", c.Operator, c.Position[0], c.Position[1], c.Direction, c.Skill)
+		existing[key] = true
+	}
+
+	out := append([]CandidateRow(nil), baseCands...)
+	perOpAdded := map[string]int{}
+	for _, e := range leakIdx.entries {
+		op := e.cand.Operator
+		r := roles[op]
+		// 仅针对非投锋、低费地面阻挡干员（<=24 费，能赶在 20s 左右落地堵门）
+		if !e.isMelee || r.IsFlagBearer || r.Profession == "MEDIC" {
+			continue
+		}
+		if e.deployCost > 24 || perOpAdded[op] >= 1 {
+			continue
+		}
+		if !earlyCells[e.cand.Position] {
+			continue
+		}
+		key := fmt.Sprintf("%s@%d,%d@%s@S%d", op, e.cand.Position[0], e.cand.Position[1], e.cand.Direction, e.cand.Skill)
+		if existing[key] {
+			continue
+		}
+		existing[key] = true
+		perOpAdded[op]++
+		cand := e.cand
+		if cand.Dwell < maxDwell*0.85 {
+			cand.Dwell = maxDwell * 0.85
+		}
+		out = append(out, cand)
 	}
 	return out
 }
