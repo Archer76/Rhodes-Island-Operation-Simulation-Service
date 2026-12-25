@@ -32,6 +32,10 @@ import (
 //  2. 首漏推迟 / 低漏怪威胁槽（专治多路图「全堆小怪路刷击杀、放任漏怪路扣光生命」的短视骗分）；
 //  3. 低阵亡长存槽（在高压全崩时保留撑得久且少漏高威胁敌人的分支）。
 func selectDiverseBeamV5(uniq []scoredState, beam int, roles map[string]opRoleInfo, leakIdx *leakRouteIndex) []scoredState {
+	return selectDiverseBeamV5WithOpener(uniq, beam, roles, leakIdx, OpenerVanguardRush)
+}
+
+func selectDiverseBeamV5WithOpener(uniq []scoredState, beam int, roles map[string]opRoleInfo, leakIdx *leakRouteIndex, opener OpenerPolicy) []scoredState {
 	selected := selectSurvivalDiverseBeam(uniq, beam, roles)
 	if len(selected) == 0 || len(uniq) <= len(selected) || beam < 3 {
 		return selected
@@ -41,14 +45,27 @@ func selectDiverseBeamV5(uniq []scoredState, beam int, roles map[string]opRoleIn
 		inSelected[stateOrderAwareDedupeKey(s.state)] = true
 	}
 
-	// 1) 浅中深层（depth <= 6）独立先锋开局保护：若候选里有先锋但 Beam 里无先锋开局，保留最佳先锋开局
+	// 1) 浅中深层（depth <= 6）按 OpenerPolicy 执行开局形态保护：
+	//    - OpenerDPSBlitz: 不强绑先锋槽，允许超大杯/全图干员直接首位碾压
+	//    - OpenerTankFirst: 优先保护「地面重装/盾首位」分支
+	//    - OpenerVanguardRush / OpenerDoubleVanguard: 保留最佳先锋首位开局分支
 	depth := len(selected[0].state)
 	vanguardSlot := -1
-	if depth <= 6 && beam >= 4 {
+	if opener != OpenerDPSBlitz && depth <= 6 && beam >= 4 {
+		matchOpener := func(s scoredState) bool {
+			if len(s.state) == 0 {
+				return false
+			}
+			r := roles[s.state[0].Operator]
+			if opener == OpenerTankFirst {
+				return r.Profession == "TANK"
+			}
+			return r.IsVanguard
+		}
 		vgCount := 0
 		vgIdx := -1
 		for i, s := range selected {
-			if len(s.state) > 0 && roles[s.state[0].Operator].IsVanguard {
+			if matchOpener(s) {
 				vgCount++
 				if vgIdx < 0 {
 					vgIdx = i
@@ -56,7 +73,6 @@ func selectDiverseBeamV5(uniq []scoredState, beam int, roles map[string]opRoleIn
 			}
 		}
 		if vgCount == 1 && vgIdx > 0 {
-			// Beam 内仅有 1 个非首位先锋开局分支时，标记为受保护槽位，避免被后续多样性槽覆盖
 			vanguardSlot = vgIdx
 		}
 		if vgCount == 0 {
@@ -66,7 +82,7 @@ func selectDiverseBeamV5(uniq []scoredState, beam int, roles map[string]opRoleIn
 			}
 			if starsOf(selected[slotIdx].v) < 3 {
 				for _, cand := range uniq[beam:] {
-					if len(cand.state) > 0 && roles[cand.state[0].Operator].IsVanguard {
+					if matchOpener(cand) {
 						k := stateOrderAwareDedupeKey(cand.state)
 						if !inSelected[k] {
 							selected[slotIdx] = cand

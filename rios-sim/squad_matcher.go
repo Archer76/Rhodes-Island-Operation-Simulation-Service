@@ -1,0 +1,1088 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"math"
+	"sort"
+	"strings"
+
+	"rios-sim/core"
+)
+
+// squad_matcher.go 实现独立、可复用的「关卡感知干员匹配 + 开局形态决策 + 全图干员安全角落位注入」算法：
+//   1. analyzeStageProfile: 从真实关卡 JSON + 敌方数据库提取经济、早漏、地形、防空、物法抗性、生存/元素高压与反隐需求；
+//   2. decideOpenerPolicy: 根据关卡画像自动决定开局形态（超大杯输出直接碾压 / 低费盾先堵门 / 单先锋展开 / 双先锋抢节奏）；
+//   3. MatchSquadForStage: 从博士真实 box（RosterRead + character_table + skill_table）按练度与职能匹配最优编队，输出可审计理由；
+//   4. injectSafeCornerCandidatesForGlobalCarries: 为全图技能超大杯（如望 S3、澄闪 S3）自动注入远离敌方路线的安全角落高台位，
+//      绕开普通攻击范围 Dwell==0 剪枝，支持「安全角落单通 / 双通」。
+
+type OpenerPolicy string
+
+const (
+	OpenerAuto           OpenerPolicy = ""
+	OpenerDPSBlitz       OpenerPolicy = "dps_blitz"       // 低压/充裕费用：不强绑先锋，直接超大杯输出首位碾压
+	OpenerTankFirst      OpenerPolicy = "tank_first"      // 早压/双路且初始费够：低费奶盾/重装首位堵门
+	OpenerVanguardRush   OpenerPolicy = "vanguard_rush"   // 中高压多干员展开：单先锋爆费展开
+	OpenerDoubleVanguard OpenerPolicy = "double_vanguard" // 锁费上限或极早期偷家+高压：双先锋（投锋+战斗/反隐先锋）极速抢节奏
+)
+
+type StageProfile struct {
+	LevelID            string       `json:"level_id"`
+	Code               string       `json:"code"`
+	InitialCost        float64      `json:"initial_cost"`
+	MaxCost            float64      `json:"max_cost"`
+	CostIncreaseTime   float64      `json:"cost_increase_time"`
+	CharacterLimit     int          `json:"character_limit"`
+	GoalCount          int          `json:"goal_count"`
+	HighlandCount      int          `json:"highland_count"`
+	GroundCount        int          `json:"ground_count"`
+	TotalEnemies       int          `json:"total_enemies"`
+	EarliestThreatSec  float64      `json:"earliest_threat_sec"`
+	EarlyRushCount     int          `json:"early_rush_count"` // 35s 内可能抵达蓝门的敌人数
+	FlyingCount        int          `json:"flying_count"`
+	HighDefCount       int          `json:"high_def_count"`
+	HighResCount       int          `json:"high_res_count"`
+	BossCount          int          `json:"boss_count"`
+	StealthCount       int          `json:"stealth_count"`
+	HasSpyDisguise     bool         `json:"has_spy_disguise"`
+	HasElementalDamage bool         `json:"has_elemental_damage"`
+	HasGlobalHazard    bool         `json:"has_global_hazard"`
+	MaxEnemyATK        float64      `json:"max_enemy_atk"`
+	SurvivalPressure   string       `json:"survival_pressure"` // low | medium | high | extreme
+	OpenerPolicy       OpenerPolicy `json:"opener_policy"`
+	OpenerReason       string       `json:"opener_reason"`
+}
+
+type SquadMatchQuery struct {
+	Roster     string  `json:"roster,omitempty"`
+	Difficulty string  `json:"difficulty,omitempty"`
+	MaxSquad   int     `json:"max_squad,omitempty"`
+	SpeedScale float64 `json:"speed_scale,omitempty"`
+}
+
+type SquadPick struct {
+	Operator string   `json:"operator"`
+	CharID   string   `json:"char_id"`
+	Role     string   `json:"role"`
+	Cost     int      `json:"cost"`
+	Power    float64  `json:"power"`
+	Tags     []string `json:"tags,omitempty"`
+	Reason   string   `json:"reason"`
+}
+
+type SquadMatchResult struct {
+	Operators    []string     `json:"operators"`
+	OpenerPolicy OpenerPolicy `json:"opener_policy"`
+	Profile      StageProfile `json:"profile"`
+	Picks        []SquadPick  `json:"picks"`
+}
+
+type matcherCharMeta struct {
+	Name            string   `json:"name"`
+	Profession      string   `json:"profession"`
+	SubProfessionID string   `json:"subProfessionId"`
+	Position        string   `json:"position"`
+	Rarity          any      `json:"rarity"`
+	Description     string   `json:"description"`
+	TagList         []string `json:"tagList"`
+	Skills          []struct {
+		SkillID string `json:"skillId"`
+	} `json:"skills"`
+	Phases []struct {
+		AttributesKeyFrames []struct {
+			Data struct {
+				Cost int     `json:"cost"`
+				ATK  float64 `json:"atk"`
+			} `json:"data"`
+		} `json:"attributesKeyFrames"`
+	} `json:"phases"`
+}
+
+func (m matcherCharMeta) rarityStars() int {
+	switch r := m.Rarity.(type) {
+	case string:
+		s := strings.ToUpper(strings.TrimSpace(r))
+		if strings.HasPrefix(s, "TIER_") {
+			n := int(s[len(s)-1] - '0')
+			if n >= 1 && n <= 6 {
+				return n
+			}
+		}
+	case float64:
+		v := int(r)
+		if v >= 0 && v <= 5 {
+			return v + 1
+		}
+		return v
+	case int:
+		if r >= 0 && r <= 5 {
+			return r + 1
+		}
+		return r
+	}
+	return 3
+}
+
+func (m matcherCharMeta) maxCost() int {
+	for i := len(m.Phases) - 1; i >= 0; i-- {
+		kfs := m.Phases[i].AttributesKeyFrames
+		if len(kfs) > 0 && kfs[len(kfs)-1].Data.Cost > 0 {
+			return kfs[len(kfs)-1].Data.Cost
+		}
+	}
+	return 15
+}
+
+func isNeutralCivilianID(enemyID string) bool {
+	return strings.HasPrefix(enemyID, "enemy_1313_wdfmr") ||
+		strings.HasPrefix(enemyID, "enemy_1114_ursciv") ||
+		strings.HasPrefix(enemyID, "enemy_3002_ftrtal") ||
+		strings.HasPrefix(enemyID, "enemy_3008_lramiy") ||
+		enemyID == act55EnemyUpeopl
+}
+
+func isEnemyBossLevelType(lt any) bool {
+	switch v := lt.(type) {
+	case string:
+		return strings.EqualFold(strings.TrimSpace(v), "BOSS")
+	case float64:
+		return int(v) == 2
+	case int:
+		return v == 2
+	}
+	return false
+}
+
+func derefFloat(p *float64) float64 {
+	if p == nil {
+		return 0
+	}
+	return *p
+}
+
+// analyzeStageProfile 从关卡静态结构与出怪/路线/敌人属性中提取客观关卡画像并裁定开局形态。
+func analyzeStageProfile(st *Stage, inputs *buildInputs, difficulty string) StageProfile {
+	p := StageProfile{
+		EarliestThreatSec: 999.0,
+		SurvivalPressure:  "low",
+	}
+	if st == nil {
+		p.OpenerPolicy = OpenerVanguardRush
+		p.OpenerReason = "默认单先锋展开"
+		return p
+	}
+	p.LevelID = st.LevelID
+	p.Code = st.Code
+	p.InitialCost = st.Options.InitialCost
+	p.MaxCost = st.Options.MaxCost
+	if p.MaxCost <= 0 {
+		p.MaxCost = 99
+	}
+	p.CostIncreaseTime = st.Options.CostIncreaseTime
+	if p.CostIncreaseTime <= 0 {
+		p.CostIncreaseTime = 1.0
+	}
+	p.CharacterLimit = st.Options.CharacterLimit
+	if p.CharacterLimit <= 0 {
+		p.CharacterLimit = 8
+	}
+
+	// 1. 地形统计
+	for y := 0; y < len(st.Map.Tiles); y++ {
+		for x := 0; x < len(st.Map.Tiles[y]); x++ {
+			tile := st.Map.Tiles[y][x]
+			if strings.EqualFold(tile.Key, "tile_end") {
+				p.GoalCount++
+			}
+			if tile.Buildable != "" && !strings.EqualFold(tile.Buildable, "NONE") {
+				if strings.EqualFold(tile.Height, "HIGHLAND") {
+					p.HighlandCount++
+				} else {
+					p.GroundCount++
+				}
+			}
+		}
+	}
+
+	// 2. 关卡级全局环境高压检测（H8-4 灼燃火雨、Ch.11 污染、Ch.12 锁费密探、Ch.14 源石风暴等）
+	lid := strings.ToLower(st.LevelID)
+	cd := strings.ToUpper(st.Code)
+	if strings.Contains(lid, "hard_08-04") || cd == "H8-4" ||
+		strings.Contains(lid, "main_08") || strings.HasPrefix(cd, "JT8-") {
+		p.HasGlobalHazard = true
+		p.HasElementalDamage = true
+	}
+	if strings.Contains(lid, "main_11") || strings.Contains(lid, "hard_11") ||
+		strings.Contains(lid, "main_14") || strings.Contains(lid, "hard_14") ||
+		strings.Contains(lid, "act1mainss") {
+		p.HasGlobalHazard = true
+		p.HasElementalDamage = true
+	}
+	if strings.Contains(lid, "main_12") || strings.Contains(lid, "hard_12") {
+		if p.MaxCost > 35 {
+			p.MaxCost = 20 // Ch.12 侦察锁费初始上限
+		}
+		p.HasSpyDisguise = true
+	}
+
+	// 3. 逐波次敌人分析
+	var lib *EnemyLibrary
+	if inputs != nil {
+		lib, _ = inputs.enemies()
+	}
+	if lib == nil {
+		lib, _ = LoadEnemyLibrary()
+	}
+
+	// 计算每条路线的估算行进长度与等待时长
+	routeLengths := make([]float64, len(st.Routes))
+	routeWaits := make([]float64, len(st.Routes))
+	for ri, rt := range st.Routes {
+		curX := float64(rt.Start[0])
+		curY := float64(rt.Start[1])
+		dist := 0.0
+		wait := 0.0
+		for _, cp := range rt.Checkpoints {
+			switch cp.Type {
+			case "WAIT_FOR_SECONDS":
+				wait += cp.Wait
+			case "MOVE":
+				if cp.Position != nil {
+					dx := float64(cp.Position[0]) - curX
+					dy := float64(cp.Position[1]) - curY
+					dist += math.Hypot(dx, dy)
+					curX, curY = float64(cp.Position[0]), float64(cp.Position[1])
+				}
+			}
+		}
+		dist += math.Hypot(float64(rt.End[0])-curX, float64(rt.End[1])-curY)
+		routeLengths[ri] = dist
+		routeWaits[ri] = wait
+	}
+
+	for _, sp := range st.Spawns {
+		if isNeutralCivilianID(sp.EnemyID) {
+			continue
+		}
+		cnt := sp.Count
+		if cnt <= 0 {
+			cnt = 1
+		}
+		p.TotalEnemies += cnt
+		var es EnemyStats
+		hasES := false
+		if lib != nil {
+			if got, err := lib.At(sp.EnemyID, sp.Level); err == nil && got != nil {
+				es = *got
+				hasES = true
+			}
+		}
+		if hasES {
+			if es.IsFlying {
+				p.FlyingCount += cnt
+			}
+			if derefFloat(es.Defense) >= 600 {
+				p.HighDefCount += cnt
+			}
+			if derefFloat(es.MagicRes) >= 50 {
+				p.HighResCount += cnt
+			}
+			if isEnemyBossLevelType(es.LevelType) {
+				p.BossCount += cnt
+			}
+			if atk := derefFloat(es.Atk); atk > p.MaxEnemyATK {
+				p.MaxEnemyATK = atk
+			}
+			if strings.HasPrefix(sp.EnemyID, "enemy_1020_obsv") ||
+				strings.HasPrefix(sp.EnemyID, "enemy_1175_dushdo") ||
+				strings.HasPrefix(sp.EnemyID, "enemy_1227_dair") ||
+				strings.HasPrefix(sp.EnemyID, "enemy_1315_wdyjd") {
+				p.StealthCount += cnt
+			}
+			if strings.HasPrefix(sp.EnemyID, "enemy_1173_duspfr") ||
+				strings.HasPrefix(sp.EnemyID, "enemy_1177_dufrbl") ||
+				strings.HasPrefix(sp.EnemyID, "enemy_1225_dkmage") ||
+				strings.HasPrefix(sp.EnemyID, "enemy_1229_darmy") ||
+				strings.HasPrefix(sp.EnemyID, "enemy_1275_dwlock") {
+				p.HasElementalDamage = true
+			}
+		}
+		if strings.HasPrefix(sp.EnemyID, "enemy_1314_") ||
+			strings.HasPrefix(sp.EnemyID, "enemy_1315_") ||
+			strings.HasPrefix(sp.EnemyID, "enemy_1316_") {
+			p.HasSpyDisguise = true
+		}
+
+		// 估算到达蓝门时刻
+		spawnT := sp.FragmentStart + sp.PreDelay
+		if sp.RouteIndex >= 0 && sp.RouteIndex < len(routeLengths) {
+			spd := 0.8
+			if hasES && derefFloat(es.MoveSpeed) > 0.05 {
+				spd = derefFloat(es.MoveSpeed)
+			}
+			eta := spawnT + routeWaits[sp.RouteIndex] + routeLengths[sp.RouteIndex]/spd
+			if eta < p.EarliestThreatSec {
+				p.EarliestThreatSec = eta
+			}
+			if eta <= 35.0 {
+				p.EarlyRushCount += cnt
+			}
+		}
+	}
+
+	// 4. 生存压力评级
+	isHard := strings.Contains(lid, "hard_") || strings.HasPrefix(cd, "H") || strings.EqualFold(difficulty, "FOUR_STAR")
+	pressureScore := 0
+	if isHard {
+		pressureScore += 2
+	}
+	if p.BossCount > 0 {
+		pressureScore += 2
+	}
+	if p.MaxEnemyATK >= 1200 {
+		pressureScore += 2
+	} else if p.MaxEnemyATK >= 700 {
+		pressureScore += 1
+	}
+	if p.HasElementalDamage {
+		pressureScore += 1
+	}
+	if p.HasGlobalHazard {
+		pressureScore += 2
+	}
+	switch {
+	case pressureScore >= 6:
+		p.SurvivalPressure = "extreme"
+	case pressureScore >= 4:
+		p.SurvivalPressure = "high"
+	case pressureScore >= 2:
+		p.SurvivalPressure = "medium"
+	default:
+		p.SurvivalPressure = "low"
+	}
+
+	// 5. 开局形态自动决策（OpenerPolicy）
+	decideOpenerPolicy(&p, isHard)
+	return p
+}
+
+func decideOpenerPolicy(p *StageProfile, isHard bool) {
+	// 情形 1：锁费上限（如 H12-4）或极早期偷家（<=22s）叠加高/极限压力（如 H15-4） -> 双先锋极速抢节奏
+	if p.MaxCost <= 35 || (p.EarliestThreatSec <= 22.0 && (p.SurvivalPressure == "high" || p.SurvivalPressure == "extreme")) {
+		p.OpenerPolicy = OpenerDoubleVanguard
+		if p.MaxCost <= 35 {
+			p.OpenerReason = fmt.Sprintf("费用上限受限(max_cost=%.0f)，采用双先锋/快活极速抢节奏", p.MaxCost)
+		} else {
+			p.OpenerReason = fmt.Sprintf("极早期快怪(%.1fs)叠加高压(%s)，采用双先锋抢拦+爆费展开", p.EarliestThreatSec, p.SurvivalPressure)
+		}
+		return
+	}
+	// 情形 2：低压单门且回费充裕、无极速偷家 -> 超大杯输出直接碾压（含安全角落全图单通）
+	if p.SurvivalPressure == "low" && !isHard && p.GoalCount <= 1 && p.CostIncreaseTime <= 1.05 && p.EarliestThreatSec > 15.0 && p.TotalEnemies <= 65 {
+		p.OpenerPolicy = OpenerDPSBlitz
+		p.OpenerReason = fmt.Sprintf("血线与费用压力低(max_atk=%.0f, earliest=%.1fs)，直接超大杯输出首位碾压", p.MaxEnemyATK, p.EarliestThreatSec)
+		return
+	}
+	// 情形 3：早压/双路近门（<=35s）且非极度缺费、且非极限火雨展开图 -> 低费高坦度盾/奶盾首位直接堵门（如 6-5）
+	if (p.GoalCount >= 2 || p.EarliestThreatSec <= 35.0) && p.InitialCost >= 10 && p.CostIncreaseTime <= 1.05 && !p.HasGlobalHazard {
+		p.OpenerPolicy = OpenerTankFirst
+		p.OpenerReason = fmt.Sprintf("早压/多路守门(goals=%d, earliest=%.1fs)，优先低费奶盾/重装首位直接堵门", p.GoalCount, p.EarliestThreatSec)
+		return
+	}
+	// 情形 4：其余中高压多干员长轴图 -> 单先锋爆费展开
+	p.OpenerPolicy = OpenerVanguardRush
+	p.OpenerReason = fmt.Sprintf("中高压展开(pressure=%s, boss=%d, max_atk=%.0f)，采用单先锋爆费展开", p.SurvivalPressure, p.BossCount, p.MaxEnemyATK)
+}
+
+// globalCarrySkillSlot 判断干员是否拥有全图打击技能（如望 S3、澄闪 S3、安比尔 S2 等），返回对应技能槽（1..3），无则返回 0。
+func globalCarrySkillSlot(charID string, meta matcherCharMeta, skillTable map[string]json.RawMessage) int {
+	switch charID {
+	case "char_2027_wang": // 望 S3：全图棋局/跨图打击，可放安全角落单通大量关卡
+		return 3
+	case "char_377_gdglow": // 澄闪 S3：全图浮游单元
+		return 3
+	case "char_302_glaze": // 安比尔 S2：全图狙击
+		return 2
+	}
+	if skillTable == nil {
+		return 0
+	}
+	for i, sk := range meta.Skills {
+		if sk.SkillID == "" {
+			continue
+		}
+		rawSk, ok := skillTable[sk.SkillID]
+		if !ok {
+			continue
+		}
+		var brief skillTableBrief
+		if json.Unmarshal(rawSk, &brief) != nil || len(brief.Levels) == 0 {
+			continue
+		}
+		desc := brief.Levels[len(brief.Levels)-1].Description
+		if strings.Contains(desc, "整个战场") || strings.Contains(desc, "全图") {
+			return i + 1
+		}
+	}
+	return 0
+}
+
+type scoredRosterOp struct {
+	entry           core.RosterEntry
+	meta            matcherCharMeta
+	cost            int
+	stars           int
+	power           float64
+	globalSkillSlot int
+	tags            map[string]bool
+	skillText       string
+}
+
+func buildRosterCandidatesForMatcher(roster *core.RosterRead) []scoredRosterOp {
+	if roster == nil || len(roster.Entries) == 0 {
+		return nil
+	}
+	chars, err := loadCharTable()
+	if err != nil {
+		return nil
+	}
+	skillTable, _ := LoadSkillTable()
+
+	out := make([]scoredRosterOp, 0, len(roster.Entries))
+	for _, entry := range roster.Entries {
+		raw, ok := chars[entry.CharID]
+		if !ok || len(raw) == 0 {
+			continue
+		}
+		var meta matcherCharMeta
+		if err := json.Unmarshal(raw, &meta); err != nil {
+			continue
+		}
+		stars := meta.rarityStars()
+		cost := meta.maxCost()
+		// 跳过明显未练的低星干员
+		if stars < 4 && entry.Elite == 0 && entry.Level < 20 {
+			continue
+		}
+
+		// 练度战力分：稀有度 + 精英化 + 等级 + 专精 + 模组
+		maxMastery := 0
+		for _, m := range entry.Mastery {
+			if m > maxMastery {
+				maxMastery = m
+			}
+		}
+		power := float64(stars)*25.0 +
+			float64(entry.Elite)*50.0 +
+			float64(entry.Level)*0.50 +
+			float64(maxMastery)*14.0 +
+			float64(entry.ModuleLevel)*6.0
+		// 已精二 6★ 超大杯显著加权
+		if stars == 6 && entry.Elite >= 2 {
+			power += 30.0
+		}
+
+		var sb strings.Builder
+		sb.WriteString(meta.Description)
+		for _, sk := range meta.Skills {
+			if sk.SkillID == "" || skillTable == nil {
+				continue
+			}
+			if rawSk, ok := skillTable[sk.SkillID]; ok {
+				var brief skillTableBrief
+				if json.Unmarshal(rawSk, &brief) == nil && len(brief.Levels) > 0 {
+					sb.WriteString(" ")
+					sb.WriteString(brief.Levels[len(brief.Levels)-1].Description)
+				}
+			}
+		}
+		skillText := sb.String()
+
+		tags := map[string]bool{}
+		prof := meta.Profession
+		sub := strings.ToLower(meta.SubProfessionID)
+		isMelee := strings.EqualFold(meta.Position, "MELEE")
+
+		switch prof {
+		case "PIONEER":
+			tags["vanguard"] = true
+			if sub == "bearer" {
+				tags["vanguard_dp"] = true
+			} else if sub == "agent" {
+				tags["vanguard_combat"] = true
+				tags["vanguard_dp"] = true
+				tags["anti_air"] = true
+			} else {
+				tags["vanguard_combat"] = true
+			}
+		case "TANK":
+			tags["tank"] = true
+			if sub == "guardian" {
+				tags["heal_tank"] = true
+				tags["healer_support"] = true
+			} else {
+				tags["main_tank"] = true
+			}
+		case "MEDIC":
+			tags["medic"] = true
+			switch sub {
+			case "ringhealer":
+				tags["aoe_medic"] = true
+			case "wandermedic":
+				tags["wandering_medic"] = true
+			default:
+				tags["single_medic"] = true
+			}
+		case "CASTER":
+			tags["arts_dps"] = true
+			tags["anti_air"] = true
+			tags["dps"] = true
+		case "SNIPER":
+			tags["phys_dps"] = true
+			tags["anti_air"] = true
+			tags["dps"] = true
+		case "WARRIOR":
+			tags["dps"] = true
+			if sub == "artsfghter" || sub == "primward" || sub == "primguard" {
+				tags["arts_dps"] = true
+			} else {
+				tags["phys_dps"] = true
+			}
+			if sub == "lord" {
+				tags["anti_air"] = true
+			}
+		case "SPECIAL":
+			if sub == "executor" {
+				tags["fast_redeploy"] = true
+				tags["vanguard_combat"] = true
+			} else {
+				tags["dps"] = true
+				if !isMelee {
+					tags["anti_air"] = true
+				}
+			}
+		case "SUPPORT":
+			tags["support"] = true
+			if sub == "bard" || sub == "abjurer" {
+				tags["healer_support"] = true
+			}
+			if !isMelee {
+				tags["anti_air"] = true
+				tags["arts_dps"] = true
+				tags["dps"] = true
+			}
+		}
+
+		if strings.Contains(skillText, "隐匿效果失效") || strings.Contains(skillText, "隐匿失效") ||
+			strings.Contains(skillText, "使隐匿") || strings.Contains(entry.Name, "伊内丝") ||
+			strings.Contains(entry.Name, "银灰") {
+			tags["anti_stealth"] = true
+		}
+		gSlot := globalCarrySkillSlot(entry.CharID, meta, skillTable)
+		if gSlot > 0 && entry.Elite >= 2 {
+			tags["global_carry"] = true
+			tags["anti_air"] = true
+			tags["dps"] = true
+		}
+		if tags["dps"] && stars == 6 && entry.Elite >= 2 {
+			tags["core_carry"] = true
+		}
+		if isMelee {
+			tags["melee"] = true
+		} else {
+			tags["ranged"] = true
+		}
+
+		out = append(out, scoredRosterOp{
+			entry:           entry,
+			meta:            meta,
+			cost:            cost,
+			stars:           stars,
+			power:           power,
+			globalSkillSlot: gSlot,
+			tags:            tags,
+			skillText:       skillText,
+		})
+	}
+	return out
+}
+
+// MatchSquadForStage 根据关卡画像与博士练度名册自动生成最优配队与开局策略。
+func MatchSquadForStage(st *Stage, inputs *buildInputs, roster *core.RosterRead, q SquadMatchQuery) (SquadMatchResult, error) {
+	prof := analyzeStageProfile(st, inputs, q.Difficulty)
+	res := SquadMatchResult{
+		OpenerPolicy: prof.OpenerPolicy,
+		Profile:      prof,
+	}
+	cands := buildRosterCandidatesForMatcher(roster)
+	if len(cands) == 0 {
+		return res, fmt.Errorf("名册中没有可用干员")
+	}
+
+	maxSquad := q.MaxSquad
+	if maxSquad <= 0 {
+		switch prof.SurvivalPressure {
+		case "low":
+			maxSquad = 6
+		case "medium":
+			maxSquad = 8
+		case "high":
+			maxSquad = 9
+		default:
+			maxSquad = 10
+		}
+	}
+	if maxSquad > 12 {
+		maxSquad = 12
+	}
+	if maxSquad > len(cands) {
+		maxSquad = len(cands)
+	}
+
+	picked := map[string]bool{}
+	addPick := func(c scoredRosterOp, role, reason string) {
+		if picked[c.entry.Name] || len(res.Picks) >= maxSquad {
+			return
+		}
+		picked[c.entry.Name] = true
+		tags := make([]string, 0, len(c.tags))
+		for k := range c.tags {
+			tags = append(tags, k)
+		}
+		sort.Strings(tags)
+		res.Operators = append(res.Operators, c.entry.Name)
+		res.Picks = append(res.Picks, SquadPick{
+			Operator: c.entry.Name,
+			CharID:   c.entry.CharID,
+			Role:     role,
+			Cost:     c.cost,
+			Power:    math.Round(c.power*10) / 10,
+			Tags:     tags,
+			Reason:   reason,
+		})
+	}
+
+	pickBest := func(role, reason string, scoreFn func(scoredRosterOp) (float64, bool)) bool {
+		if len(res.Picks) >= maxSquad {
+			return false
+		}
+		bestIdx := -1
+		bestScore := -1e9
+		for i, c := range cands {
+			if picked[c.entry.Name] {
+				continue
+			}
+			sc, ok := scoreFn(c)
+			if !ok {
+				continue
+			}
+			if bestIdx < 0 || sc > bestScore || (sc == bestScore && c.entry.Name < cands[bestIdx].entry.Name) {
+				bestIdx = i
+				bestScore = sc
+			}
+		}
+		if bestIdx < 0 {
+			return false
+		}
+		addPick(cands[bestIdx], role, reason)
+		return true
+	}
+
+	// ---- 步骤 1：按 OpenerPolicy 分配开局位 ----
+	switch prof.OpenerPolicy {
+	case OpenerDoubleVanguard:
+		pickBest("opener_vanguard_dp", "双先锋开局：投锋快速爆费", func(c scoredRosterOp) (float64, bool) {
+			if !c.tags["vanguard_dp"] {
+				return 0, false
+			}
+			bonus := 0.0
+			if strings.EqualFold(c.meta.SubProfessionID, "bearer") {
+				bonus += 55.0
+			}
+			return c.power + bonus - float64(c.cost)*2.0, true
+		})
+		pickBest("opener_vanguard_combat", "双先锋开局：低费拦截/反隐先锋", func(c scoredRosterOp) (float64, bool) {
+			if !c.tags["vanguard"] {
+				return 0, false
+			}
+			bonus := 0.0
+			if c.tags["anti_stealth"] {
+				bonus += 45.0
+			}
+			if strings.EqualFold(c.meta.SubProfessionID, "agent") {
+				bonus += 40.0
+			}
+			return c.power + bonus - float64(c.cost)*1.5, true
+		})
+	case OpenerVanguardRush:
+		pickBest("opener_vanguard", "单先锋爆费展开", func(c scoredRosterOp) (float64, bool) {
+			if !c.tags["vanguard"] {
+				return 0, false
+			}
+			bonus := 0.0
+			if strings.EqualFold(c.meta.SubProfessionID, "bearer") {
+				bonus += 50.0
+			}
+			if c.tags["anti_stealth"] && prof.StealthCount > 0 {
+				bonus += 30.0
+			}
+			return c.power + bonus - float64(c.cost)*1.5, true
+		})
+	case OpenerTankFirst:
+		pickBest("opener_tank", "早压/多路首位低费盾堵门", func(c scoredRosterOp) (float64, bool) {
+			if !c.tags["tank"] {
+				return 0, false
+			}
+			bonus := 0.0
+			if c.tags["heal_tank"] {
+				bonus += 35.0
+			}
+			return c.power + bonus - float64(c.cost)*2.0, true
+		})
+	case OpenerDPSBlitz:
+		// 低压关优先全图技能超大杯（如望 S3 安全角落单通）或高练核心输出直接碾压
+		pickBest("opener_carry", "低压超大杯/全图核心输出首位碾压", func(c scoredRosterOp) (float64, bool) {
+			if !c.tags["dps"] {
+				return 0, false
+			}
+			bonus := 0.0
+			if c.tags["global_carry"] {
+				bonus += 55.0
+			}
+			if c.tags["core_carry"] {
+				bonus += 40.0
+			}
+			if prof.FlyingCount > 0 && c.tags["anti_air"] {
+				bonus += 25.0
+			}
+			return c.power + bonus - float64(c.cost)*1.0, true
+		})
+	}
+
+	// 若拥有高练全图技能超大杯（如望 E2 S3），在有高台的常规/高压关中优先纳入作为全图兜底核心
+	if prof.HighlandCount > 0 {
+		pickBest("global_carry", "全图技能超大杯核心（可安全角落覆盖全场）", func(c scoredRosterOp) (float64, bool) {
+			if !c.tags["global_carry"] {
+				return 0, false
+			}
+			return c.power + 40.0, true
+		})
+	}
+
+	// ---- 步骤 2：按生存压力配置医疗与重装/奶盾 ----
+	medicTarget, tankTarget := 1, 1
+	switch prof.SurvivalPressure {
+	case "low":
+		medicTarget, tankTarget = 0, 1
+	case "medium":
+		medicTarget, tankTarget = 1, 2
+	case "high":
+		medicTarget, tankTarget = 2, 2
+	case "extreme":
+		medicTarget, tankTarget = 3, 2
+	}
+	if prof.OpenerPolicy == OpenerTankFirst && tankTarget > 0 {
+		tankTarget--
+	}
+
+	if medicTarget > 0 && prof.HasElementalDamage {
+		if pickBest("medic_element", "元素/环境高压对策：优先行医", func(c scoredRosterOp) (float64, bool) {
+			if !c.tags["wandering_medic"] {
+				return 0, false
+			}
+			return c.power + 30.0, true
+		}) {
+			medicTarget--
+		}
+	}
+	if medicTarget > 0 && (prof.SurvivalPressure == "high" || prof.SurvivalPressure == "extreme") {
+		if pickBest("medic_aoe", "群体高压治疗：群愈师", func(c scoredRosterOp) (float64, bool) {
+			if !c.tags["aoe_medic"] {
+				return 0, false
+			}
+			return c.power + 25.0, true
+		}) {
+			medicTarget--
+		}
+	}
+	for medicTarget > 0 {
+		if !pickBest("medic", "团队治疗保活", func(c scoredRosterOp) (float64, bool) {
+			if !c.tags["medic"] {
+				return 0, false
+			}
+			bonus := 0.0
+			if c.tags["aoe_medic"] || c.tags["wandering_medic"] {
+				bonus += 15.0
+			}
+			return c.power + bonus, true
+		}) {
+			break
+		}
+		medicTarget--
+	}
+
+	for t := 0; t < tankTarget; t++ {
+		wantHealTank := t == 0 && (prof.SurvivalPressure == "high" || prof.SurvivalPressure == "extreme" || prof.OpenerPolicy != OpenerTankFirst)
+		pickBest("tank", "地面阻挡与承伤", func(c scoredRosterOp) (float64, bool) {
+			if !c.tags["tank"] {
+				return 0, false
+			}
+			bonus := 0.0
+			if wantHealTank && c.tags["heal_tank"] {
+				bonus += 20.0
+			} else if !wantHealTank && c.tags["main_tank"] {
+				bonus += 20.0
+			}
+			if prof.MaxCost <= 35 {
+				bonus -= float64(c.cost) * 1.5
+			}
+			return c.power + bonus, true
+		})
+	}
+
+	// ---- 步骤 3：特化对策位（反隐 / 密探快活） ----
+	hasAntiStealth := false
+	for _, pk := range res.Picks {
+		for _, tg := range pk.Tags {
+			if tg == "anti_stealth" {
+				hasAntiStealth = true
+			}
+		}
+	}
+	if (prof.StealthCount > 0 || prof.HasSpyDisguise) && !hasAntiStealth {
+		pickBest("anti_stealth", "隐匿/密探对策：反隐干员", func(c scoredRosterOp) (float64, bool) {
+			if !c.tags["anti_stealth"] {
+				return 0, false
+			}
+			return c.power + 20.0, true
+		})
+	}
+	if prof.HasSpyDisguise || prof.SurvivalPressure == "extreme" {
+		pickBest("fast_redeploy", "鉴谍/空降救火：快速复活", func(c scoredRosterOp) (float64, bool) {
+			if !c.tags["fast_redeploy"] {
+				return 0, false
+			}
+			return c.power + 15.0 - float64(c.cost), true
+		})
+	}
+
+	// ---- 步骤 4：按物法抗性与防空需求填满核心超大杯输出 ----
+	needArts := prof.HighDefCount > 0 || prof.HighResCount <= prof.HighDefCount
+	needPhys := prof.HighResCount > 0 || prof.FlyingCount > 0
+
+	if needArts {
+		pickBest("core_arts_dps", "破甲/法伤核心输出", func(c scoredRosterOp) (float64, bool) {
+			if !c.tags["arts_dps"] {
+				return 0, false
+			}
+			bonus := 0.0
+			if c.tags["core_carry"] {
+				bonus += 30.0
+			}
+			return c.power + bonus, true
+		})
+	}
+	if needPhys {
+		pickBest("core_phys_dps", "高法抗/防空物理核心输出", func(c scoredRosterOp) (float64, bool) {
+			if !c.tags["phys_dps"] {
+				return 0, false
+			}
+			bonus := 0.0
+			if c.tags["core_carry"] {
+				bonus += 30.0
+			}
+			if prof.FlyingCount > 0 && c.tags["anti_air"] {
+				bonus += 25.0
+			}
+			return c.power + bonus, true
+		})
+	}
+
+	for len(res.Picks) < maxSquad {
+		if !pickBest("flex_carry", "超大杯综合输出/补位", func(c scoredRosterOp) (float64, bool) {
+			if !c.tags["dps"] && !c.tags["support"] {
+				return 0, false
+			}
+			bonus := 0.0
+			if c.tags["core_carry"] {
+				bonus += 35.0
+			}
+			if prof.FlyingCount > 0 && c.tags["anti_air"] {
+				bonus += 15.0
+			}
+			if prof.HighDefCount > prof.HighResCount && c.tags["arts_dps"] {
+				bonus += 12.0
+			} else if prof.HighResCount > prof.HighDefCount && c.tags["phys_dps"] {
+				bonus += 12.0
+			}
+			return c.power + bonus, true
+		}) {
+			break
+		}
+	}
+
+	return res, nil
+}
+
+// injectSafeCornerCandidatesForGlobalCarries 为拥有全图技能的干员（如望 S3、澄闪 S3）
+// 注入远离所有敌方路径的「安全角落高台位」，绕开传统普攻范围 Dwell==0 的几何剪枝盲区，
+// 让求解器在 depth=1 即可直接尝试安全角落单通。
+func injectSafeCornerCandidatesForGlobalCarries(
+	st *Stage,
+	baseCands []CandidateRow,
+	roster *core.RosterRead,
+	operators []string,
+) []CandidateRow {
+	if st == nil || roster == nil || len(operators) == 0 {
+		return baseCands
+	}
+	chars, err := loadCharTable()
+	if err != nil {
+		return baseCands
+	}
+	skillTable, _ := LoadSkillTable()
+
+	rosterByName := make(map[string]core.RosterEntry, len(roster.Entries))
+	for _, e := range roster.Entries {
+		rosterByName[e.Name] = e
+	}
+
+	// 收集所有敌人路径关键点（MAA 坐标：x=col, y=height-1-row）
+	var routePts [][2]float64
+	H := st.Map.Height
+	for _, rt := range st.Routes {
+		routePts = append(routePts, [2]float64{float64(rt.Start[0]), float64(H - 1 - rt.Start[1])})
+		routePts = append(routePts, [2]float64{float64(rt.End[0]), float64(H - 1 - rt.End[1])})
+		for _, cp := range rt.Checkpoints {
+			if cp.Type == "MOVE" && cp.Position != nil {
+				routePts = append(routePts, [2]float64{float64(cp.Position[0]), float64(H - 1 - cp.Position[1])})
+			}
+		}
+	}
+	if len(routePts) == 0 {
+		return baseCands
+	}
+
+	// 找出所有可部署高台格并按到敌方路径的最小距离降序排序（越远越安全）
+	type safeCell struct {
+		pos     [2]int
+		minDist float64
+	}
+	var highCells []safeCell
+	for y := 0; y < len(st.Map.Tiles); y++ {
+		for x := 0; x < len(st.Map.Tiles[y]); x++ {
+			tile := st.Map.Tiles[y][x]
+			if !strings.EqualFold(tile.Height, "HIGHLAND") {
+				continue
+			}
+			if tile.Buildable == "" || strings.EqualFold(tile.Buildable, "NONE") {
+				continue
+			}
+			maaY := H - 1 - y
+			minD := math.Inf(1)
+			for _, rp := range routePts {
+				d := math.Hypot(float64(x)-rp[0], float64(maaY)-rp[1])
+				if d < minD {
+					minD = d
+				}
+			}
+			highCells = append(highCells, safeCell{pos: [2]int{x, maaY}, minDist: minD})
+		}
+	}
+	if len(highCells) == 0 {
+		return baseCands
+	}
+	sort.Slice(highCells, func(i, j int) bool {
+		if highCells[i].minDist != highCells[j].minDist {
+			return highCells[i].minDist > highCells[j].minDist
+		}
+		if highCells[i].pos[0] != highCells[j].pos[0] {
+			return highCells[i].pos[0] < highCells[j].pos[0]
+		}
+		return highCells[i].pos[1] < highCells[j].pos[1]
+	})
+
+	existing := make(map[string]bool, len(baseCands))
+	maxDwell := 10.0
+	for _, c := range baseCands {
+		if c.Dwell > maxDwell {
+			maxDwell = c.Dwell
+		}
+		key := fmt.Sprintf("%s@%d,%d@%s@S%d", c.Operator, c.Position[0], c.Position[1], c.Direction, c.Skill)
+		existing[key] = true
+	}
+
+	out := append([]CandidateRow(nil), baseCands...)
+	for _, opName := range operators {
+		entry, ok := rosterByName[opName]
+		if !ok || entry.Elite < 2 {
+			continue
+		}
+		raw, ok := chars[entry.CharID]
+		if !ok {
+			continue
+		}
+		var meta matcherCharMeta
+		if json.Unmarshal(raw, &meta) != nil {
+			continue
+		}
+		gSlot := globalCarrySkillSlot(entry.CharID, meta, skillTable)
+		if gSlot <= 0 || !strings.EqualFold(meta.Position, "RANGED") {
+			continue
+		}
+		// 注入最安全的 2 个角落高台格（朝向指向地图中心，技能绑定全图技能槽）
+		injected := 0
+		for _, sc := range highCells {
+			if injected >= 2 {
+				break
+			}
+			dir := "Left"
+			if sc.pos[0] < st.Map.Width/2 {
+				dir = "Right"
+			}
+			key := fmt.Sprintf("%s@%d,%d@%s@S%d", opName, sc.pos[0], sc.pos[1], dir, gSlot)
+			if existing[key] {
+				continue
+			}
+			existing[key] = true
+			out = append(out, CandidateRow{
+				Operator:  opName,
+				CharID:    entry.CharID,
+				Position:  sc.pos,
+				Direction: dir,
+				Skill:     gSlot,
+				Dwell:     maxDwell + 1.0, // 确保进入 depth=1 优先评估
+			})
+			injected++
+		}
+	}
+	return out
+}
+
+// MatchSquadByLevel 供 IPC/CLI 独立调用的关卡感知配队入口。
+func MatchSquadByLevel(level, path string, q SquadMatchQuery) (SquadMatchResult, error) {
+	var st *Stage
+	var err error
+	if path != "" {
+		st, err = loadStageFromFile(path, q.Difficulty)
+	} else {
+		if level == "" {
+			return SquadMatchResult{}, fmt.Errorf("match_squad 少了 level 或 path")
+		}
+		st, err = LoadStage(level)
+	}
+	if err != nil {
+		return SquadMatchResult{}, err
+	}
+	if q.Roster == "" {
+		return SquadMatchResult{}, fmt.Errorf("match_squad 少了 roster（名册文件路径）")
+	}
+	rr, err := core.ReadRoster(q.Roster)
+	if err != nil {
+		return SquadMatchResult{}, fmt.Errorf("读名册 %s 失败：%w", q.Roster, err)
+	}
+	inputs := newBuildInputs(level, path, q.Difficulty)
+	inputs.roster = &rr
+	return MatchSquadForStage(st, inputs, &rr, q)
+}

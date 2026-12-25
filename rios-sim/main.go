@@ -109,6 +109,8 @@ type response struct {
 	Candidates json.RawMessage `json:"candidates,omitempty"`
 	//: `solve` 的应答：beam 搜索的结果（见 `solver.go`）。
 	Solve json.RawMessage `json:"solve,omitempty"`
+	//: `match_squad` 的应答：关卡感知干员匹配与开局策略（见 `squad_matcher.go`）。
+	MatchSquad json.RawMessage `json:"match_squad,omitempty"`
 	//: `loadout` 的应答：名册与计划合起来之后的练度（见 `loadout.go`）。
 	Loadout json.RawMessage `json:"loadout,omitempty"`
 	//: `stageenv` 的应答：构建规格要用的关卡静态 8 项（见 `stageenv.go`）。
@@ -901,6 +903,26 @@ func handleWithProgress(req *request, started string, progressEncoder *json.Enco
 				Error: fmt.Sprintf("序列化失败：%v", err)}
 		}
 		return response{ID: req.ID, OK: true, Candidates: raw}
+	case "match_squad":
+		var q SquadMatchQuery
+		if len(req.Spec) > 0 {
+			if err := json.Unmarshal(req.Spec, &q); err != nil {
+				return response{ID: req.ID, OK: false,
+					Error: fmt.Sprintf("match_squad 的 spec 解不开：%v", err)}
+			}
+		}
+		if q.Roster == "" && req.Path != "" {
+			q.Roster = req.Path
+		}
+		mout, err := MatchSquadByLevel(req.Level, "", q)
+		if err != nil {
+			return response{ID: req.ID, OK: false, Error: err.Error()}
+		}
+		raw, err := json.Marshal(mout)
+		if err != nil {
+			return response{ID: req.ID, OK: false, Error: fmt.Sprintf("序列化失败：%v", err)}
+		}
+		return response{ID: req.ID, OK: true, MatchSquad: raw}
 	case "solve":
 		// Beam 搜索（`search.Searcher.search`，见 `solver.go`）。一层一层加人，
 		// 每层整批跑模拟、按 rank 排序、截 beam。**同进程**跑 `runSim` ——

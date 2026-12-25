@@ -52,15 +52,18 @@ const (
 
 // SolveQuery 是 `solve` 命令的 spec。
 type SolveQuery struct {
-	Roster     string            `json:"roster"` //: 名册 JSON 路径（同 `candidates`）
-	Difficulty string            `json:"difficulty"`
-	Operators  []string          `json:"operators"`
-	MaxOps     int               `json:"max_ops"`
-	Beam       int               `json:"beam"`
-	PerOp      int               `json:"per_op"`
-	MinOps     int               `json:"min_ops"`
-	Skills     map[string][2]int `json:"skills"`
-	SpeedScale float64           `json:"speed_scale"`
+	Roster       string            `json:"roster"` //: 名册 JSON 路径（同 `candidates`）
+	Difficulty   string            `json:"difficulty"`
+	Operators    []string          `json:"operators"`
+	MaxOps       int               `json:"max_ops"`
+	Beam         int               `json:"beam"`
+	PerOp        int               `json:"per_op"`
+	MinOps       int               `json:"min_ops"`
+	Skills       map[string][2]int `json:"skills"`
+	SpeedScale   float64           `json:"speed_scale"`
+	AutoMatch    bool              `json:"auto_match,omitempty"`
+	MaxSquad     int               `json:"max_squad,omitempty"`
+	OpenerPolicy string            `json:"opener_policy,omitempty"`
 	//: 闸门的两个口径参数。**nil ⇒ 照权威的常量**（`ak_tactic/simgo/verifier.py:85`：
 	//: `GATE_ALLOW_DEVICES=True` / `GATE_ALLOW_SKILLS=False`）。
 	//:
@@ -624,6 +627,32 @@ func SolveWithProgress(level, path string, q SolveQuery, notify func(progress.Sn
 	inputs := newBuildInputs(level, path, q.Difficulty)
 	inputs.roster = roster
 	inputs.gateOnce.Do(func() { inputs.gateStage = st })
+
+	// 关卡感知干员匹配与开局形态裁定（空名单或显式 auto_match=true 时自动选人；同时裁定 OpenerPolicy）
+	openerPolicy := OpenerPolicy(strings.TrimSpace(q.OpenerPolicy))
+	if roster != nil && (q.AutoMatch || len(q.Operators) == 0) {
+		if matched, merr := MatchSquadForStage(st, inputs, roster, SquadMatchQuery{
+			Difficulty: q.Difficulty,
+			MaxSquad:   q.MaxSquad,
+			SpeedScale: q.SpeedScale,
+		}); merr == nil && len(matched.Operators) > 0 {
+			q.Operators = matched.Operators
+			if openerPolicy == OpenerAuto {
+				openerPolicy = matched.OpenerPolicy
+			}
+			out.Params["operators"] = len(q.Operators)
+			out.Params["matched_squad"] = matched
+			if q.MaxOps <= 0 {
+				q.MaxOps = len(q.Operators)
+			}
+		}
+	}
+	if openerPolicy == OpenerAuto {
+		prof := analyzeStageProfile(st, inputs, q.Difficulty)
+		openerPolicy = prof.OpenerPolicy
+	}
+	out.Params["opener_policy"] = openerPolicy
+
 	//: 第一层照旧走几何剪枝（同一份实现，不另写），同时拉取全量候选供故障驱动扩展
 	cands, err := CandidatesFor(level, path, q.Difficulty, CandidatesQuery{
 		inputs: inputs,
@@ -633,6 +662,7 @@ func SolveWithProgress(level, path string, q SolveQuery, notify func(progress.Sn
 		return out, err
 	}
 	baseCands := expandMultiSkillCandidates(cands.Rows, q, roster)
+	baseCands = injectSafeCornerCandidatesForGlobalCarries(st, baseCands, roster, q.Operators)
 	roles := buildOpRoleIndex(baseCands)
 	allyPool := buildAllyCoveragePool(st, q, roster, roles, baseCands)
 	leakIdx := buildLeakRouteIndex(st, inputs, q, roster, roles, baseCands)
@@ -759,7 +789,7 @@ func SolveWithProgress(level, path string, q SolveQuery, notify func(progress.Sn
 		if sub.Evaluated > 0 && time.Since(layerStarted)/time.Duration(sub.Evaluated) >= 150*time.Millisecond {
 			slowStage = true
 		}
-		uniq = selectDiverseBeamV5(uniq, beam, roles, leakIdx)
+		uniq = selectDiverseBeamV5WithOpener(uniq, beam, roles, leakIdx, openerPolicy)
 		beamStates = uniq
 		snap.Kept = len(uniq)
 		best := uniq[0]
