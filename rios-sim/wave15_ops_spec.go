@@ -21,17 +21,6 @@ func init() {
 			},
 		},
 		{
-			charID: "char_4225_tanya", name: "裂响", sourceKey: "tanya_4225_source", instantS2: true,
-			claim: PluginClaimSpec{
-				AllowedModules: map[string]bool{},
-				TalentKeys:     map[string]bool{"ep_damage_resistance[other]": true, "ep_damage_resistance[water]": true},
-				SkillKeys: map[int]map[string]bool{
-					1: map[string]bool{"ep_heal": true, "max_hp": true},
-					2: map[string]bool{"cnt": true, "def": true, "ep_damage_ratio": true, "max_stack_cnt": true},
-				},
-			},
-		},
-		{
 			charID: "char_1051_headb2", name: "怒潮凛冬", sourceKey: "headb2_1051_source",
 			claim: PluginClaimSpec{
 				AllowedModules: map[string]bool{},

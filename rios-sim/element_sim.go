@@ -315,6 +315,12 @@ func (o *operator) applyElementDamage(kind elementKind, amount float64, now floa
 			amount *= r.t1["ep_damage_scale"]
 		}
 	}
+	if em, ok := operatorHandlerFor(o.spec.CharID).(OperatorElementDamageModifier); ok {
+		amount = em.ModifyIncomingElementDamage(o, kind, amount)
+		if amount <= 0 {
+			return false
+		}
+	}
 	el := o.ensureElement()
 	if el.anyCooling() {
 		return false

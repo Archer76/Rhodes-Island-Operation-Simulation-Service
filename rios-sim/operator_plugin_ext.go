@@ -190,6 +190,13 @@ type EnemyDamagedHook interface {
 	OnEnemyDamaged(listener *operator, e *enemy, dealt float64, dmgType string, src *operator, t float64, verdict *Verdict)
 }
 
+// OperatorElementDamageModifier 在干员受到元素损伤（operator.applyElementDamage）前修正损伤量
+// （如裂响第一天赋「劣质溶剂耐受」的元素损伤与侵蚀损伤减免）。
+type OperatorElementDamageModifier interface {
+	OperatorHandler
+	ModifyIncomingElementDamage(op *operator, kind elementKind, amount float64) float64
+}
+
 // ---- CustomSources (OperatorOut <-> JSON <-> OperatorSpec) 通用证据载荷存取 ----
 
 func setOperatorOutCustomSource(out *OperatorOut, key string, val any) error {
