@@ -45,17 +45,6 @@ func init() {
 			},
 		},
 		{
-			charID: "char_4031_liesel", name: "复奏", sourceKey: "liesel_4031_source", instantS1: true, instantS2: true,
-			claim: PluginClaimSpec{
-				AllowedModules: map[string]bool{},
-				TalentKeys:     map[string]bool{"damage_scale": true, "min_target_cnt": true},
-				SkillKeys: map[int]map[string]bool{
-					1: map[string]bool{"atk_scale": true},
-					2: map[string]bool{"atk_scale": true, "liesel_s_2[dot].atk_scale": true, "liesel_s_2[dot].duration": true, "max_target_cnt": true},
-				},
-			},
-		},
-		{
 			charID: "char_4222_taraxa", name: "风絮", sourceKey: "taraxa_4222_source",
 			claim: PluginClaimSpec{
 				AllowedModules: map[string]bool{},

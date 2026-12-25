@@ -2322,6 +2322,9 @@ func runSimContext(cancelCtx context.Context, spec *Spec) (*Verdict, error) {
 			if op != nil && op.spec.CharID == f12yinID && f12yinChargeStance(op) {
 				mountainOff = append(mountainOff, op)
 			}
+			if op != nil && op.spec.CharID == lieselCharID {
+				lieselPrepare(op, enemies, t)
+			}
 			if op != nil && op.spec.CharID == sariaID && op.skillReq && sariaAutomatic(op) {
 				op.skillReq = false
 			}
