@@ -8,17 +8,6 @@ import (
 func init() {
 	for _, d := range []declarativePluginOp{
 		{
-			charID: "char_4237_jcinta", name: "嘉辛塔", sourceKey: "jcinta_4237_source",
-			claim: PluginClaimSpec{
-				AllowedModules: map[string]bool{},
-				TalentKeys:     map[string]bool{"damage_resistance": true},
-				SkillKeys: map[int]map[string]bool{
-					1: map[string]bool{"cost": true, "interval": true, "value": true},
-					2: map[string]bool{"attack@heal_max_target": true, "attack@heal_scale": true, "cost": true, "interval": true, "talent_range_flag": true, "talent_scale": true, "value": true},
-				},
-			},
-		},
-		{
 			charID: "char_4236_tmslot", name: "时隙", sourceKey: "tmslot_4236_source",
 			claim: PluginClaimSpec{
 				AllowedModules: map[string]bool{},
