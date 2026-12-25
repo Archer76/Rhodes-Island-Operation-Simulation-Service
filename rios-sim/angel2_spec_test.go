@@ -94,3 +94,58 @@ func TestAngel2S2AspdStealBarrierExtraAmmoAndS3FiveHit(t *testing.T) {
 		t.Fatalf("expected S3 5-hit 5000 dmg & ammo=45, got hp=%.1f ammo=%d", e3.hp, aOp3.ammoLeft)
 	}
 }
+
+func TestAngel2ExclusiveModuleLv1To3AndZeroGaps(t *testing.T) {
+	wantProb := map[int]float64{1: 0.25, 2: 0.30, 3: 0.35}
+	wantScale := map[int]float64{1: 1.50, 2: 1.65, 3: 1.85}
+	for _, lv := range []int{1, 2, 3} {
+		st := &OperatorStats{
+			CharID: angel2CharID, Elite: 2, Level: 60, Potential: 1,
+			Module: "uniequip_002_angel2", ModuleLevel: lv,
+		}
+		src, err := buildPluginSourceSpec(st, DeployRow{Skill: 2}, 10)
+		if err != nil {
+			t.Fatalf("lv%d buildPluginSourceSpec: %v", lv, err)
+		}
+		if gaps := pluginAuditGaps(src, "新约能天使", 0, true, angel2ClaimSpec); len(gaps) > 0 {
+			t.Fatalf("lv%d expected 0 audit gaps, got %v", lv, gaps)
+		}
+		cfg, err := parseAngel2Config(src)
+		if err != nil {
+			t.Fatalf("lv%d parseAngel2Config: %v", lv, err)
+		}
+		if math.Abs(cfg.ModuleSPHPThreshold-0.8) > 1e-6 || math.Abs(cfg.ModuleSPRateBonus-0.25) > 1e-6 {
+			t.Fatalf("lv%d expected SP module (0.8, 0.25), got (%.2f, %.2f)", lv, cfg.ModuleSPHPThreshold, cfg.ModuleSPRateBonus)
+		}
+		if lv >= 2 {
+			if math.Abs(cfg.T1BombProb-wantProb[lv]) > 1e-6 || math.Abs(cfg.T1BombAtkScale-wantScale[lv]) > 1e-6 {
+				t.Fatalf("lv%d expected T1 bomb (%.2f, %.2f), got (%.2f, %.2f)", lv, wantProb[lv], wantScale[lv], cfg.T1BombProb, cfg.T1BombAtkScale)
+			}
+		}
+	}
+	// 运行时验证：HP > 80% 时 SP 回复速度 +0.25/s，HP <= 80% 时恢复 1.0/s
+	st3 := &OperatorStats{
+		CharID: angel2CharID, Elite: 2, Level: 60, Potential: 1,
+		Module: "uniequip_002_angel2", ModuleLevel: 3,
+	}
+	src3, _ := buildPluginSourceSpec(st3, DeployRow{Skill: 2}, 10)
+	raw3, _ := json.Marshal(src3)
+	aOp := &operator{
+		spec: OperatorSpec{
+			Name: "新约能天使", CharID: angel2CharID, ATK: 800, MaxHP: 2000,
+			Range:         [][2]int{{1, 1}, {2, 1}},
+			CustomSources: map[string]json.RawMessage{angel2SourceKey: raw3},
+		},
+		cell: [2]float64{1, 1}, hp: 1800,
+	}
+	if err := (angel2Handler{}).OnDeploy(aOp, &Spec{}, 0, nil); err != nil {
+		t.Fatalf("OnDeploy: %v", err)
+	}
+	if rate := (angel2Handler{}).ModifySPRate(aOp, 1.0); math.Abs(rate-1.25) > 1e-6 {
+		t.Fatalf("expected SP rate 1.25 at 90%% HP, got %.4f", rate)
+	}
+	aOp.hp = 1600 // 80% HP -> not strictly above 80%
+	if rate := (angel2Handler{}).ModifySPRate(aOp, 1.0); math.Abs(rate-1.0) > 1e-6 {
+		t.Fatalf("expected SP rate 1.0 at 80%% HP, got %.4f", rate)
+	}
+}

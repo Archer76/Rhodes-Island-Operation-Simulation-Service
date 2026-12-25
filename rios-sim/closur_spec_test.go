@@ -85,3 +85,60 @@ func TestClosurS3ScalingTargetsDPAndS2AllyBlockAndT2RhodesAura(t *testing.T) {
 		t.Fatalf("expected S2 total 25 DP (10 instant + 15 period), got %.2f", dp2)
 	}
 }
+
+func TestClosurExclusiveModuleLv1To3AndZeroGaps(t *testing.T) {
+	wantAtk := map[int]float64{1: 0.04, 2: 0.06, 3: 0.08}
+	for _, lv := range []int{1, 2, 3} {
+		st := &OperatorStats{
+			CharID: closurCharID, Elite: 2, Level: 60, Potential: 1,
+			Module: "uniequip_002_closur", ModuleLevel: lv,
+		}
+		src, err := buildPluginSourceSpec(st, DeployRow{Skill: 3}, 10)
+		if err != nil {
+			t.Fatalf("lv%d buildPluginSourceSpec: %v", lv, err)
+		}
+		if gaps := pluginAuditGaps(src, "可露希尔", 0, true, closurClaimSpec); len(gaps) > 0 {
+			t.Fatalf("lv%d expected 0 audit gaps, got %v", lv, gaps)
+		}
+		cfg, err := parseClosurConfig(src)
+		if err != nil {
+			t.Fatalf("lv%d parseClosurConfig: %v", lv, err)
+		}
+		if math.Abs(cfg.ModuleReinforceDmgScale-0.85) > 1e-6 {
+			t.Fatalf("lv%d expected ModuleReinforceDmgScale=0.85, got %.4f", lv, cfg.ModuleReinforceDmgScale)
+		}
+		if math.Abs(cfg.T2RhodesAtkPct-wantAtk[lv]) > 1e-6 {
+			t.Fatalf("lv%d expected T2RhodesAtkPct=%.2f, got %.4f", lv, wantAtk[lv], cfg.T2RhodesAtkPct)
+		}
+	}
+	// 运行时验证：攻击范围内援军受到阻挡敌人的伤害降低 15%（×0.85），非阻挡敌人不减伤
+	st3 := &OperatorStats{
+		CharID: closurCharID, Elite: 2, Level: 60, Potential: 1,
+		Module: "uniequip_002_closur", ModuleLevel: 3,
+	}
+	src3, _ := buildPluginSourceSpec(st3, DeployRow{Skill: 3}, 10)
+	raw3, _ := json.Marshal(src3)
+	cOp := &operator{
+		spec: OperatorSpec{
+			Name: "可露希尔", CharID: closurCharID, NationID: "rhodes", MaxHP: 1800,
+			Range:         [][2]int{{1, 1}, {2, 1}},
+			CustomSources: map[string]json.RawMessage{closurSourceKey: raw3},
+		},
+		cell: [2]float64{1, 1}, hp: 1800,
+	}
+	if err := (closurHandler{}).OnDeploy(cOp, &Spec{}, 0, nil); err != nil {
+		t.Fatalf("OnDeploy: %v", err)
+	}
+	ally := &operator{spec: OperatorSpec{Name: "援军", NationID: "rhodes", MaxHP: 2000}, cell: [2]float64{2, 1}, hp: 2000}
+	blockedEnemy := &enemy{spec: SpawnSpec{Name: "被阻挡敌人"}, hp: 1000, blockedBy: ally, deathTime: -1}
+	freeEnemy := &enemy{spec: SpawnSpec{Name: "未阻挡敌人"}, hp: 1000, blockedBy: nil, deathTime: -1}
+	if got := (closurHandler{}).ModifyAllyDamageFromEnemy(cOp, ally, blockedEnemy, "PHYSICAL", 1000); math.Abs(got-850) > 1e-6 {
+		t.Fatalf("expected 850 dmg from blocked enemy, got %.2f", got)
+	}
+	if got := (closurHandler{}).ModifyAllyDamageFromEnemy(cOp, ally, freeEnemy, "PHYSICAL", 1000); math.Abs(got-1000) > 1e-6 {
+		t.Fatalf("expected unreduced 1000 dmg from non-blocked enemy, got %.2f", got)
+	}
+	if pct := (closurHandler{}).AllyATKPctFor(cOp, ally); math.Abs(pct-0.08) > 1e-6 {
+		t.Fatalf("expected Lv3 Rhodes ATK aura +8%%, got %.4f", pct)
+	}
+}

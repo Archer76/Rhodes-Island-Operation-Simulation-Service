@@ -58,3 +58,56 @@ func TestOrchd2S2VolleyEndBurstT1PowerBottleAndS3Pierce(t *testing.T) {
 		t.Fatalf("expected 50-13=37 power bottle stacks remaining, got %d", rt.PowerAttacksLeft)
 	}
 }
+
+func TestOrchd2ExclusiveModuleLv1To3AndZeroGaps(t *testing.T) {
+	for _, lv := range []int{1, 2, 3} {
+		st := &OperatorStats{
+			CharID: orchd2CharID, Elite: 2, Level: 60, Potential: 1,
+			Module: "uniequip_002_orchd2", ModuleLevel: lv,
+		}
+		src, err := buildPluginSourceSpec(st, DeployRow{Skill: 2}, 10)
+		if err != nil {
+			t.Fatalf("lv%d buildPluginSourceSpec: %v", lv, err)
+		}
+		if gaps := pluginAuditGaps(src, "焰狐龙梓兰", 0, true, orchd2ClaimSpec); len(gaps) > 0 {
+			t.Fatalf("lv%d expected 0 audit gaps, got %v", lv, gaps)
+		}
+		cfg, err := parseOrchd2Config(src)
+		if err != nil {
+			t.Fatalf("lv%d parseOrchd2Config: %v", lv, err)
+		}
+		if lv == 1 && math.Abs(cfg.T2WirebugAtkPct-0.15) > 1e-6 {
+			t.Fatalf("lv1 expected T2WirebugAtkPct=0.15, got %.4f", cfg.T2WirebugAtkPct)
+		}
+		if lv >= 2 && math.Abs(cfg.T2WirebugAtkPct-0.20) > 1e-6 {
+			t.Fatalf("lv%d expected T2WirebugAtkPct=0.20, got %.4f", lv, cfg.T2WirebugAtkPct)
+		}
+		if lv == 3 && cfg.T2WirebugRange != "x-2" {
+			t.Fatalf("lv3 expected T2WirebugRange=x-2, got %q", cfg.T2WirebugRange)
+		}
+	}
+	// Lv3 x-2 范围验证：距离上次部署位置 (2,1) 在 x-2 内，不在 x-1 内
+	st3 := &OperatorStats{
+		CharID: orchd2CharID, Elite: 2, Level: 60, Potential: 1,
+		Module: "uniequip_002_orchd2", ModuleLevel: 3,
+	}
+	src3, _ := buildPluginSourceSpec(st3, DeployRow{Skill: 2}, 10)
+	raw3, _ := json.Marshal(src3)
+	op := &operator{
+		spec: OperatorSpec{
+			Name: "焰狐龙梓兰", CharID: orchd2CharID, ATK: 1000, MaxHP: 1800,
+			CustomSources: map[string]json.RawMessage{orchd2SourceKey: raw3},
+		},
+		cell: [2]float64{1, 1}, hp: 1800,
+	}
+	if err := (orchd2Handler{}).OnDeploy(op, &Spec{}, 0, nil); err != nil {
+		t.Fatalf("first OnDeploy: %v", err)
+	}
+	op.cell = [2]float64{3, 2} // dx=2, dy=1 -> dx+dy=3 (in x-2, outside x-1)
+	if err := (orchd2Handler{}).OnDeploy(op, &Spec{}, 20, nil); err != nil {
+		t.Fatalf("second OnDeploy: %v", err)
+	}
+	if pct := (orchd2Handler{}).AllyATKPctFor(op, op); math.Abs(pct-0.20) > 1e-6 {
+		t.Fatalf("expected Lv3 x-2 redeploy to activate +20%% ATK wirebug, got %.4f", pct)
+	}
+}

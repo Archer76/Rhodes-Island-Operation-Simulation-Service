@@ -19,7 +19,7 @@ func init() {
 }
 
 var orchd2ClaimSpec = PluginClaimSpec{
-	AllowedModules: map[string]bool{},
+	AllowedModules: map[string]bool{"uniequip_002_orchd2": true},
 	TraitKeys:      map[string]bool{},
 	TalentKeys: map[string]bool{
 		"atk":                            true,
@@ -70,8 +70,9 @@ type Orchd2Config struct {
 	T1PowerCount int     // 50
 	T1PowerScale float64 // 1.15 / 1.20
 
-	T2WirebugAtkPct float64 // 0.15
+	T2WirebugAtkPct float64 // 0.15 (模组 Lv2-3: 0.20)
 	T2WirebugDur    float64 // 30.0
+	T2WirebugRange  string  // "x-1" (默认，曼哈顿距离 ≤ 2) / "x-2" (模组 Lv3，5×5 去四角)
 
 	S1Scale1 float64 // 1.6
 	S1Scale2 float64 // 2.0
@@ -108,23 +109,24 @@ func parseOrchd2Config(src *PluginSourceSpec) (Orchd2Config, error) {
 		slot = 2
 	}
 	cfg := Orchd2Config{
-		Elite:        src.Elite,
-		Potential:    src.Potential,
-		Slot:         slot,
-		SkillLevel:   src.SkillLevel,
-		T1PowerCount: 50,
-		T1PowerScale: 1.15,
-		T2WirebugDur: 30.0,
-		S1Scale1:     1.6,
-		S1Scale2:     2.0,
-		S2LoopScale:  1.8,
-		S2EndScale:   3.0,
-		S3PhysScale:  3.6,
-		S3MagicScale: 0.6,
-		S3WaitDur:    1.5,
+		Elite:          src.Elite,
+		Potential:      src.Potential,
+		Slot:           slot,
+		SkillLevel:     src.SkillLevel,
+		T1PowerCount:   50,
+		T1PowerScale:   1.15,
+		T2WirebugDur:   30.0,
+		T2WirebugRange: "x-1",
+		S1Scale1:       1.6,
+		S1Scale2:       2.0,
+		S2LoopScale:    1.8,
+		S2EndScale:     3.0,
+		S3PhysScale:    3.6,
+		S3MagicScale:   0.6,
+		S3WaitDur:      1.5,
 	}
 	for _, tal := range src.Talents {
-		nums, _, _ := extractRawBlackboardMap(tal.Raw)
+		nums, strs, _ := extractRawBlackboardMap(tal.Raw)
 		if v, ok := nums["power_attack_count"]; ok && v > 0 {
 			cfg.T1PowerCount = int(math.Round(v))
 		}
@@ -136,6 +138,21 @@ func parseOrchd2Config(src *PluginSourceSpec) (Orchd2Config, error) {
 		}
 		if v, ok := nums["atk_duration"]; ok && v > 0 {
 			cfg.T2WirebugDur = v
+		}
+		if s, ok := strs["ignore_build_type_target_range"]; ok && s != "" {
+			cfg.T2WirebugRange = s
+		}
+	}
+	for _, mt := range src.ModuleTalentOverrides {
+		nums, strs, _ := extractRawBlackboardMap(mt)
+		if v, ok := nums["atk"]; ok && v > 0 {
+			cfg.T2WirebugAtkPct = v
+		}
+		if v, ok := nums["atk_duration"]; ok && v > 0 {
+			cfg.T2WirebugDur = v
+		}
+		if s, ok := strs["ignore_build_type_target_range"]; ok && s != "" {
+			cfg.T2WirebugRange = s
 		}
 	}
 	if src.OperatorSkill != nil && len(src.OperatorSkill.Raw) > 0 {
@@ -254,9 +271,19 @@ func (orchd2Handler) OnDeploy(op *operator, spec *Spec, t float64, verdict *Verd
 		Config:         cfg,
 		LastDeployCell: &curCell,
 	}
-	// T2「翔虫机动」：部署至上次部署位置周围 3×3 内时，30s 攻击力 +15%
-	if prevCell != nil && math.Abs(float64(curCell[0]-prevCell[0])) <= 1 && math.Abs(float64(curCell[1]-prevCell[1])) <= 1 {
-		rt.WirebugLeft = cfg.T2WirebugDur
+	// T2「翔虫机动」：部署至上次部署位置周围（x-1: 曼哈顿距离 ≤ 2；模组 Lv3 x-2: |dx|≤2,|dy|≤2,|dx|+|dy|≤3）时，30s 攻击力 +15%/+20%
+	if prevCell != nil {
+		dx := int(math.Abs(float64(curCell[0] - prevCell[0])))
+		dy := int(math.Abs(float64(curCell[1] - prevCell[1])))
+		inWirebugRange := false
+		if cfg.T2WirebugRange == "x-2" {
+			inWirebugRange = dx <= 2 && dy <= 2 && dx+dy <= 3
+		} else {
+			inWirebugRange = dx+dy <= 2
+		}
+		if inWirebugRange {
+			rt.WirebugLeft = cfg.T2WirebugDur
+		}
 	}
 	setOperatorState(op, rt)
 	return nil

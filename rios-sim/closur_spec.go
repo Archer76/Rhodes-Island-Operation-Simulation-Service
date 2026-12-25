@@ -20,14 +20,15 @@ func init() {
 }
 
 var closurClaimSpec = PluginClaimSpec{
-	AllowedModules: map[string]bool{},
+	AllowedModules: map[string]bool{"uniequip_002_closur": true},
 	TraitKeys: map[string]bool{
 		"atk_scale": true,
 	},
 	TalentKeys: map[string]bool{
-		"atk":  true,
-		"cnt":  true,
-		"cost": true,
+		"atk":          true,
+		"cnt":          true,
+		"cost":         true,
+		"damage_scale": true,
 	},
 	SkillKeys: map[int]map[string]bool{
 		1: {
@@ -66,13 +67,14 @@ var closurClaimSpec = PluginClaimSpec{
 }
 
 type ClosurConfig struct {
-	Elite          int
-	Potential      int
-	Slot           int
-	SkillLevel     int
-	TraitBlockMult float64 // 1.5
+	Elite                   int
+	Potential               int
+	Slot                    int
+	SkillLevel              int
+	TraitBlockMult          float64 // 1.5
+	ModuleReinforceDmgScale float64 // 1.0 (模组 uniequip_002_closur: 0.85，援军受阻挡敌人伤害 -15%)
 
-	T2RhodesAtkPct float64 // 0.04
+	T2RhodesAtkPct float64 // 0.04 (模组 Lv2: 0.06, Lv3: 0.08)
 
 	S1BaseCost   float64 // 3
 	S1CostPerAdd float64 // 1
@@ -94,16 +96,16 @@ type ClosurConfig struct {
 }
 
 type ClosurRuntime struct {
-	Config           ClosurConfig
-	S1CastCount      int
-	PendingCost      float64
-	CostAccum        float64
-	CostEmitted      float64
-	CostTarget       float64
-	CostInterval     float64
-	NeedS1Shield     bool
-	S3AttackCount    int
-	S3BonusTargets   int
+	Config         ClosurConfig
+	S1CastCount    int
+	PendingCost    float64
+	CostAccum      float64
+	CostEmitted    float64
+	CostTarget     float64
+	CostInterval   float64
+	NeedS1Shield   bool
+	S3AttackCount  int
+	S3BonusTargets int
 }
 
 func parseClosurConfig(src *PluginSourceSpec) (ClosurConfig, error) {
@@ -115,26 +117,27 @@ func parseClosurConfig(src *PluginSourceSpec) (ClosurConfig, error) {
 		slot = 3
 	}
 	cfg := ClosurConfig{
-		Elite:           src.Elite,
-		Potential:       src.Potential,
-		Slot:            slot,
-		SkillLevel:      src.SkillLevel,
-		TraitBlockMult:  1.5,
-		S1BaseCost:      3,
-		S1CostPerAdd:    1,
-		S1CostMax:       7,
-		S1ShieldCnt:     1,
-		S2InstantCost:   10,
-		S2PeriodCost:    15,
-		S2Interval:      2.0,
-		S2AllyBlock:     1,
-		S2MaxTarget:     2,
-		S3PeriodCost:    18,
-		S3Interval:      1.66,
-		S3AtkScale:      2.5,
-		S3TriggerCnt:    9,
-		S3MaxTriggerCnt: 6,
-		S3SlowTime:      3.0,
+		Elite:                   src.Elite,
+		Potential:               src.Potential,
+		Slot:                    slot,
+		SkillLevel:              src.SkillLevel,
+		TraitBlockMult:          1.5,
+		ModuleReinforceDmgScale: 1.0,
+		S1BaseCost:              3,
+		S1CostPerAdd:            1,
+		S1CostMax:               7,
+		S1ShieldCnt:             1,
+		S2InstantCost:           10,
+		S2PeriodCost:            15,
+		S2Interval:              2.0,
+		S2AllyBlock:             1,
+		S2MaxTarget:             2,
+		S3PeriodCost:            18,
+		S3Interval:              1.66,
+		S3AtkScale:              2.5,
+		S3TriggerCnt:            9,
+		S3MaxTriggerCnt:         6,
+		S3SlowTime:              3.0,
 	}
 	if len(src.TraitCandidate) > 0 {
 		nums, _, _ := extractRawBlackboardMap(src.TraitCandidate)
@@ -144,6 +147,15 @@ func parseClosurConfig(src *PluginSourceSpec) (ClosurConfig, error) {
 	}
 	for _, tal := range src.Talents {
 		nums, _, _ := extractRawBlackboardMap(tal.Raw)
+		if v, ok := nums["atk"]; ok && v > 0 {
+			cfg.T2RhodesAtkPct = v
+		}
+	}
+	for _, mt := range src.ModuleTalentOverrides {
+		nums, _, _ := extractRawBlackboardMap(mt)
+		if v, ok := nums["damage_scale"]; ok && v > 0 && v < 1.0 {
+			cfg.ModuleReinforceDmgScale = v
+		}
 		if v, ok := nums["atk"]; ok && v > 0 {
 			cfg.T2RhodesAtkPct = v
 		}
@@ -348,6 +360,25 @@ func (closurHandler) MaxTarget(o *operator) (int, bool) {
 		return 1 + rt.S3BonusTargets, true
 	}
 	return 0, false
+}
+
+// 模组 uniequip_002_closur：援军（攻击范围内友方）受到来自自身阻挡敌人的伤害降低 15%（damage_scale=0.85）。
+func (closurHandler) ModifyAllyDamageFromEnemy(provider *operator, target *operator, attacker *enemy, dmgType string, dmg float64) float64 {
+	if provider == nil || target == nil || attacker == nil || provider == target || !provider.alive() || !target.alive() {
+		return dmg
+	}
+	rt, ok := getOperatorState[ClosurRuntime](provider)
+	if !ok || rt.Config.ModuleReinforceDmgScale <= 0 || rt.Config.ModuleReinforceDmgScale >= 1.0 {
+		return dmg
+	}
+	if attacker.blockedBy != target {
+		return dmg
+	}
+	tc := [2]int{int(math.RoundToEven(target.cell[0])), int(math.RoundToEven(target.cell[1]))}
+	if inCells(provider.targetRange(), tc) {
+		return dmg * rt.Config.ModuleReinforceDmgScale
+	}
+	return dmg
 }
 
 // 特性：攻击援军（攻击范围内友方）阻挡的敌人时攻击力提升至 150%。

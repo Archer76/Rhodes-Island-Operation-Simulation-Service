@@ -5477,6 +5477,14 @@ func resolveEnemyAttackHits(
 				continue
 			}
 		}
+		for _, prov := range ops {
+			if prov == nil || !prov.alive() {
+				continue
+			}
+			if am, ok := operatorHandlerFor(prov.spec.CharID).(AllyEnemyAttackDamageModifier); ok {
+				dmg = am.ModifyAllyDamageFromEnemy(prov, op, e, dmgType, dmg)
+			}
+		}
 		dealt += op.takeWithMeta(dmg, dmgType, nil, 0)
 		if traceOn && e != nil {
 			// `ecell` 不是装饰：同一个名字的敌人有好几只（HS-EX-8 上「勿玷」

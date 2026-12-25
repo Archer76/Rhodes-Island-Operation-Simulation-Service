@@ -171,6 +171,12 @@ type EnemyHitRateModifier interface {
 	EnemyHitRateDeltaFor(op *operator, attacker *enemy, dmgType string) float64
 }
 
+// AllyEnemyAttackDamageModifier 允许在场干员对友方干员受到特定敌人的攻击伤害施加乘区修正（如可露希尔模组援军受阻挡敌人伤害 -15%、对空庇护等）。
+type AllyEnemyAttackDamageModifier interface {
+	OperatorHandler
+	ModifyAllyDamageFromEnemy(provider *operator, target *operator, attacker *enemy, dmgType string, dmg float64) float64
+}
+
 // ---- CustomSources (OperatorOut <-> JSON <-> OperatorSpec) 通用证据载荷存取 ----
 
 func setOperatorOutCustomSource(out *OperatorOut, key string, val any) error {
