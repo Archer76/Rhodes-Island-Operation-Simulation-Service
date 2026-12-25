@@ -174,15 +174,24 @@ func TestHPASPDProductionSourcesAndNoDoubleCount(t *testing.T) {
 					t.Fatal("complete source blocked")
 				}
 			}
-			if len(wire.Placeholders) == 0 {
-				t.Fatal("other real gaps removed")
-			}
 			s := deploymentPrimitiveSpec(1)
 			s.Operators = []OperatorSpec{wire}
 			v, err := runSim(s)
-			var incomplete *mechanisms.IncompleteError
-			if v != nil || !errors.As(err, &incomplete) {
-				t.Fatal("HP module support bypassed other gaps")
+			if c.char == "char_4037_demetr" {
+				if len(wire.Placeholders) != 0 {
+					t.Fatalf("implemented demetr still has placeholders: %+v", wire.Placeholders)
+				}
+				if v == nil || err != nil {
+					t.Fatalf("implemented demetr failed runSim: %v", err)
+				}
+			} else {
+				if len(wire.Placeholders) == 0 {
+					t.Fatal("other real gaps removed")
+				}
+				var incomplete *mechanisms.IncompleteError
+				if v != nil || !errors.As(err, &incomplete) {
+					t.Fatal("HP module support bypassed other gaps")
+				}
 			}
 			unit := &operator{hp: wire.MaxHP * .5, spec: wire}
 			if unit.interval() != timingInterval(wire.AttackTiming, 0) {

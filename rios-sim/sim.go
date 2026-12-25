@@ -1608,6 +1608,10 @@ func runSimContext(cancelCtx context.Context, spec *Spec) (*Verdict, error) {
 				verdict.DeployRejected = append(verdict.DeployRejected, [3]any{t, op.spec.Name, "中继器占用该格"})
 				continue
 			}
+			if owner := onField[demetrCharID]; owner != nil && demetrOriginOccupied(owner, op.spec.Cell) {
+				verdict.DeployRejected = append(verdict.DeployRejected, [3]any{t, op.spec.Name, "牵绊占用该格"})
+				continue
+			}
 			if cur, ok := onField[d.CharID]; ok && cur.alive() {
 				verdict.DeployRejected = append(verdict.DeployRejected,
 					[3]any{t, op.spec.Name, "同一干员已在场"})

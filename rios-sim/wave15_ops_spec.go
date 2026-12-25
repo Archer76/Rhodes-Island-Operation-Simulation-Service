@@ -8,18 +8,6 @@ import (
 func init() {
 	for _, d := range []declarativePluginOp{
 		{
-			charID: "char_4037_demetr", name: "贝洛内", sourceKey: "demetr_4037_source",
-			claim: PluginClaimSpec{
-				AllowedModules: map[string]bool{},
-				TalentKeys:     map[string]bool{"attack@def": true, "attack@def_dec_duration": true, "attack@limited_stack_cnt": true, "attack@s2_limited_stack_cnt": true, "dec_prob": true, "init_prob": true, "max_add_on_scale": true, "max_hp_ratio": true, "min_add_on_scale": true, "min_hp_ratio": true, "trig_cnt": true},
-				SkillKeys: map[int]map[string]bool{
-					1: map[string]bool{"atk_scale": true},
-					2: map[string]bool{"attack@atk_scale": true, "attack@max_target": true, "attack_speed": true},
-					3: map[string]bool{"attack@demetr_s3[bonus].atk": true, "attack@demetr_s3[bonus].attack_speed": true, "attack@demetr_s3[bonus].prob": true, "attack@demetr_s3[bonus].prob_atk_scale": true, "attack@demetr_s3[target_timer].interval": true, "attack@demetr_s3[target_timer].time_stack": true, "attack@finish_listener_duration": true},
-				},
-			},
-		},
-		{
 			charID: "char_4056_titi", name: "缇缇", sourceKey: "titi_4056_source",
 			claim: PluginClaimSpec{
 				AllowedModules: map[string]bool{},
