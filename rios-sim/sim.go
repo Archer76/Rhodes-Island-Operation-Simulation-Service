@@ -4254,6 +4254,9 @@ func operatorsAttackMode(ops []*operator, enemies []*enemy, dt, t float64, spec 
 					targetDEF = op.typhonRuntime.EffectiveDEF(target)
 				}
 				targetRES := target.res()
+				if op.spec.CharID == surtrID {
+					targetRES, hitScale = surtrAttackParams(op, targetRES, hitScale, len(targets))
+				}
 				if op.spec.CharID == sbell2CharID && op.sbell2Runtime != nil && op.skillActive && op.sbell2Runtime.Config.Slot == 3 {
 					targetRES = math.Max(0.0, targetRES-op.sbell2Runtime.Config.S3MagicResistPenetrateFixed)
 				}
@@ -4424,6 +4427,9 @@ func operatorsAttackMode(ops []*operator, enemies []*enemy, dt, t float64, spec 
 			op.entelechiaRuntime.S1EmpoweredSwing = false
 		} else {
 			spOnAttack(op)
+		}
+		if op.spec.CharID == surtrID && op.skillActive {
+			surtrFinishStrike(op, targets)
 		}
 		if op.blockCamo != nil {
 			op.blockCamo.OnAttack(op)

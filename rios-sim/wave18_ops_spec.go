@@ -252,18 +252,6 @@ func init() {
 			},
 		},
 		{
-			charID: "char_350_surtr", name: "史尔特尔", sourceKey: "surtr_350_source",
-			claim: PluginClaimSpec{
-				AllowedModules: map[string]bool{},
-				TalentKeys: map[string]bool{"magic_resist_penetrate_fixed": true, "surtr_t_2[withdraw].interval": true},
-				SkillKeys: map[int]map[string]bool{
-					1: map[string]bool{"atk_scale": true},
-					2: map[string]bool{"ability_range_forward_extend": true, "atk": true, "attack@max_target": true, "attack@surtr_s_2[critical].atk_scale": true},
-					3: map[string]bool{"ability_range_forward_extend": true, "atk": true, "attack@max_target": true, "duration": true, "hp_ratio": true, "interval": true, "max_hp": true},
-				},
-			},
-		},
-		{
 			charID: "char_388_mint", name: "薄绿", sourceKey: "mint_388_source",
 			claim: PluginClaimSpec{
 				AllowedModules: map[string]bool{},
