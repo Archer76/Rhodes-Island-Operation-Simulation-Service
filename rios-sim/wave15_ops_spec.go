@@ -19,18 +19,6 @@ func init() {
 			},
 		},
 		{
-			charID: "char_4236_tmslot", name: "时隙", sourceKey: "tmslot_4236_source",
-			claim: PluginClaimSpec{
-				AllowedModules: map[string]bool{},
-				TraitKeys:      map[string]bool{"delta_atk_scale": true, "init_atk_scale": true, "max_atk_scale": true, "max_stack_cnt": true},
-				TalentKeys:     map[string]bool{"atk": true, "prob": true, "sluggish": true},
-				SkillKeys: map[int]map[string]bool{
-					1: map[string]bool{"atk": true},
-					2: map[string]bool{"atk": true, "attack@cnt": true, "attack_speed": true},
-				},
-			},
-		},
-		{
 			charID: "char_4229_aphris", name: "谬因", sourceKey: "aphris_4229_source", instantS1: true,
 			claim: PluginClaimSpec{
 				AllowedModules: map[string]bool{},
