@@ -684,7 +684,7 @@ func SolveWithProgress(level, path string, q SolveQuery, notify func(progress.Sn
 	var overall *scoredState
 	for depth := 1; depth <= maxOps; depth++ {
 		stats.Depths++
-		states, tried := expandDepthStatesWithHealers(beamStates, baseCands, fallbackCands, roles, altSkills, allyPool)
+		states, tried := expandDepthStatesV5(beamStates, baseCands, fallbackCands, roles, altSkills, allyPool)
 		stats.StatesBuilt += len(states)
 		//: ★★ 2026-09-28 博士裁：「多线程要做，出三星直接给结果」——见 `evalDepthParallel`
 		//: 的注释（并行 ＋ 出三星即收工 ＋ 先串行热一次表缓存）。
@@ -745,7 +745,7 @@ func SolveWithProgress(level, path string, q SolveQuery, notify func(progress.Sn
 			seen[k] = true
 			uniq = append(uniq, it)
 		}
-		uniq = selectSurvivalDiverseBeam(uniq, beam, roles)
+		uniq = selectDiverseBeamV5(uniq, beam, roles)
 		beamStates = uniq
 		snap.Kept = len(uniq)
 		best := uniq[0]
@@ -795,9 +795,9 @@ func SolveWithProgress(level, path string, q SolveQuery, notify func(progress.Sn
 		if len(seeds) == 0 {
 			seeds = []scoredState{*overall}
 		}
-		emit("refining", "静态挂机未达三星，尝试条件撤退与再部署精修...")
-		if refined, extraEvals, label := refineWithTacticalActions(
-			context.Background(), st, seeds, baseCands, fallbackCands, roles, respawnByOp, roster,
+		emit("refining", "静态挂机未达三星，尝试 v5 递增 LNS（顺序重排/1-opt/手动技能轴/撤退再部署）...")
+		if refined, extraEvals, label := refineWithV5LNS(
+			context.Background(), st, seeds, baseCands, fallbackCands, roles, altSkills, allyPool, respawnByOp, roster,
 			func(ctx context.Context, p core.PlayPlan) (*core.PlayPlan, *Verdict, string, error) {
 				return evalPlanWithInputsContext(ctx, level, path, q, st, p, inputs)
 			},
