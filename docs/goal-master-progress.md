@@ -6,7 +6,8 @@
 
 | Track | Total | Completed | Remaining | Progress |
 | --- | ---: | ---: | ---: | ---: |
-| Obtainable Operators | 443 | 435 | 8 (blocked by engine `runtime.talent_dodge_*` guard) | 98.19% |
+| Obtainable Operators (Strict 3-Layer Zero-Gap Audit) | 443 | 90 (`registeredZeroGap=88`, `zeroGapUnregistered=2`, verified 2026-12-25) | 353 | 20.32% |
+| Obtainable Operators (Wave Declarative + Engine Guard) | 443 | 437 (`talent_dodge` deterministic RNG landed; +Spot/Hoshiguma) | 6 | 98.65% |
 | Official Activities (Stage Packs + Mechs) | 79 | 79 / 79 (100% packed + plugin registered; 7 deep-audited + 72 boss/reborn framework) | 0 | 100.00% |
 | Official Activity Stage Entries (JSON Ready) | 2143 | 2143 / 2143 packed & loadable | 0 | 100.00% |
 
@@ -52,7 +53,7 @@
 | #7 | 2026年11月1日 12:00 | `char_4245_alga` | 奥尔佳 | 5★ | WARRIOR/instructor | 0 | `[x]` done (`alga_spec.go`) |
 | #8 | 2026年11月1日 12:00 | `char_4169_caledo` | 镜匠 | 5★ | TANK/primprotector | 0 | `[x]` done (`caledo_spec.go`) |
 | #9 | 2026年11月1日 12:00 | `char_4170_hdbell` | 行铃 | 4★ | SPECIAL/dispatcher | 9 | `[ ]` queued |
-| #10 | 2026年10月9日 12:00 | `char_4231_clemnt` | 克莱门莎 | 6★ | WARRIOR/primguard | 24 | `[ ]` queued |
+| #10 | 2026年10月9日 12:00 | `char_4231_clemnt` | 克莱门莎 | 6★ | WARRIOR/primguard | 0 | `[x]` done (`clemnt_spec.go`) |
 | #11 | 2026年10月9日 12:00 | `char_393_toledo` | 德·托莱多 | 5★ | SUPPORT/underminer | 5 | `[ ]` queued |
 | #12 | 2026年10月9日 12:00 | `char_4232_hbound` | 旅骨 | 5★ | SPECIAL/alchemist | 9 | `[ ]` queued |
 | #13 | 2026年9月4日 12:00 | `char_4217_makoto` | 结城理 | 6★ | SPECIAL/dollkeeper | 27 | `[ ]` queued |
@@ -60,7 +61,7 @@
 | #15 | 2026年9月4日 12:00 | `char_4219_yukari` | 岳羽由加莉 | 5★ | SUPPORT/supportiveranger | 8 | `[ ]` queued |
 | #16 | 2026年9月4日 12:00 | `char_4220_kormr` | 虎狼丸 | 1★ | WARRIOR/sword | 3 | `[ ]` queued |
 | #17 | 2026年8月1日 12:00 | `char_1015_aglna2` | 予愿安洁莉娜 | 6★ | SPECIAL/skywalker | 23 | `[ ]` queued |
-| #18 | 2026年8月1日 12:00 | `char_4235_thumpy` | 珊比 | 6★ | TANK/primprotector | 20 | `[ ]` queued |
+| #18 | 2026年8月1日 12:00 | `char_4235_thumpy` | 珊比 | 6★ | TANK/primprotector | 0 | `[x]` done (`thumpy_spec.go`) |
 
 ## 4. Already Completed Baseline
 
