@@ -640,7 +640,47 @@ func (idx *leakRouteIndex) lookupLeakRoute(leakTime float64, enemyName string) (
 		routes = idx.byID[enemyName]
 	}
 	if len(routes) == 0 {
-		return nil, false
+		// 动态召唤物/分裂怪不在静态 Spawns 中：
+		// 仅回退到 leakTime 前已出场非飞行路线中 dwell 最高的少量关键守门格（最多 4 格），避免引入全图噪声。
+		type keyCell struct {
+			cell  [2]int
+			dwell float64
+		}
+		bestByCell := map[[2]int]float64{}
+		for _, rList := range idx.byName {
+			for _, r := range rList {
+				if r.isFlying || r.spawnTime > leakTime+1.5 {
+					continue
+				}
+				var bestC [2]int
+				bestD := -1.0
+				for cell, dw := range r.cellDwell {
+					if dw > bestD {
+						bestD = dw
+						bestC = cell
+					}
+				}
+				if bestD > 0 && bestD > bestByCell[bestC] {
+					bestByCell[bestC] = bestD
+				}
+			}
+		}
+		if len(bestByCell) == 0 {
+			return nil, false
+		}
+		ranked := make([]keyCell, 0, len(bestByCell))
+		for c, d := range bestByCell {
+			ranked = append(ranked, keyCell{cell: c, dwell: d})
+		}
+		sort.Slice(ranked, func(i, j int) bool { return ranked[i].dwell > ranked[j].dwell })
+		if len(ranked) > 4 {
+			ranked = ranked[:4]
+		}
+		fallback := make(map[[2]int]float64, len(ranked))
+		for _, kc := range ranked {
+			fallback[kc.cell] = kc.dwell
+		}
+		return fallback, false
 	}
 
 	// 优先匹配理论到达时刻最接近 leakTime 的路线（容差 ±18s，兼容减速/短阻挡延迟）

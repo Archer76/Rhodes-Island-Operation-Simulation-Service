@@ -562,3 +562,27 @@ func TestBuildOrderSwapCandidates_MovesLateDefenderBeforeFirstLeak(t *testing.T)
 		t.Fatalf("expected late melee defender 星熊 shifted before first leak @32.1s right after vanguard")
 	}
 }
+
+func TestLookupLeakRoute_DynamicSummonFallback(t *testing.T) {
+	idx := &leakRouteIndex{
+		byName: map[string][]leakEnemyRoute{
+			"自助出餐终端原型机": {
+				{
+					route:      5,
+					spawnTime:  3.0,
+					arriveTime: 60.0,
+					isFlying:   false,
+					cellDwell:  map[[2]int]float64{{10, 4}: 2.0, {11, 4}: 1.0},
+				},
+			},
+		},
+		byID: map[string][]leakEnemyRoute{},
+	}
+	cells, isFlying := idx.lookupLeakRoute(17.6, "失控的修理小助手")
+	if isFlying {
+		t.Fatalf("expected dynamic summon fallback isFlying=false")
+	}
+	if len(cells) != 1 || cells[[2]int{10, 4}] != 2.0 {
+		t.Fatalf("expected compact fallback to top spawner choke cell [10,4], got %+v", cells)
+	}
+}
