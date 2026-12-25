@@ -30,6 +30,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 )
 
 // intAttrs 是面板上按整数显示的属性（`stats.py:125-129`）。
@@ -150,8 +151,6 @@ type OperatorStats struct {
 
 // ---------------------------------------------------------------- 数据源
 
-var charTableCache map[string]json.RawMessage
-
 // OperatorSkillIDs 返回一名干员的**技能槽列表**（按 `character_table.json` 里
 // `skills` 数组的书写顺序；槽号 1 起算，即 `skills[0]` 是技能 1）。
 //
@@ -161,7 +160,19 @@ var charTableCache map[string]json.RawMessage
 //
 // 为什么从 `character_table` 取：那是**唯一**一份带顺序的技能槽表
 // （`akdb` 的 `operator_skill` 也有，但那是另一条取数线，两处各取一份迟早分叉）。
+var (
+	charTableMu     sync.Mutex
+	charTableCache  map[string]json.RawMessage
+	opSkillIDsCache sync.Map // charID -> []string
+)
+
 func OperatorSkillIDs(charID string) ([]string, error) {
+	if cached, ok := opSkillIDsCache.Load(charID); ok {
+		src := cached.([]string)
+		out := make([]string, len(src))
+		copy(out, src)
+		return out, nil
+	}
 	tbl, err := loadCharTable()
 	if err != nil {
 		return nil, err
@@ -184,6 +195,9 @@ func OperatorSkillIDs(charID string) ([]string, error) {
 			out = append(out, s.SkillID)
 		}
 	}
+	stored := make([]string, len(out))
+	copy(stored, out)
+	opSkillIDsCache.Store(charID, stored)
 	return out, nil
 }
 
@@ -202,6 +216,8 @@ func OperatorSkillIDs(charID string) ([]string, error) {
 // ★ 补丁表**取不到不该让整个计算器哑火**（Python 的注释原话：「少两个形态而已」），
 // 所以它读失败只是不合并，不作为错误返回。
 func loadCharTable() (map[string]json.RawMessage, error) {
+	charTableMu.Lock()
+	defer charTableMu.Unlock()
 	if charTableCache != nil {
 		return charTableCache, nil
 	}

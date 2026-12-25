@@ -25,10 +25,43 @@ type buildInputs struct {
 	spawnsOnce              sync.Once
 	spawnsVal               SpawnsOut
 	spawnsErr               error
+	spawnSpecsOnce          sync.Once
+	spawnSpecsVal           []SpawnSpec
+	spawnSpecsErr           error
 	statsMu                 sync.Mutex
 	stats                   map[OperatorCalcConfig]*statsEntry
 	skillsMu                sync.Mutex
 	skills                  map[skillCacheKey]*skillEntry
+	opOutMu                 sync.Mutex
+	opOuts                  map[opOutCacheKey]*opOutEntry
+}
+
+type opOutCacheKey struct {
+	charID     string
+	operator   string
+	elite      int
+	level      int
+	trust      int
+	hasTrust   bool
+	potential  int
+	module     string
+	modLevel   int
+	skill      int
+	skillLevel int
+	mastery    int
+	autoSkill  bool
+	direction  string
+	pos        [2]int
+	healMode   string
+	adjHG      bool
+	walkables  int
+}
+
+type opOutEntry struct {
+	once    sync.Once
+	value   OperatorOut
+	covered map[string]int
+	err     error
 }
 
 type statsEntry struct {

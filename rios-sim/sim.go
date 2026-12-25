@@ -2625,6 +2625,7 @@ type simCtx struct {
 	act56EnemyOverwrites map[string]json.RawMessage
 	act55State           *act55BattleState
 	customAct            map[string]any
+	actHooks             *activeActivityHooks
 
 	//: 本场被请求的推进速度乘区（**出怪顺序下标** → 乘区）。机制只提请求，
 	//: 主循环在推进那一步施加。没被请求过的敌人乘区是 1.0。

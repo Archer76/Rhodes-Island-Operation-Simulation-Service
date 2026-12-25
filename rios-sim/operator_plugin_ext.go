@@ -3,8 +3,6 @@ package main
 import (
 	"encoding/json"
 	"fmt"
-	"os"
-	"path/filepath"
 	"sort"
 
 	"rios-sim/mechanisms"
@@ -309,16 +307,7 @@ func loadExcelTableCached(tableName string) (map[string]json.RawMessage, error) 
 	case "character_table":
 		return loadCharTable()
 	}
-	p := filepath.Join(DataRoot(), "raw.githubusercontent.com", "excel", tableName+".json")
-	blob, err := os.ReadFile(p)
-	if err != nil {
-		return nil, err
-	}
-	var m map[string]json.RawMessage
-	if err := json.Unmarshal(blob, &m); err != nil {
-		return nil, err
-	}
-	return m, nil
+	return loadExcelTableRecords(tableName)
 }
 
 // buildPluginSourceSpec 从真实 gamedata 表提取任意干员的完整原始证据、解锁天赋、特性、技能与模组阶段。

@@ -175,13 +175,112 @@ type ActivityDeviceSkillHook interface {
 	OnDeviceSkillUse(ctx *simCtx, cell [2]int, t float64) bool
 }
 
-var registeredActivityBattleHooks []ActivityBattleHook
+var (
+	registeredActivityBattleHooks []ActivityBattleHook
+
+	actBattleStarters         []ActivityBattleStarter
+	actEnemyInitializers      []ActivityEnemyInitializer
+	actOperatorDeployHooks    []ActivityOperatorDeployHook
+	actTrapDeployers          []ActivityTrapDeployer
+	actEnemyCustomMovers      []ActivityEnemyCustomMover
+	actEnemySpeedScalers      []ActivityEnemySpeedScaler
+	actEnemyAspdModifiers     []ActivityEnemyAspdModifier
+	actOperatorAspdModifiers  []ActivityOperatorAspdModifier
+	actEnemyTickers           []ActivityEnemyTicker
+	actEnemyTargetFilters     []ActivityEnemyTargetFilter
+	actEnemyAttackOverrides   []ActivityEnemyAttackOverride
+	actEnemyDamageScalers     []ActivityEnemyDamageScaler
+	actEnemyAttackHitHooks    []ActivityEnemyAttackHitHook
+	actEnemyDamageFilters     []ActivityEnemyDamageFilter
+	actEnemyDeathHooks        []ActivityEnemyDeathHook
+	actEnemyStatModifiers     []ActivityEnemyStatModifier
+	actEnemyTypedDamageHooks  []ActivityEnemyTypedDamageHook
+	actEnemyElementHooks      []ActivityEnemyElementHook
+	actEnemyBlockCosts        []ActivityEnemyBlockCost
+	actOperatorBlockModifiers []ActivityOperatorBlockModifier
+	actOperatorExitHooks      []ActivityOperatorExitHook
+	actDeployValidators       []ActivityDeployValidator
+	actEnemyControlExitHooks  []ActivityEnemyControlExitHook
+	actDeviceSkillHooks       []ActivityDeviceSkillHook
+)
 
 func registerActivityBattleHook(h ActivityBattleHook) {
 	if h == nil || h.ActivityID() == "" {
 		return
 	}
 	registeredActivityBattleHooks = append(registeredActivityBattleHooks, h)
+	if v, ok := h.(ActivityBattleStarter); ok {
+		actBattleStarters = append(actBattleStarters, v)
+	}
+	if v, ok := h.(ActivityEnemyInitializer); ok {
+		actEnemyInitializers = append(actEnemyInitializers, v)
+	}
+	if v, ok := h.(ActivityOperatorDeployHook); ok {
+		actOperatorDeployHooks = append(actOperatorDeployHooks, v)
+	}
+	if v, ok := h.(ActivityTrapDeployer); ok {
+		actTrapDeployers = append(actTrapDeployers, v)
+	}
+	if v, ok := h.(ActivityEnemyCustomMover); ok {
+		actEnemyCustomMovers = append(actEnemyCustomMovers, v)
+	}
+	if v, ok := h.(ActivityEnemySpeedScaler); ok {
+		actEnemySpeedScalers = append(actEnemySpeedScalers, v)
+	}
+	if v, ok := h.(ActivityEnemyAspdModifier); ok {
+		actEnemyAspdModifiers = append(actEnemyAspdModifiers, v)
+	}
+	if v, ok := h.(ActivityOperatorAspdModifier); ok {
+		actOperatorAspdModifiers = append(actOperatorAspdModifiers, v)
+	}
+	if v, ok := h.(ActivityEnemyTicker); ok {
+		actEnemyTickers = append(actEnemyTickers, v)
+	}
+	if v, ok := h.(ActivityEnemyTargetFilter); ok {
+		actEnemyTargetFilters = append(actEnemyTargetFilters, v)
+	}
+	if v, ok := h.(ActivityEnemyAttackOverride); ok {
+		actEnemyAttackOverrides = append(actEnemyAttackOverrides, v)
+	}
+	if v, ok := h.(ActivityEnemyDamageScaler); ok {
+		actEnemyDamageScalers = append(actEnemyDamageScalers, v)
+	}
+	if v, ok := h.(ActivityEnemyAttackHitHook); ok {
+		actEnemyAttackHitHooks = append(actEnemyAttackHitHooks, v)
+	}
+	if v, ok := h.(ActivityEnemyDamageFilter); ok {
+		actEnemyDamageFilters = append(actEnemyDamageFilters, v)
+	}
+	if v, ok := h.(ActivityEnemyDeathHook); ok {
+		actEnemyDeathHooks = append(actEnemyDeathHooks, v)
+	}
+	if v, ok := h.(ActivityEnemyStatModifier); ok {
+		actEnemyStatModifiers = append(actEnemyStatModifiers, v)
+	}
+	if v, ok := h.(ActivityEnemyTypedDamageHook); ok {
+		actEnemyTypedDamageHooks = append(actEnemyTypedDamageHooks, v)
+	}
+	if v, ok := h.(ActivityEnemyElementHook); ok {
+		actEnemyElementHooks = append(actEnemyElementHooks, v)
+	}
+	if v, ok := h.(ActivityEnemyBlockCost); ok {
+		actEnemyBlockCosts = append(actEnemyBlockCosts, v)
+	}
+	if v, ok := h.(ActivityOperatorBlockModifier); ok {
+		actOperatorBlockModifiers = append(actOperatorBlockModifiers, v)
+	}
+	if v, ok := h.(ActivityOperatorExitHook); ok {
+		actOperatorExitHooks = append(actOperatorExitHooks, v)
+	}
+	if v, ok := h.(ActivityDeployValidator); ok {
+		actDeployValidators = append(actDeployValidators, v)
+	}
+	if v, ok := h.(ActivityEnemyControlExitHook); ok {
+		actEnemyControlExitHooks = append(actEnemyControlExitHooks, v)
+	}
+	if v, ok := h.(ActivityDeviceSkillHook); ok {
+		actDeviceSkillHooks = append(actDeviceSkillHooks, v)
+	}
 }
 
 // ---- 状态槽位辅助函数（按活动 ID 隔离命名空间） ----
@@ -232,33 +331,152 @@ func getCtxActState[T any](c *simCtx, key string) (*T, bool) {
 
 // ---- 分发函数（无注册钩子时零额外开销、不改变任何浮点运算顺序） ----
 
-func dispatchActivityBattleStart(ctx *simCtx, spec *Spec) {
-	for _, h := range registeredActivityBattleHooks {
-		if s, ok := h.(ActivityBattleStarter); ok {
-			s.OnBattleStart(ctx, spec)
-		}
+type activeActivityHooks struct {
+	enemyInitializers      []ActivityEnemyInitializer
+	operatorDeployHooks    []ActivityOperatorDeployHook
+	enemyCustomMovers      []ActivityEnemyCustomMover
+	enemySpeedScalers      []ActivityEnemySpeedScaler
+	enemyAspdModifiers     []ActivityEnemyAspdModifier
+	operatorAspdModifiers  []ActivityOperatorAspdModifier
+	enemyTickers           []ActivityEnemyTicker
+	enemyTargetFilters     []ActivityEnemyTargetFilter
+	enemyAttackOverrides   []ActivityEnemyAttackOverride
+	enemyDamageScalers     []ActivityEnemyDamageScaler
+	enemyAttackHitHooks    []ActivityEnemyAttackHitHook
+	enemyDamageFilters     []ActivityEnemyDamageFilter
+	enemyDeathHooks        []ActivityEnemyDeathHook
+	enemyStatModifiers     []ActivityEnemyStatModifier
+	enemyTypedDamageHooks  []ActivityEnemyTypedDamageHook
+	enemyElementHooks      []ActivityEnemyElementHook
+	enemyBlockCosts        []ActivityEnemyBlockCost
+	operatorBlockModifiers []ActivityOperatorBlockModifier
+	operatorExitHooks      []ActivityOperatorExitHook
+	deployValidators       []ActivityDeployValidator
+	enemyControlExitHooks  []ActivityEnemyControlExitHook
+	deviceSkillHooks       []ActivityDeviceSkillHook
+}
+
+func (a *activeActivityHooks) add(h ActivityBattleHook) {
+	if v, ok := h.(ActivityEnemyInitializer); ok {
+		a.enemyInitializers = append(a.enemyInitializers, v)
+	}
+	if v, ok := h.(ActivityOperatorDeployHook); ok {
+		a.operatorDeployHooks = append(a.operatorDeployHooks, v)
+	}
+	if v, ok := h.(ActivityEnemyCustomMover); ok {
+		a.enemyCustomMovers = append(a.enemyCustomMovers, v)
+	}
+	if v, ok := h.(ActivityEnemySpeedScaler); ok {
+		a.enemySpeedScalers = append(a.enemySpeedScalers, v)
+	}
+	if v, ok := h.(ActivityEnemyAspdModifier); ok {
+		a.enemyAspdModifiers = append(a.enemyAspdModifiers, v)
+	}
+	if v, ok := h.(ActivityOperatorAspdModifier); ok {
+		a.operatorAspdModifiers = append(a.operatorAspdModifiers, v)
+	}
+	if v, ok := h.(ActivityEnemyTicker); ok {
+		a.enemyTickers = append(a.enemyTickers, v)
+	}
+	if v, ok := h.(ActivityEnemyTargetFilter); ok {
+		a.enemyTargetFilters = append(a.enemyTargetFilters, v)
+	}
+	if v, ok := h.(ActivityEnemyAttackOverride); ok {
+		a.enemyAttackOverrides = append(a.enemyAttackOverrides, v)
+	}
+	if v, ok := h.(ActivityEnemyDamageScaler); ok {
+		a.enemyDamageScalers = append(a.enemyDamageScalers, v)
+	}
+	if v, ok := h.(ActivityEnemyAttackHitHook); ok {
+		a.enemyAttackHitHooks = append(a.enemyAttackHitHooks, v)
+	}
+	if v, ok := h.(ActivityEnemyDamageFilter); ok {
+		a.enemyDamageFilters = append(a.enemyDamageFilters, v)
+	}
+	if v, ok := h.(ActivityEnemyDeathHook); ok {
+		a.enemyDeathHooks = append(a.enemyDeathHooks, v)
+	}
+	if v, ok := h.(ActivityEnemyStatModifier); ok {
+		a.enemyStatModifiers = append(a.enemyStatModifiers, v)
+	}
+	if v, ok := h.(ActivityEnemyTypedDamageHook); ok {
+		a.enemyTypedDamageHooks = append(a.enemyTypedDamageHooks, v)
+	}
+	if v, ok := h.(ActivityEnemyElementHook); ok {
+		a.enemyElementHooks = append(a.enemyElementHooks, v)
+	}
+	if v, ok := h.(ActivityEnemyBlockCost); ok {
+		a.enemyBlockCosts = append(a.enemyBlockCosts, v)
+	}
+	if v, ok := h.(ActivityOperatorBlockModifier); ok {
+		a.operatorBlockModifiers = append(a.operatorBlockModifiers, v)
+	}
+	if v, ok := h.(ActivityOperatorExitHook); ok {
+		a.operatorExitHooks = append(a.operatorExitHooks, v)
+	}
+	if v, ok := h.(ActivityDeployValidator); ok {
+		a.deployValidators = append(a.deployValidators, v)
+	}
+	if v, ok := h.(ActivityEnemyControlExitHook); ok {
+		a.enemyControlExitHooks = append(a.enemyControlExitHooks, v)
+	}
+	if v, ok := h.(ActivityDeviceSkillHook); ok {
+		a.deviceSkillHooks = append(a.deviceSkillHooks, v)
 	}
 }
 
-func dispatchActivityEnemyInit(e *enemy) {
-	for _, h := range registeredActivityBattleHooks {
-		if initer, ok := h.(ActivityEnemyInitializer); ok {
-			initer.OnEnemyInit(e)
+func dispatchActivityBattleStart(ctx *simCtx, spec *Spec) {
+	if ctx == nil {
+		for _, s := range actBattleStarters {
+			s.OnBattleStart(ctx, spec)
 		}
+		return
+	}
+	ah := &activeActivityHooks{}
+	for _, h := range registeredActivityBattleHooks {
+		if s, ok := h.(ActivityBattleStarter); ok {
+			before := len(ctx.customAct)
+			s.OnBattleStart(ctx, spec)
+			active := len(ctx.customAct) > before
+			if !active && ctx.customAct != nil {
+				_, active = ctx.customAct[h.ActivityID()]
+			}
+			if !active && spec != nil && spec.MechConfig != nil {
+				_, active = spec.MechConfig[h.ActivityID()]
+			}
+			if active {
+				ah.add(h)
+			}
+		} else {
+			ah.add(h)
+		}
+	}
+	ctx.actHooks = ah
+}
+
+func dispatchActivityEnemyInit(e *enemy) {
+	hooks := actEnemyInitializers
+	if e != nil && e.sim != nil && e.sim.actHooks != nil {
+		hooks = e.sim.actHooks.enemyInitializers
+	}
+	for _, initer := range hooks {
+		initer.OnEnemyInit(e)
 	}
 }
 
 func dispatchActivityOperatorDeploy(op *operator, ctx *simCtx, t float64) {
-	for _, h := range registeredActivityBattleHooks {
-		if dh, ok := h.(ActivityOperatorDeployHook); ok {
-			dh.OnOperatorDeploy(op, ctx, t)
-		}
+	hooks := actOperatorDeployHooks
+	if ctx != nil && ctx.actHooks != nil {
+		hooks = ctx.actHooks.operatorDeployHooks
+	}
+	for _, dh := range hooks {
+		dh.OnOperatorDeploy(op, ctx, t)
 	}
 }
 
 func isRegisteredActivityTrapKey(charID string) (ActivityTrapDeployer, bool) {
-	for _, h := range registeredActivityBattleHooks {
-		if td, ok := h.(ActivityTrapDeployer); ok && td.IsStageTrapKey(charID) {
+	for _, td := range actTrapDeployers {
+		if td.IsStageTrapKey(charID) {
 			return td, true
 		}
 	}
@@ -266,8 +484,12 @@ func isRegisteredActivityTrapKey(charID string) (ActivityTrapDeployer, bool) {
 }
 
 func dispatchActivityCustomEnemyMove(e *enemy, dt float64) bool {
-	for _, h := range registeredActivityBattleHooks {
-		if cm, ok := h.(ActivityEnemyCustomMover); ok && cm.CustomEnemyMove(e, dt) {
+	hooks := actEnemyCustomMovers
+	if e != nil && e.sim != nil && e.sim.actHooks != nil {
+		hooks = e.sim.actHooks.enemyCustomMovers
+	}
+	for _, cm := range hooks {
+		if cm.CustomEnemyMove(e, dt) {
 			return true
 		}
 	}
@@ -275,48 +497,60 @@ func dispatchActivityCustomEnemyMove(e *enemy, dt float64) bool {
 }
 
 func dispatchActivityEnemyMoveSpeedMul(e *enemy) float64 {
+	hooks := actEnemySpeedScalers
+	if e != nil && e.sim != nil && e.sim.actHooks != nil {
+		hooks = e.sim.actHooks.enemySpeedScalers
+	}
 	mul := 1.0
-	for _, h := range registeredActivityBattleHooks {
-		if sm, ok := h.(ActivityEnemySpeedScaler); ok {
-			if m := sm.EnemyMoveSpeedMul(e); m != 1.0 {
-				mul *= m
-			}
+	for _, sm := range hooks {
+		if m := sm.EnemyMoveSpeedMul(e); m != 1.0 {
+			mul *= m
 		}
 	}
 	return mul
 }
 
 func dispatchActivityEnemyAspdDelta(e *enemy) float64 {
+	hooks := actEnemyAspdModifiers
+	if e != nil && e.sim != nil && e.sim.actHooks != nil {
+		hooks = e.sim.actHooks.enemyAspdModifiers
+	}
 	d := 0.0
-	for _, h := range registeredActivityBattleHooks {
-		if am, ok := h.(ActivityEnemyAspdModifier); ok {
-			d += am.EnemyAspdDelta(e)
-		}
+	for _, am := range hooks {
+		d += am.EnemyAspdDelta(e)
 	}
 	return d
 }
 
 func dispatchActivityOperatorAspdDelta(o *operator) float64 {
+	hooks := actOperatorAspdModifiers
+	if o != nil && o.sim != nil && o.sim.actHooks != nil {
+		hooks = o.sim.actHooks.operatorAspdModifiers
+	}
 	d := 0.0
-	for _, h := range registeredActivityBattleHooks {
-		if am, ok := h.(ActivityOperatorAspdModifier); ok {
-			d += am.OperatorAspdDelta(o)
-		}
+	for _, am := range hooks {
+		d += am.OperatorAspdDelta(o)
 	}
 	return d
 }
 
 func dispatchActivityTickEnemies(ctx *simCtx, dt, t float64) {
-	for _, h := range registeredActivityBattleHooks {
-		if tk, ok := h.(ActivityEnemyTicker); ok {
-			tk.TickEnemies(ctx, dt, t)
-		}
+	hooks := actEnemyTickers
+	if ctx != nil && ctx.actHooks != nil {
+		hooks = ctx.actHooks.enemyTickers
+	}
+	for _, tk := range hooks {
+		tk.TickEnemies(ctx, dt, t)
 	}
 }
 
 func dispatchActivityEnemyCanTargetOperator(e *enemy, op *operator) bool {
-	for _, h := range registeredActivityBattleHooks {
-		if tf, ok := h.(ActivityEnemyTargetFilter); ok && !tf.EnemyCanTargetOperator(e, op) {
+	hooks := actEnemyTargetFilters
+	if e != nil && e.sim != nil && e.sim.actHooks != nil {
+		hooks = e.sim.actHooks.enemyTargetFilters
+	}
+	for _, tf := range hooks {
+		if !tf.EnemyCanTargetOperator(e, op) {
 			return false
 		}
 	}
@@ -324,8 +558,12 @@ func dispatchActivityEnemyCanTargetOperator(e *enemy, op *operator) bool {
 }
 
 func dispatchActivityOnEnemyAttack(e *enemy, op *operator, ops []*operator, enemies []*enemy, verdict *Verdict, t float64) bool {
-	for _, h := range registeredActivityBattleHooks {
-		if ao, ok := h.(ActivityEnemyAttackOverride); ok && ao.OnEnemyAttack(e, op, ops, enemies, verdict, t) {
+	hooks := actEnemyAttackOverrides
+	if e != nil && e.sim != nil && e.sim.actHooks != nil {
+		hooks = e.sim.actHooks.enemyAttackOverrides
+	}
+	for _, ao := range hooks {
+		if ao.OnEnemyAttack(e, op, ops, enemies, verdict, t) {
 			return true
 		}
 	}
@@ -333,57 +571,73 @@ func dispatchActivityOnEnemyAttack(e *enemy, op *operator, ops []*operator, enem
 }
 
 func dispatchActivityEnemyDamageScale(e *enemy, op *operator) float64 {
+	hooks := actEnemyDamageScalers
+	if e != nil && e.sim != nil && e.sim.actHooks != nil {
+		hooks = e.sim.actHooks.enemyDamageScalers
+	}
 	scale := 1.0
-	for _, h := range registeredActivityBattleHooks {
-		if ds, ok := h.(ActivityEnemyDamageScaler); ok {
-			if s := ds.EnemyDamageScaleToTarget(e, op); s != 1.0 {
-				scale *= s
-			}
+	for _, ds := range hooks {
+		if s := ds.EnemyDamageScaleToTarget(e, op); s != 1.0 {
+			scale *= s
 		}
 	}
 	return scale
 }
 
 func dispatchActivityOnEnemyAttackHit(e *enemy, op *operator, ops []*operator, verdict *Verdict, t float64) {
-	for _, h := range registeredActivityBattleHooks {
-		if ah, ok := h.(ActivityEnemyAttackHitHook); ok {
-			ah.OnEnemyAttackHit(e, op, ops, verdict, t)
-		}
+	hooks := actEnemyAttackHitHooks
+	if e != nil && e.sim != nil && e.sim.actHooks != nil {
+		hooks = e.sim.actHooks.enemyAttackHitHooks
+	}
+	for _, ah := range hooks {
+		ah.OnEnemyAttackHit(e, op, ops, verdict, t)
 	}
 }
 
 func dispatchActivityFilterEnemyDamage(e *enemy, amount float64, src *operator) float64 {
-	for _, h := range registeredActivityBattleHooks {
-		if df, ok := h.(ActivityEnemyDamageFilter); ok {
-			amount = df.FilterEnemyDamage(e, amount, src)
-		}
+	hooks := actEnemyDamageFilters
+	if e != nil && e.sim != nil && e.sim.actHooks != nil {
+		hooks = e.sim.actHooks.enemyDamageFilters
+	}
+	for _, df := range hooks {
+		amount = df.FilterEnemyDamage(e, amount, src)
 	}
 	return amount
 }
 
 func dispatchActivityOnEnemyDeath(e *enemy, ctx *simCtx, life *int, t float64) {
-	for _, h := range registeredActivityBattleHooks {
-		if dh, ok := h.(ActivityEnemyDeathHook); ok {
-			dh.OnEnemyDeath(e, ctx, life, t)
-		}
+	hooks := actEnemyDeathHooks
+	if ctx != nil && ctx.actHooks != nil {
+		hooks = ctx.actHooks.enemyDeathHooks
+	} else if e != nil && e.sim != nil && e.sim.actHooks != nil {
+		hooks = e.sim.actHooks.enemyDeathHooks
+	}
+	for _, dh := range hooks {
+		dh.OnEnemyDeath(e, ctx, life, t)
 	}
 }
 
 func dispatchActivityEnemyStatDeltas(e *enemy) (atkD, defD, resD, weightD float64) {
-	for _, h := range registeredActivityBattleHooks {
-		if sm, ok := h.(ActivityEnemyStatModifier); ok {
-			a, d, r, w := sm.EnemyStatDeltas(e)
-			atkD += a
-			defD += d
-			resD += r
-			weightD += w
-		}
+	hooks := actEnemyStatModifiers
+	if e != nil && e.sim != nil && e.sim.actHooks != nil {
+		hooks = e.sim.actHooks.enemyStatModifiers
+	}
+	for _, sm := range hooks {
+		a, d, r, w := sm.EnemyStatDeltas(e)
+		atkD += a
+		defD += d
+		resD += r
+		weightD += w
 	}
 	return
 }
 
 func dispatchActivityEnemyAtkDelta(e *enemy) float64 {
-	if len(registeredActivityBattleHooks) == 0 {
+	hooks := actEnemyStatModifiers
+	if e != nil && e.sim != nil && e.sim.actHooks != nil {
+		hooks = e.sim.actHooks.enemyStatModifiers
+	}
+	if len(hooks) == 0 {
 		return 0
 	}
 	a, _, _, _ := dispatchActivityEnemyStatDeltas(e)
@@ -391,7 +645,11 @@ func dispatchActivityEnemyAtkDelta(e *enemy) float64 {
 }
 
 func dispatchActivityEnemyDefDelta(e *enemy) float64 {
-	if len(registeredActivityBattleHooks) == 0 {
+	hooks := actEnemyStatModifiers
+	if e != nil && e.sim != nil && e.sim.actHooks != nil {
+		hooks = e.sim.actHooks.enemyStatModifiers
+	}
+	if len(hooks) == 0 {
 		return 0
 	}
 	_, d, _, _ := dispatchActivityEnemyStatDeltas(e)
@@ -399,7 +657,11 @@ func dispatchActivityEnemyDefDelta(e *enemy) float64 {
 }
 
 func dispatchActivityEnemyResDelta(e *enemy) float64 {
-	if len(registeredActivityBattleHooks) == 0 {
+	hooks := actEnemyStatModifiers
+	if e != nil && e.sim != nil && e.sim.actHooks != nil {
+		hooks = e.sim.actHooks.enemyStatModifiers
+	}
+	if len(hooks) == 0 {
 		return 0
 	}
 	_, _, r, _ := dispatchActivityEnemyStatDeltas(e)
@@ -407,7 +669,11 @@ func dispatchActivityEnemyResDelta(e *enemy) float64 {
 }
 
 func dispatchActivityEnemyWeightDelta(e *enemy) float64 {
-	if len(registeredActivityBattleHooks) == 0 {
+	hooks := actEnemyStatModifiers
+	if e != nil && e.sim != nil && e.sim.actHooks != nil {
+		hooks = e.sim.actHooks.enemyStatModifiers
+	}
+	if len(hooks) == 0 {
 		return 0
 	}
 	_, _, _, w := dispatchActivityEnemyStatDeltas(e)
@@ -415,90 +681,114 @@ func dispatchActivityEnemyWeightDelta(e *enemy) float64 {
 }
 
 func dispatchActivityFilterEnemyDamageTyped(e *enemy, amount float64, dmgType string, src *operator) float64 {
-	for _, h := range registeredActivityBattleHooks {
-		if th, ok := h.(ActivityEnemyTypedDamageHook); ok {
-			amount = th.FilterEnemyDamageTyped(e, amount, dmgType, src)
-		}
+	hooks := actEnemyTypedDamageHooks
+	if e != nil && e.sim != nil && e.sim.actHooks != nil {
+		hooks = e.sim.actHooks.enemyTypedDamageHooks
+	}
+	for _, th := range hooks {
+		amount = th.FilterEnemyDamageTyped(e, amount, dmgType, src)
 	}
 	return amount
 }
 
 func dispatchActivityOnEnemyDamagedTyped(e *enemy, dealt float64, dmgType string, src *operator, t float64) {
-	for _, h := range registeredActivityBattleHooks {
-		if th, ok := h.(ActivityEnemyTypedDamageHook); ok {
-			th.OnEnemyDamagedTyped(e, dealt, dmgType, src, t)
-		}
+	hooks := actEnemyTypedDamageHooks
+	if e != nil && e.sim != nil && e.sim.actHooks != nil {
+		hooks = e.sim.actHooks.enemyTypedDamageHooks
+	}
+	for _, th := range hooks {
+		th.OnEnemyDamagedTyped(e, dealt, dmgType, src, t)
 	}
 }
 
 func dispatchActivityFilterEnemyElementInjury(e *enemy, kind elementKind, amount float64, attacker *operator, now float64) float64 {
-	for _, h := range registeredActivityBattleHooks {
-		if eh, ok := h.(ActivityEnemyElementHook); ok {
-			amount = eh.FilterEnemyElementInjury(e, kind, amount, attacker, now)
-		}
+	hooks := actEnemyElementHooks
+	if e != nil && e.sim != nil && e.sim.actHooks != nil {
+		hooks = e.sim.actHooks.enemyElementHooks
+	}
+	for _, eh := range hooks {
+		amount = eh.FilterEnemyElementInjury(e, kind, amount, attacker, now)
 	}
 	return amount
 }
 
 func dispatchActivityOnEnemyElementBurst(e *enemy, kind elementKind, attacker *operator, now float64) {
-	for _, h := range registeredActivityBattleHooks {
-		if eh, ok := h.(ActivityEnemyElementHook); ok {
-			eh.OnEnemyElementBurst(e, kind, attacker, now)
-		}
+	hooks := actEnemyElementHooks
+	if e != nil && e.sim != nil && e.sim.actHooks != nil {
+		hooks = e.sim.actHooks.enemyElementHooks
+	}
+	for _, eh := range hooks {
+		eh.OnEnemyElementBurst(e, kind, attacker, now)
 	}
 }
 
 func dispatchActivityEnemyBlockCost(e *enemy) int {
-	for _, h := range registeredActivityBattleHooks {
-		if bc, ok := h.(ActivityEnemyBlockCost); ok {
-			if c := bc.EnemyBlockCost(e); c > 0 {
-				return c
-			}
+	hooks := actEnemyBlockCosts
+	if e != nil && e.sim != nil && e.sim.actHooks != nil {
+		hooks = e.sim.actHooks.enemyBlockCosts
+	}
+	for _, bc := range hooks {
+		if c := bc.EnemyBlockCost(e); c > 0 {
+			return c
 		}
 	}
 	return 0
 }
 
 func dispatchActivityOperatorBlockCount(o *operator, cur int) int {
-	for _, h := range registeredActivityBattleHooks {
-		if bm, ok := h.(ActivityOperatorBlockModifier); ok {
-			cur = bm.ModifyOperatorBlockCount(o, cur)
-		}
+	hooks := actOperatorBlockModifiers
+	if o != nil && o.sim != nil && o.sim.actHooks != nil {
+		hooks = o.sim.actHooks.operatorBlockModifiers
+	}
+	for _, bm := range hooks {
+		cur = bm.ModifyOperatorBlockCount(o, cur)
 	}
 	return cur
 }
 
 func dispatchActivityOperatorExit(op *operator, reason string, ctx *simCtx, t float64) {
-	for _, h := range registeredActivityBattleHooks {
-		if eh, ok := h.(ActivityOperatorExitHook); ok {
-			eh.OnOperatorExit(op, reason, ctx, t)
-		}
+	hooks := actOperatorExitHooks
+	if ctx != nil && ctx.actHooks != nil {
+		hooks = ctx.actHooks.operatorExitHooks
+	}
+	for _, eh := range hooks {
+		eh.OnOperatorExit(op, reason, ctx, t)
 	}
 }
 
 func dispatchActivityValidateOperatorDeploy(ctx *simCtx, op *operator, cell [2]int, t float64) ActivityDeployDecision {
-	for _, h := range registeredActivityBattleHooks {
-		if dv, ok := h.(ActivityDeployValidator); ok {
-			dec := dv.ValidateOperatorDeploy(ctx, op, cell, t)
-			if dec.RejectReason != "" || dec.ReplaceOp != nil {
-				return dec
-			}
+	hooks := actDeployValidators
+	if ctx != nil && ctx.actHooks != nil {
+		hooks = ctx.actHooks.deployValidators
+	}
+	for _, dv := range hooks {
+		dec := dv.ValidateOperatorDeploy(ctx, op, cell, t)
+		if dec.RejectReason != "" || dec.ReplaceOp != nil {
+			return dec
 		}
 	}
 	return ActivityDeployDecision{}
 }
 
 func dispatchActivityOnEnemyControlExit(e *enemy, kind string, ctx *simCtx, t float64) {
-	for _, h := range registeredActivityBattleHooks {
-		if ch, ok := h.(ActivityEnemyControlExitHook); ok {
-			ch.OnEnemyControlExit(e, kind, ctx, t)
-		}
+	hooks := actEnemyControlExitHooks
+	if ctx != nil && ctx.actHooks != nil {
+		hooks = ctx.actHooks.enemyControlExitHooks
+	} else if e != nil && e.sim != nil && e.sim.actHooks != nil {
+		hooks = e.sim.actHooks.enemyControlExitHooks
+	}
+	for _, ch := range hooks {
+		ch.OnEnemyControlExit(e, kind, ctx, t)
 	}
 }
 
 func dispatchActivityDeviceSkillUse(ctx *simCtx, cell [2]int, t float64) bool {
-	for _, h := range registeredActivityBattleHooks {
-		if dh, ok := h.(ActivityDeviceSkillHook); ok && dh.OnDeviceSkillUse(ctx, cell, t) {
+	hooks := actDeviceSkillHooks
+	if ctx != nil && ctx.actHooks != nil {
+		hooks = ctx.actHooks.deviceSkillHooks
+	}
+	for _, dh := range hooks {
+		if dh.OnDeviceSkillUse(ctx, cell, t) {
 			return true
 		}
 	}

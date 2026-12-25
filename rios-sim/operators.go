@@ -204,27 +204,27 @@ type OperatorOut struct {
 	//: 与 `wire.go::OperatorSpec` 的 `Skill` / `Active` 同名同形。在那之前，
 	//: 这两个键在 `OperatorUnported` 里（「Python 有、Go 没有」）——现在是 Go 自己算。
 	//: 口径见 `skillbind.go` 的文件头：槽号 `0` ⇒ 技 1；等级取 7。
-	WangSource       *WangSourceSpec       `json:"wang_source,omitempty"`
-	Chen3Source      *Chen3SourceSpec      `json:"chen3_source,omitempty"`
-	LingSource       *LingSourceSpec       `json:"ling_source,omitempty"`
-	WisdelSource     *WisdelSourceSpec     `json:"wisdel_source,omitempty"`
-	EntelechiaSource *EntelechiaSourceSpec `json:"entelechia_source,omitempty"`
-	SakikoSource     *SakikoSourceSpec     `json:"sakiko_source,omitempty"`
-	ShuSource        *ShuSourceSpec        `json:"shu_source,omitempty"`
-	AsclnSource      *AsclnSourceSpec      `json:"ascln_source,omitempty"`
-	LogosSource      *LogosSourceSpec      `json:"logos_source,omitempty"`
-	TyphonSource     *TyphonSourceSpec     `json:"typhon_source,omitempty"`
-	OxiSource        *OxiSourceSpec        `json:"oxi_source,omitempty"`
-	TockaSource      *TockaSourceSpec      `json:"tocka_source,omitempty"`
-	McnistSource     *McnistSourceSpec     `json:"mcnist_source,omitempty"`
-	UlpiaSource      *UlpiaSourceSpec      `json:"ulpia_source,omitempty"`
-	RadianSource     *RadianSourceSpec     `json:"radian_source,omitempty"`
+	WangSource       *WangSourceSpec            `json:"wang_source,omitempty"`
+	Chen3Source      *Chen3SourceSpec           `json:"chen3_source,omitempty"`
+	LingSource       *LingSourceSpec            `json:"ling_source,omitempty"`
+	WisdelSource     *WisdelSourceSpec          `json:"wisdel_source,omitempty"`
+	EntelechiaSource *EntelechiaSourceSpec      `json:"entelechia_source,omitempty"`
+	SakikoSource     *SakikoSourceSpec          `json:"sakiko_source,omitempty"`
+	ShuSource        *ShuSourceSpec             `json:"shu_source,omitempty"`
+	AsclnSource      *AsclnSourceSpec           `json:"ascln_source,omitempty"`
+	LogosSource      *LogosSourceSpec           `json:"logos_source,omitempty"`
+	TyphonSource     *TyphonSourceSpec          `json:"typhon_source,omitempty"`
+	OxiSource        *OxiSourceSpec             `json:"oxi_source,omitempty"`
+	TockaSource      *TockaSourceSpec           `json:"tocka_source,omitempty"`
+	McnistSource     *McnistSourceSpec          `json:"mcnist_source,omitempty"`
+	UlpiaSource      *UlpiaSourceSpec           `json:"ulpia_source,omitempty"`
+	RadianSource     *RadianSourceSpec          `json:"radian_source,omitempty"`
 	DminonSource     *DminonSourceSpec          `json:"dminon_source,omitempty"`
 	Sbell2Source     *Sbell2SourceSpec          `json:"sbell2_source,omitempty"`
 	CustomSources    map[string]json.RawMessage `json:"custom_sources,omitempty"`
 	BlockCamo        *MechBlockCamoConfig       `json:"block_camo,omitempty"`
 	Skill            *SkillSpec                 `json:"skill,omitempty"`
-	Active           *Profile              `json:"active,omitempty"`
+	Active           *Profile                   `json:"active,omitempty"`
 
 	//: **只在本进程内用**：这一位干员的技能黑板里落在首发表之外的键。
 	//: 不出去（`json:"-"`）——出去的那一份是 bundle 上汇总+去重的 `SkillUnknownKeys`，
@@ -672,6 +672,71 @@ func buildOperatorOut(r DeployRow, covered map[string]int,
 	return buildOperatorOutWithInputs(r, covered, healMode, nil)
 }
 func buildOperatorOutWithInputs(r DeployRow, covered map[string]int, healMode string, inputs *buildInputs) (OperatorOut, error) {
+	if inputs != nil {
+		e := r.Entry
+		key := opOutCacheKey{
+			charID:     e.CharID,
+			operator:   r.Operator,
+			elite:      e.Elite,
+			level:      e.Level,
+			hasTrust:   e.Trust != nil,
+			potential:  e.Potential,
+			skill:      r.Skill,
+			skillLevel: r.SkillLevel,
+			mastery:    r.Mastery,
+			autoSkill:  r.AutoSkill,
+			direction:  r.Direction,
+			pos:        r.Position,
+			healMode:   healMode,
+			adjHG:      r.AdjacentHighground,
+			walkables:  len(r.WalkableCells),
+		}
+		if e.Trust != nil {
+			key.trust = *e.Trust
+		}
+		if e.Module != nil {
+			key.module = *e.Module
+		}
+		if e.ModuleLevel != nil {
+			key.modLevel = *e.ModuleLevel
+		}
+		inputs.opOutMu.Lock()
+		if inputs.opOuts == nil {
+			inputs.opOuts = map[opOutCacheKey]*opOutEntry{}
+		}
+		entry := inputs.opOuts[key]
+		if entry == nil {
+			entry = &opOutEntry{}
+			inputs.opOuts[key] = entry
+		}
+		inputs.opOutMu.Unlock()
+		entry.once.Do(func() {
+			localCov := map[string]int{}
+			entry.value, entry.err = buildOperatorOutUncached(r, localCov, healMode, inputs)
+			entry.covered = localCov
+		})
+		if entry.err != nil {
+			return OperatorOut{}, entry.err
+		}
+		if covered != nil {
+			for k, v := range entry.covered {
+				covered[k] += v
+			}
+		}
+		cloned := entry.value
+		if len(entry.value.TalentPanelMods) > 0 {
+			m := make(map[string]float64, len(entry.value.TalentPanelMods))
+			for k, v := range entry.value.TalentPanelMods {
+				m[k] = v
+			}
+			cloned.TalentPanelMods = m
+		}
+		return cloned, nil
+	}
+	return buildOperatorOutUncached(r, covered, healMode, nil)
+}
+
+func buildOperatorOutUncached(r DeployRow, covered map[string]int, healMode string, inputs *buildInputs) (OperatorOut, error) {
 	e := r.Entry
 	trust := 0.0
 	if e.Trust != nil {
@@ -1567,4 +1632,3 @@ func BuildOperatorsFor(planPath, rosterPath, healMode string) (*OperatorsBundle,
 	return BuildOperators(plan, rs, st,
 		OperatorsParams{Plan: planPath, Roster: rosterPath, HealMode: healMode})
 }
-

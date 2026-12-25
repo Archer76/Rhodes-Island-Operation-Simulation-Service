@@ -200,6 +200,30 @@ func buildSimSpecFromQueryWithInputs(level, path string, raw json.RawMessage, m 
 	}
 	//: 把自造的规格**序列化一次再解进 `Spec`**：这一步同时是「生产者造的东西，
 	//: 消费者收得下吗」的检查（字段名／类型漂了会当场失败，而不是跑出别的结果）。
+	//: 当共享 `inputs` 时，同一关卡的 `Spawns` 不随计划变化，缓存其 wire 解码结果，
+	//: 避免每次候选评估重复把数十只敌人的原始 JSON 编解码一遍。
+	var cachedSpawns []SpawnSpec
+	useCachedSpawns := inputs != nil && len(out.Spec.Spawns) > 0
+	if useCachedSpawns {
+		inputs.spawnSpecsOnce.Do(func() {
+			sb, serr := json.Marshal(out.Spec.Spawns)
+			if serr != nil {
+				inputs.spawnSpecsErr = serr
+				return
+			}
+			var decoded []SpawnSpec
+			if serr := json.Unmarshal(sb, &decoded); serr != nil {
+				inputs.spawnSpecsErr = serr
+				return
+			}
+			inputs.spawnSpecsVal = decoded
+		})
+		if inputs.spawnSpecsErr != nil {
+			return nil, echo, out.Spec.Unsupported, fmt.Errorf("自造规格 spawns 编解码失败：%v", inputs.spawnSpecsErr)
+		}
+		cachedSpawns = inputs.spawnSpecsVal
+		out.Spec.Spawns = []map[string]any{}
+	}
 	blob, err := json.Marshal(out.Spec)
 	if err != nil {
 		return nil, echo, out.Spec.Unsupported, fmt.Errorf("自造规格序列化失败：%v", err)
@@ -208,6 +232,10 @@ func buildSimSpecFromQueryWithInputs(level, path string, raw json.RawMessage, m 
 	if err := json.Unmarshal(blob, &spec); err != nil {
 		return nil, echo, out.Spec.Unsupported, fmt.Errorf(
 			"自造规格消费者（wire.Spec）收不下：%v", err)
+	}
+	if useCachedSpawns {
+		spec.Spawns = make([]SpawnSpec, len(cachedSpawns))
+		copy(spec.Spawns, cachedSpawns)
 	}
 	//: ★ 约束 4：**跑之前**的那道断言。规格若是在跑过之后取的，`life` 会是 0，
 	//: 而那份规格在 `runSim` 里表现为「一帧不跑就判负」——这里当场拦住并说清原因。

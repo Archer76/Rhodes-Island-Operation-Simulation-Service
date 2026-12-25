@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"strings"
+	"sync"
 
 	"rios-sim/num"
 )
@@ -104,6 +106,14 @@ func buildDispEnv(ctx *simCtx) *dispEnv {
 	return env
 }
 
+type hydratedEnemyMeta struct {
+	hasWeight bool
+	weight    float64
+	imm       map[string]bool
+}
+
+var hydratedEnemyMetaCache sync.Map // key: string(concatenated RawSources) -> *hydratedEnemyMeta
+
 // hydrateEnemyWeightAndImmunities 在生产规格仅透传 RawSources、未显式携带 Weight/Immunities 时，
 // 按 enemy.go 同源逐层合并口径补全重量（massLevel）与位移免疫字段。
 func hydrateEnemyWeightAndImmunities(spec *SpawnSpec) {
@@ -115,32 +125,45 @@ func hydrateEnemyWeightAndImmunities(spec *SpawnSpec) {
 	if !needWeight && !needImm {
 		return
 	}
-	mergedWeight := (*float64)(nil)
-	mergedImm := map[string]bool{}
-	immKeys := append(append([]string{}, immuneFields...), "shiftImmune", "unbalanced", "unbalancedImmune")
+	var kb strings.Builder
+	totalLen := len(spec.RawSources)
 	for _, layer := range spec.RawSources {
-		if len(layer.Raw) == 0 {
-			continue
-		}
-		var ed map[string]json.RawMessage
-		if err := json.Unmarshal(layer.Raw, &ed); err != nil {
-			continue
-		}
-		var attrs map[string]json.RawMessage
-		if a, ok := ed["attributes"]; ok && len(a) > 0 {
-			_ = json.Unmarshal(a, &attrs)
-		}
-		if len(attrs) == 0 {
-			continue
-		}
-		if needWeight {
+		totalLen += len(layer.Raw)
+	}
+	kb.Grow(totalLen)
+	for _, layer := range spec.RawSources {
+		kb.Write(layer.Raw)
+		kb.WriteByte(0)
+	}
+	cacheKey := kb.String()
+
+	var meta *hydratedEnemyMeta
+	if cached, ok := hydratedEnemyMetaCache.Load(cacheKey); ok {
+		meta = cached.(*hydratedEnemyMeta)
+	} else {
+		mergedWeight := (*float64)(nil)
+		mergedImm := map[string]bool{}
+		immKeys := append(append([]string{}, immuneFields...), "shiftImmune", "unbalanced", "unbalancedImmune")
+		for _, layer := range spec.RawSources {
+			if len(layer.Raw) == 0 {
+				continue
+			}
+			var ed map[string]json.RawMessage
+			if err := json.Unmarshal(layer.Raw, &ed); err != nil {
+				continue
+			}
+			var attrs map[string]json.RawMessage
+			if a, ok := ed["attributes"]; ok && len(a) > 0 {
+				_ = json.Unmarshal(a, &attrs)
+			}
+			if len(attrs) == 0 {
+				continue
+			}
 			if v, ok := unwrapCell(attrs["massLevel"]); ok {
 				if f := asFloat(v); f != nil {
 					mergedWeight = f
 				}
 			}
-		}
-		if needImm {
 			for _, k := range immKeys {
 				if v, ok := unwrapCell(attrs[k]); ok {
 					if b, ok := asBool(v); ok {
@@ -149,12 +172,25 @@ func hydrateEnemyWeightAndImmunities(spec *SpawnSpec) {
 				}
 			}
 		}
+		meta = &hydratedEnemyMeta{}
+		if mergedWeight != nil {
+			meta.hasWeight = true
+			meta.weight = *mergedWeight
+		}
+		if len(mergedImm) > 0 {
+			meta.imm = mergedImm
+		}
+		hydratedEnemyMetaCache.Store(cacheKey, meta)
 	}
-	if needWeight && mergedWeight != nil {
-		spec.Weight = *mergedWeight
+	if needWeight && meta.hasWeight {
+		spec.Weight = meta.weight
 	}
-	if needImm && len(mergedImm) > 0 {
-		spec.Immunities = mergedImm
+	if needImm && len(meta.imm) > 0 {
+		copied := make(map[string]bool, len(meta.imm))
+		for k, v := range meta.imm {
+			copied[k] = v
+		}
+		spec.Immunities = copied
 	}
 }
 

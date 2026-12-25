@@ -642,6 +642,12 @@ func BuildSpecFull(level, path string, q BuildSpecQuery) (BuildSpecOut, error) {
 // （拼错、忘了去 omitempty、字段名重复）只有真序列化一次才看得见——
 // 而它的症状恰好是「键集账说我造了、消费者读不到」。
 func fullSpecMissingKeys(s FullSpec) ([]string, error) {
+	// Spawns carries megabytes of per-enemy RawSources JSON; only the top-level
+	// "spawns" key presence is checked here, so substitute an empty slice when
+	// non-nil to avoid serializing the full wave table twice per candidate.
+	if s.Spawns != nil {
+		s.Spawns = []map[string]any{}
+	}
 	raw, err := json.Marshal(s)
 	if err != nil {
 		return nil, fmt.Errorf("规格序列化失败：%v", err)

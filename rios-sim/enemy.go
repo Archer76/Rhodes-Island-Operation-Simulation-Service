@@ -33,6 +33,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 )
 
 // attrFields 是 `enemyData.attributes` 里要参与合并的数值字段（`enemy.py:24-29`）。
@@ -193,10 +194,34 @@ func asAny(raw json.RawMessage) any {
 	return v
 }
 
-// LoadEnemyLibrary 读 `enemy_database.json` 并逐档合并。
+type enemyLibraryCacheEntry struct {
+	size    int64
+	modNano int64
+	lib     *EnemyLibrary
+}
+
+var (
+	enemyLibraryCacheMu sync.Mutex
+	enemyLibraryCache   = map[string]enemyLibraryCacheEntry{}
+)
+
+// LoadEnemyLibrary 读 `enemy_database.json` 并逐档合并（大文件按路径+size+mtime 缓存只读结果，小测试文件不缓存）。
 func LoadEnemyLibrary() (*EnemyLibrary, error) {
 	p := filepath.Join(DataRoot(), "map.ark-nights.com", "levels", "enemydata",
 		"enemy_database.json")
+	var statSize, statModNano int64
+	canCache := false
+	if fi, serr := os.Stat(p); serr == nil && fi.Size() > 64*1024 {
+		statSize = fi.Size()
+		statModNano = fi.ModTime().UnixNano()
+		canCache = true
+		enemyLibraryCacheMu.Lock()
+		if cached, ok := enemyLibraryCache[p]; ok && cached.size == statSize && cached.modNano == statModNano {
+			enemyLibraryCacheMu.Unlock()
+			return cached.lib, nil
+		}
+		enemyLibraryCacheMu.Unlock()
+	}
 	blob, err := os.ReadFile(p)
 	if err != nil {
 		return nil, fmt.Errorf("读敌人库失败（%s）：%w", p, err)
@@ -288,24 +313,24 @@ func LoadEnemyLibrary() (*EnemyLibrary, error) {
 				EnemyID:    e.Key, Level: lv,
 				// ⚠ 名字**不参与合并**：原版读的是**当前档**的 `enemyData.name`
 				// （`enemy.py:967`），不是逐档累积的那个。下面再取一次。
-				Name:             "",
-				MaxHP:            asFloat(merged["maxHp"]),
-				Atk:              asFloat(merged["atk"]),
-				Defense:          asFloat(merged["def"]),
-				MagicRes:         asFloat(merged["magicResistance"]),
-				MoveSpeed:        asFloat(merged["moveSpeed"]),
-				AttackSpeed:      asFloat(merged["attackSpeed"]),
-				BaseAttackTime:   asFloat(merged["baseAttackTime"]),
-				Weight:           asFloat(merged["massLevel"]),
-				LifePointReduce:  asFloat(merged["lifePointReduce"]),
+				Name:               "",
+				MaxHP:              asFloat(merged["maxHp"]),
+				Atk:                asFloat(merged["atk"]),
+				Defense:            asFloat(merged["def"]),
+				MagicRes:           asFloat(merged["magicResistance"]),
+				MoveSpeed:          asFloat(merged["moveSpeed"]),
+				AttackSpeed:        asFloat(merged["attackSpeed"]),
+				BaseAttackTime:     asFloat(merged["baseAttackTime"]),
+				Weight:             asFloat(merged["massLevel"]),
+				LifePointReduce:    asFloat(merged["lifePointReduce"]),
 				RangeRadius:        asFloat(merged["rangeRadius"]),
 				HPRecovery:         asFloat(merged["hpRecoveryPerSec"]),
 				EpDamageResistance: asFloat(merged["epDamageResistance"]),
 				EpResistance:       asFloat(merged["epResistance"]),
 				LevelType:          asAny(merged["levelType"]),
-				Immunities:       map[string]bool{},
-				TalentBlackboard: map[string]any{},
-				Skills:           []any{},
+				Immunities:         map[string]bool{},
+				TalentBlackboard:   map[string]any{},
+				Skills:             []any{},
 			}
 			for _, f := range immuneFields {
 				b, _ := asBool(merged[f])
@@ -342,6 +367,11 @@ func LoadEnemyLibrary() (*EnemyLibrary, error) {
 			levels[lv] = st
 		}
 		lib.ByKey[e.Key] = levels
+	}
+	if canCache {
+		enemyLibraryCacheMu.Lock()
+		enemyLibraryCache[p] = enemyLibraryCacheEntry{size: statSize, modNano: statModNano, lib: lib}
+		enemyLibraryCacheMu.Unlock()
 	}
 	return lib, nil
 }
