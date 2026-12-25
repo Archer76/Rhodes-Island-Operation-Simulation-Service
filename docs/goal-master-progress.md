@@ -6,9 +6,9 @@
 
 | Track | Total | Completed | Remaining | Progress |
 | --- | ---: | ---: | ---: | ---: |
-| Obtainable Operators (Strict 3-Layer Zero-Gap Audit) | 443 | 100 (`registeredZeroGap=98`, `zeroGapUnregistered=2`, verified 2026-12-25) | 343 | 22.57% |
+| Obtainable Operators (Strict 3-Layer Zero-Gap Audit) | 443 | 108 (`registeredZeroGap=106`, `zeroGapUnregistered=2`, verified 2026-12-25) | 335 | 24.38% |
 | Obtainable Operators (Wave Declarative + Engine Guard) | 443 | 437 (`talent_dodge` deterministic RNG landed; +Spot/Hoshiguma) | 6 | 98.65% |
-| Official Activities (Stage Packs + Mechs) | 79 | 79 / 79 (100% packed + plugin registered; 7 deep-audited + 72 boss/reborn framework) | 0 | 100.00% |
+| Official Activities (Stage Packs + Mechs) | 79 | 79 / 79 (100% packed + plugin registered; 8 deep-audited + 71 boss/reborn framework) | 0 | 100.00% |
 | Official Activity Stage Entries (JSON Ready) | 2143 | 2143 / 2143 packed & loadable | 0 | 100.00% |
 
 ### Operator Breakdown by Rarity
@@ -40,7 +40,7 @@
 | #4 | 2026-09-03 | `act54side` | 月行水上 | 25 | — | “死志的凝结” | `[x]` done (`enemy_act54side.go`) |
 | #5 | 2026-07-31 | `act53side` | 直到大地变成一颗酸橙 | 37 | — | “酣睡飞行员” | `[x]` done (`enemy_act53side.go`) |
 | #6 | 2026-07-09 | `act21mini` | 丛林症结 | 18 | — | “行星碎屑”, “唤醒” | `[x]` done (`enemy_act21mini.go`) |
-| #7 | 2026-05-31 | `act50side` | 泡影苍霆 | 27 | `env_008_lightning_ally_enemy`, `env_039_act50side` | “异兽”熔火蜗, “雷之主”, 巨翼兽, 香草翼兽 | `[ ]` queued |
+| #7 | 2026-05-31 | `act50side` | 泡影苍霆 | 27 | `env_008_lightning_ally_enemy`, `env_039_act50side` | “异兽”熔火蜗, “雷之主”, 巨翼兽, 香草翼兽 | `[x]` done (`enemy_act50side.go`) |
 | #8 | 2026-04-30 | `act4mainss` | 第十七章　相变临界 | 36 | `env_v073_mainline17_boss_ctrl`, `env_v073_mainline17_ctrl` | AMa-10, AMa-10异构体, “终始” | `[ ]` queued |
 
 ### Wave 1 Operators (Newest Unimplemented, Starting with `char_4152_morphs`)
