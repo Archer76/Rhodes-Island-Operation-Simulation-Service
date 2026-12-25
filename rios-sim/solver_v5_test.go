@@ -435,3 +435,92 @@ func TestComputeEnemyThreatAndAntiLeakSlot(t *testing.T) {
 		t.Fatalf("expected anti-leak slot to preserve branch delaying first leak to 88.6s")
 	}
 }
+
+func TestSelectDiverseBeamV5_PreservesVanguardAtDepth4(t *testing.T) {
+	roles := map[string]opRoleInfo{
+		"圣聆初雪": {Profession: "CASTER", DeployCost: 22},
+		"星熊":   {Profession: "TANK", IsSupport: true, IsMelee: true, DeployCost: 23},
+		"乌啾":   {Profession: "MEDIC", IsSupport: true, DeployCost: 18},
+		"泥岩":   {Profession: "TANK", IsMelee: true, DeployCost: 36},
+		"桃金娘":  {Profession: "PIONEER", IsVanguard: true, IsMelee: true, DeployCost: 10},
+	}
+	mkDepth4 := func(head string, posX int, kills int) scoredState {
+		v := &Verdict{Won: false, Life: 0, Leaks: 3, Kills: kills, OperatorDeaths: 1, Elapsed: 120}
+		return scoredState{
+			key: rankOf(v),
+			state: []CandidateRow{
+				{Operator: head, Position: [2]int{posX, 1}, Direction: "Left", Skill: 1},
+				{Operator: "星熊", Position: [2]int{9, 1}, Direction: "Left", Skill: 2},
+				{Operator: "乌啾", Position: [2]int{7, 2}, Direction: "Right", Skill: 1},
+				{Operator: "泥岩", Position: [2]int{8, 1}, Direction: "Left", Skill: 3},
+			},
+			v: v,
+		}
+	}
+	uniq := []scoredState{
+		mkDepth4("圣聆初雪", 5, 30),
+		mkDepth4("圣聆初雪", 4, 29),
+		mkDepth4("圣聆初雪", 3, 28),
+		mkDepth4("圣聆初雪", 2, 27),
+		mkDepth4("桃金娘", 10, 22), // 深度 4 的先锋开局分支
+	}
+	got := selectDiverseBeamV5(uniq, 4, roles, nil)
+	hasVG := false
+	for _, s := range got {
+		if len(s.state) == 4 && roles[s.state[0].Operator].IsVanguard {
+			hasVG = true
+			break
+		}
+	}
+	if !hasVG {
+		t.Fatalf("expected vanguard opener preserved at depth 4")
+	}
+}
+
+func TestOneOptLNSCandidates_RelocatesRapidDeathIntoMedicCover(t *testing.T) {
+	st := &Stage{LevelID: "test_h14_4"}
+	roles := map[string]opRoleInfo{
+		"乌啾": {Profession: "MEDIC", IsSupport: true, DeployCost: 18},
+		"望":  {Profession: "CASTER", DeployCost: 23},
+	}
+	seedV := &Verdict{
+		Won:            false,
+		Life:           0,
+		Leaks:          1,
+		OperatorDeaths: 1,
+		Events: []Event{
+			{T: 54.0, Kind: "deploy", Who: "乌啾"},
+			{T: 121.0, Kind: "deploy", Who: "望"},
+			{T: 125.0, Kind: "death", Who: "望（承受 1630 伤害）"},
+		},
+	}
+	seed := scoredState{
+		key: rankOf(seedV),
+		state: []CandidateRow{
+			{Operator: "乌啾", Position: [2]int{7, 2}, Direction: "Right", Skill: 1},
+			{Operator: "望", Position: [2]int{7, 4}, Direction: "Right", Skill: 3},
+		},
+		v: seedV,
+	}
+	allyPool := &allyCoveragePool{
+		entries: []allyCoverageEntry{
+			{
+				cand:      CandidateRow{Operator: "乌啾", Position: [2]int{7, 2}, Direction: "Right", Skill: 1},
+				coverSet:  map[[2]int]bool{{7, 2}: true, {8, 2}: true, {9, 2}: true, {8, 1}: true},
+				allyTiles: 4,
+				isMedic:   true,
+			},
+		},
+	}
+	baseCands := []CandidateRow{
+		{Operator: "望", Position: [2]int{5, 5}, Direction: "Right", Skill: 3, Dwell: 9.0},
+		{Operator: "望", Position: [2]int{8, 2}, Direction: "Right", Skill: 3, Dwell: 5.0},
+	}
+	cands := buildOneOptLNSCandidates(st, seed, baseCands, nil, roles, nil, allyPool, nil, nil, 6)
+	if len(cands) == 0 {
+		t.Fatalf("expected 1-opt relocation candidates")
+	}
+	if cands[0].state[1].Operator != "望" || cands[0].state[1].Position != [2]int{8, 2} {
+		t.Fatalf("expected rapid-death op 望 relocated first into active medic cover [8,2], got %+v (label=%q)", cands[0].state[1].Position, cands[0].label)
+	}
+}

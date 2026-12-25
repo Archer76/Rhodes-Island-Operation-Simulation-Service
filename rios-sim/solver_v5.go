@@ -28,7 +28,7 @@ import (
 //        - 邻域 D：保留 v3 条件撤退与再部署拦截
 
 // selectDiverseBeamV5 在 selectSurvivalDiverseBeam 基础上增加：
-//  1. 浅层（depth <= 2）独立先锋开局槽；
+//  1. 浅中层（depth <= 4）独立先锋开局槽（防止产费先手在中层被短视剪枝洗光）；
 //  2. 首漏推迟 / 低漏怪威胁槽（专治多路图「全堆小怪路刷击杀、放任漏怪路扣光生命」的短视骗分）；
 //  3. 低阵亡长存槽（在高压全崩时保留撑得久且少漏高威胁敌人的分支）。
 func selectDiverseBeamV5(uniq []scoredState, beam int, roles map[string]opRoleInfo, leakIdx *leakRouteIndex) []scoredState {
@@ -41,18 +41,25 @@ func selectDiverseBeamV5(uniq []scoredState, beam int, roles map[string]opRoleIn
 		inSelected[stateOrderAwareDedupeKey(s.state)] = true
 	}
 
-	// 1) 浅层（depth <= 2）独立先锋开局保护：若候选里有先锋但 Beam 里无先锋开局，保留最佳先锋开局
+	// 1) 浅中层（depth <= 4）独立先锋开局保护：若候选里有先锋但 Beam 里无先锋开局，保留最佳先锋开局
 	depth := len(selected[0].state)
 	vanguardSlot := -1
-	if depth <= 2 && beam >= 4 {
-		hasVanguardHead := false
-		for _, s := range selected {
+	if depth <= 4 && beam >= 4 {
+		vgCount := 0
+		vgIdx := -1
+		for i, s := range selected {
 			if len(s.state) > 0 && roles[s.state[0].Operator].IsVanguard {
-				hasVanguardHead = true
-				break
+				vgCount++
+				if vgIdx < 0 {
+					vgIdx = i
+				}
 			}
 		}
-		if !hasVanguardHead {
+		if vgCount == 1 && vgIdx > 0 {
+			// Beam 内仅有 1 个非首位先锋开局分支时，标记为受保护槽位，避免被后续多样性槽覆盖
+			vanguardSlot = vgIdx
+		}
+		if vgCount == 0 {
 			slotIdx := beam - 1
 			if selected[beam-1].v != nil && selected[0].v != nil && selected[beam-1].v.OperatorDeaths < selected[0].v.OperatorDeaths {
 				slotIdx = beam - 2
@@ -125,16 +132,21 @@ func selectDiverseBeamV5(uniq []scoredState, beam int, roles map[string]opRoleIn
 				bestLeakIdx = i
 			}
 		}
+		usedAntiLeakSlot := -1
 		if bestLeakIdx >= 0 && starsOf(selected[antiLeakSlot].v) < 3 {
 			selected[antiLeakSlot] = uniq[bestLeakIdx]
 			inSelected[stateOrderAwareDedupeKey(uniq[bestLeakIdx].state)] = true
+			usedAntiLeakSlot = antiLeakSlot
 		}
 
-		// 2b) 低阵亡长存槽（选不与 vanguardSlot / antiLeakSlot 冲突的槽位，至少保留 selected[0] 不动）
+		// 2b) 低阵亡长存槽（选不与 vanguardSlot / usedAntiLeakSlot 冲突的槽位，至少保留 selected[0] 不动）
 		if minDeaths > 0 {
 			survSlot := beam - 2
-			if survSlot == antiLeakSlot || survSlot == vanguardSlot {
-				survSlot = beam - 3
+			if survSlot == usedAntiLeakSlot || survSlot == vanguardSlot {
+				survSlot = beam - 1
+				if survSlot == usedAntiLeakSlot || survSlot == vanguardSlot {
+					survSlot = beam - 3
+				}
 			}
 			if survSlot >= 1 && starsOf(selected[survSlot].v) < 3 {
 				bestIdx := -1
@@ -1029,7 +1041,33 @@ func buildOneOptLNSCandidates(
 	}
 	facts := extractVerdictFacts(seed.v)
 
-	// 按优先级排定待替换的干员下标：阵亡干员 > 医疗/重装 > 其余干员
+	// 识别落地 15s 内暴毙的干员（多为落位脱离医疗覆盖区），优先迁移至队内医疗覆盖格
+	rapidDeath := make(map[string]bool)
+	for op, dt := range facts.deathTime {
+		if depT, ok := facts.deployTime[op]; ok && dt-depT <= 15.0 {
+			rapidDeath[op] = true
+		}
+	}
+
+	// 计算当前已部署医疗干员的真实治疗覆盖格集合
+	activeMedicCover := make(map[[2]int]bool)
+	if allyPool != nil {
+		for _, c := range seed.state {
+			if roles[c.Operator].Profession != "MEDIC" {
+				continue
+			}
+			for _, e := range allyPool.entries {
+				if e.cand.Operator == c.Operator && e.cand.Position == c.Position && e.cand.Direction == c.Direction {
+					for p := range e.coverSet {
+						activeMedicCover[p] = true
+					}
+					break
+				}
+			}
+		}
+	}
+
+	// 按优先级排定待替换的干员下标：速亡干员 > 普通阵亡干员 > 医疗/重装 > 其余干员
 	idxs := make([]int, n)
 	for i := range idxs {
 		idxs[i] = i
@@ -1037,6 +1075,10 @@ func buildOneOptLNSCandidates(
 	sort.SliceStable(idxs, func(a, b int) bool {
 		ia, ib := idxs[a], idxs[b]
 		opA, opB := seed.state[ia].Operator, seed.state[ib].Operator
+		rdA, rdB := rapidDeath[opA], rapidDeath[opB]
+		if rdA != rdB {
+			return rdA
+		}
 		_, diedA := facts.deathTime[opA]
 		_, diedB := facts.deathTime[opB]
 		if diedA != diedB {
@@ -1138,11 +1180,76 @@ func buildOneOptLNSCandidates(
 			out = append(out, tacticalCandidate{label: label, state: next, plan: p})
 		}
 
-		// B) 切换站位/朝向：若有漏怪，优先试漏怪路径反查拦截位（最多 2 个），再试常规池（合计最多 4 个）
+		// B) 切换站位/朝向：
+		//   B1) 若该干员在医疗覆盖外阵亡（尤其落地 <=15s 速亡），优先将其迁移到已部署医疗的真实覆盖格内
 		triedPos := 0
+		_, diedCur := facts.deathTime[cur.Operator]
+		if diedCur && roles[cur.Operator].Profession != "MEDIC" && len(activeMedicCover) > 0 && !activeMedicCover[cur.Position] {
+			safeLimit := 2
+			if rapidDeath[cur.Operator] {
+				safeLimit = 3
+			}
+			safeCands := make([]CandidateRow, 0, 8)
+			seenSafe := make(map[string]bool)
+			pushSafe := func(c CandidateRow) {
+				if usedPos[c.Position] || !activeMedicCover[c.Position] {
+					return
+				}
+				if c.Position == cur.Position && c.Direction == cur.Direction && c.Skill == cur.Skill {
+					return
+				}
+				pk := fmt.Sprintf("%d,%d:%s:s%d", c.Position[0], c.Position[1], c.Direction, c.Skill)
+				if seenSafe[pk] {
+					return
+				}
+				seenSafe[pk] = true
+				safeCands = append(safeCands, c)
+			}
+			for _, cand := range byOp[cur.Operator] {
+				pushSafe(cand)
+			}
+			if leakIdx != nil {
+				for _, e := range leakIdx.entries {
+					if e.cand.Operator == cur.Operator {
+						cCopy := e.cand
+						if cCopy.Skill == 0 {
+							cCopy.Skill = cur.Skill
+							cCopy.Mastery = cur.Mastery
+							cCopy.SkillLevel = cur.SkillLevel
+						}
+						pushSafe(cCopy)
+					}
+				}
+			}
+			sort.SliceStable(safeCands, func(i, j int) bool {
+				if safeCands[i].Dwell != safeCands[j].Dwell {
+					return safeCands[i].Dwell > safeCands[j].Dwell
+				}
+				return len(safeCands[i].Cells) > len(safeCands[j].Cells)
+			})
+			for _, cand := range safeCands {
+				if len(out) >= maxOut || triedPos >= safeLimit {
+					break
+				}
+				next := append([]CandidateRow(nil), seed.state...)
+				next[idx] = cand
+				k := exactOrderSig(next)
+				if seenState[k] {
+					continue
+				}
+				seenState[k] = true
+				p := planFromState(st.LevelID, next, roster)
+				label := fmt.Sprintf("1-opt保活 %s -> %v%s", cur.Operator, cand.Position, cand.Direction)
+				p.Title = fmt.Sprintf("%d 人（%s）", n, label)
+				out = append(out, tacticalCandidate{label: label, state: next, plan: p})
+				triedPos++
+			}
+		}
+		//   B2) 若有漏怪，优先试漏怪路径反查拦截位（最多 2 个），再试常规池（合计最多 4 个）
 		if leakIdx != nil && seed.v.Leaks > 0 {
+			interceptTried := 0
 			for _, cand := range leakIdx.findInterceptCandidates(seed, roles, nil, usedPos, cur.Operator, 2, 2) {
-				if len(out) >= maxOut || triedPos >= 2 {
+				if len(out) >= maxOut || interceptTried >= 2 || triedPos >= 4 {
 					break
 				}
 				if cand.Position == cur.Position && cand.Direction == cur.Direction && cand.Skill == cur.Skill {
@@ -1159,6 +1266,7 @@ func buildOneOptLNSCandidates(
 				label := fmt.Sprintf("1-opt拦截 %s -> %v%s", cur.Operator, cand.Position, cand.Direction)
 				p.Title = fmt.Sprintf("%d 人（%s）", n, label)
 				out = append(out, tacticalCandidate{label: label, state: next, plan: p})
+				interceptTried++
 				triedPos++
 			}
 		}
