@@ -8,17 +8,6 @@ import (
 func init() {
 	for _, d := range []declarativePluginOp{
 		{
-			charID: "char_4219_yukari", name: "岳羽由加莉", sourceKey: "yukari_4219_source", instantS1: true, instantS2: true,
-			claim: PluginClaimSpec{
-				AllowedModules: map[string]bool{},
-				TalentKeys:     map[string]bool{"heal_scale": true, "max_target": true},
-				SkillKeys: map[int]map[string]bool{
-					1: map[string]bool{"final_atk_scale": true, "levitate": true, "multi_atk_scale": true},
-					2: map[string]bool{"damage_up": true, "duration": true, "max_target": true},
-				},
-			},
-		},
-		{
 			charID: "char_4237_jcinta", name: "嘉辛塔", sourceKey: "jcinta_4237_source",
 			claim: PluginClaimSpec{
 				AllowedModules: map[string]bool{},

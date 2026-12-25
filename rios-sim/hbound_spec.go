@@ -473,7 +473,7 @@ func (hboundHandler) Tick(ops []*operator, enemies []*enemy, dt, t float64, _ *S
 							verdict.DamageDealt += heavyDealt
 						}
 					}
-					if !e.alive() && !e.pendingReborn() && e.deathTime == 0 {
+					if !e.alive() && !e.pendingReborn() && e.deathTime < 0 {
 						e.deathTime = t
 						if verdict != nil {
 							verdict.Events = append(verdict.Events, Event{
