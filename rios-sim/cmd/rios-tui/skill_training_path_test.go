@@ -10,11 +10,10 @@ import (
 
 func TestTrainingParentDataRootMatchesEngine(t *testing.T) {
 	// The UI may run with arbitrary cwd; RIOS_DB is already resolved to eng/data.
-	repo, err := filepath.Abs(filepath.Join("..", "..", ".."))
+	realRoot, err := filepath.Abs(findRepoDataDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	realRoot := filepath.Join(repo, "data")
 	t.Setenv("RIOS_DB", realRoot)
 	t.Setenv("RIOS_DATA", filepath.Join(t.TempDir(), "wrong"))
 	cwd, err := os.Getwd()

@@ -253,6 +253,7 @@ func TestHPASPDRegenDrainAndNewDeployment(t *testing.T) {
 	}
 }
 func TestHPASPDSourceMutationsAndProductionRefusal(t *testing.T) {
+	useGenericMechanismAudit(t, "char_4037_demetr")
 	chdirRepoRootForData(t)
 	parts, err := moduleParts("uniequip_002_demetr", 1)
 	if err != nil {

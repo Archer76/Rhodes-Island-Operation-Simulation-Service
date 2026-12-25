@@ -82,7 +82,7 @@ func TestMainVictoriaStageMatcher(t *testing.T) {
 
 func TestMainVictoriaPackLoading(t *testing.T) {
 	chdirRepoRootForData(t)
-	dbRoot := filepath.Join(".", "data")
+	dbRoot := stagePackTestDir("data")
 	enemyLib, err := LoadPureEnemyLibrary(filepath.Join(dbRoot, "enemydb_pure.sqlite"))
 	if err != nil {
 		t.Fatalf("LoadPureEnemyLibrary: %v", err)

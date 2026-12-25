@@ -83,6 +83,8 @@ func TestImplementedOperatorsBuildZeroPlaceholders(t *testing.T) {
 		} `json:"skills"`
 	}
 
+	// Reuse the immutable stage and enemy data across operator loadouts.
+	inputs := newBuildInputs("main_01-07", "", "")
 	for _, op := range ops {
 		rawChar, ok := charTbl[op.charID]
 		if !ok || len(rawChar) == 0 {
@@ -142,6 +144,7 @@ func TestImplementedOperatorsBuildZeroPlaceholders(t *testing.T) {
 					"deploys": []map[string]any{deploy},
 				})
 				built, err := BuildSpecFull("main_01-07", "", BuildSpecQuery{
+					inputs:      inputs,
 					Plan:        planBytes,
 					Roster:      json.RawMessage(fmt.Sprintf("%q", rosterPath)),
 					AllowSkills: slot > 0,

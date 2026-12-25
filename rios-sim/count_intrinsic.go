@@ -36,14 +36,18 @@ func intrinsicForSpawn(s SpawnSpec) *IntrinsicCountVisibility {
 	return intrinsicCountSource(&EnemyStats{EnemyID: s.EnemyID, Level: s.Level, RawSources: s.RawSources})
 }
 func intrinsicCountSource(s *EnemyStats) *IntrinsicCountVisibility {
+	// The third digest for each enemy adds only attributes.isolateImmune
+	// (m_defined=false, m_value=false) to the second database record.
 	hashes := map[string][]string{
 		"enemy_1019_jshoot": {
 			"4eef8a801346d5c8eec0765dcb648c14de2531f5adfe8395b5760c90b0e23a77",
 			"12312b44341ae4947b6a12f52bad1baf9ca39973b15f1247cefce08c34b01a37",
+			"135e9dea644fe5dd1f2c51c32c7e3944409ea2a70a134eee588e7bb52f151c7f",
 		},
 		"enemy_1019_jshoot_2": {
 			"97d0c36585be6ad04f53ed1378150ffe7dd3986f8e7f99d56a0f3dad9804376f",
 			"49cc80903a5550635c0990f8646331229a339d945ddee8233ee22931b1a89286",
+			"bc21e22ebfed9163b6367fd2a06e461d18b6620f03b096fe1073c60bc302b541",
 		},
 	}
 	wants := hashes[s.EnemyID]

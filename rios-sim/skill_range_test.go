@@ -119,6 +119,7 @@ func TestSkillRangeProductionHealingAndUnsupported(t *testing.T) {
 	if len(pickHeals(op, []*operator{ally}, 1)) != 0 {
 		t.Fatal("expired range persisted")
 	}
+	useGenericMechanismAudit(t, "char_109_fmout")
 	roster = writeTempRoster(t, `[{"name":"远山","charId":"char_109_fmout","elite":1,"level":1,"potential":1}]`)
 	plan = json.RawMessage(`{"stage":"main_01-07","deploys":[{"operator":"远山","position":[3,5],"direction":"Up","skill":2}]}`)
 	built, err = BuildSpecFull("main_01-07", "", BuildSpecQuery{Plan: plan, Roster: json.RawMessage(`"` + strings.ReplaceAll(roster, `\`, `\\`) + `"`), AllowSkills: true})
@@ -190,6 +191,7 @@ func TestSkillRangeInfiniteAutoProductionDamage(t *testing.T) {
 	if verdict == nil || err != nil {
 		t.Fatalf("E0 production rejected %v", err)
 	}
+	useGenericMechanismAudit(t, "char_1014_nearl2")
 	roster = writeTempRoster(t, `[{"name":"耀骑士临光","charId":"char_1014_nearl2","elite":1,"level":1,"potential":1}]`)
 	built, err = BuildSpecFull("main_01-07", "", BuildSpecQuery{Plan: plan, Roster: json.RawMessage(`"` + strings.ReplaceAll(roster, `\`, `\\`) + `"`), AllowSkills: true})
 	if err != nil {

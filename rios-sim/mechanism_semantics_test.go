@@ -238,6 +238,7 @@ func TestMechanismSemanticSlotTokenProduction(t *testing.T) {
 }
 
 func TestMechanismSemanticTalentProduction(t *testing.T) {
+	useGenericMechanismAudit(t, "char_4215_buddy")
 	chdirRepoRootForData(t)
 	roster := writeTempRoster(t, `[{"name":"罗德岛隐秘队","charId":"char_4215_buddy","elite":0,"level":1,"potential":1}]`)
 	plan := json.RawMessage(`{"stage":"main_01-07","deploys":[{"operator":"罗德岛隐秘队","position":[3,2],"direction":"Up","skill":0}]}`)
@@ -262,9 +263,11 @@ func TestMechanismSemanticTalentProduction(t *testing.T) {
 	if v != nil || !errors.As(err, &incomplete) {
 		t.Fatalf("talent produced verdict %v/%v", v, err)
 	}
+	requireSemanticGap(t, incomplete.Placeholders, "talent.summon_entity", "talent:0:0")
 }
 
 func TestMechanismSemanticTraitSelectionAndProduction(t *testing.T) {
+	useGenericMechanismAudit(t, "char_4124_iana")
 	chdirRepoRootForData(t)
 	gaps, err := traitMechanismGaps("char_369_bena", "贝娜", 2, 1, 1)
 	if err != nil {

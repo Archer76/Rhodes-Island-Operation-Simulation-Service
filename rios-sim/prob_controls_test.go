@@ -92,6 +92,7 @@ func TestDataDrivenExemptionControls(t *testing.T) {
 		t.Fatal("同 seed 下克洛丝判决不确定")
 	}
 
+	useGenericMechanismAudit(t, "char_196_sunbr")
 	// --- 2. 负对照：古米（未闭合键 stun）---
 	runGummy := func() error {
 		row := DeployRow{
@@ -134,6 +135,7 @@ func TestDataDrivenExemptionControls(t *testing.T) {
 	}
 
 	// --- 3. 负对照：槐琥（未闭合键 force）---
+	useGenericMechanismAudit(t, "char_243_waaifu")
 	runWaaiFu := func() error {
 		row := DeployRow{
 			Skill: 1, SkillLevel: 7, PlanIdx: 0,
@@ -174,6 +176,7 @@ func TestDataDrivenExemptionControls(t *testing.T) {
 	}
 
 	// --- 4. 边界（按天赋而非按干员放行）：艾拉 ---
+	useGenericMechanismAudit(t, "char_4123_ela")
 	runEla := func() error {
 		row := DeployRow{
 			Skill: 1, SkillLevel: 7, PlanIdx: 0,

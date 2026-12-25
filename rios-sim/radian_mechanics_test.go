@@ -122,6 +122,7 @@ func TestRadianGapGateAndUnknownKeyAudit(t *testing.T) {
 	}
 
 	// 负对照：未接入 M-X1 的其他召唤师（如麦哲伦）仍必须被 summon_entity 拒判
+	useGenericMechanismAudit(t, "char_248_mgllan")
 	mgllanRoster, _ := json.Marshal([]map[string]any{{"charId": "char_248_mgllan", "name": "麦哲伦", "elite": 2, "level": 90, "own": true, "potential": 1, "mainSkillLvl": 7}})
 	mgllanPlan, _ := json.Marshal(map[string]any{"stage": "main_01-07", "deploys": []map[string]any{{"operator": "麦哲伦", "position": []int{3, 2}, "direction": "Right", "skill": 3, "time": 0}}})
 	mgllanBuilt, err := BuildSpecFull("main_01-07", "", BuildSpecQuery{Difficulty: "NORMAL", MaxTime: 5.0, Plan: mgllanPlan, Roster: mgllanRoster, AllowSkills: true})

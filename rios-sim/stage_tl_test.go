@@ -9,6 +9,18 @@ import (
 	"rios-sim/mech"
 )
 
+// RIOS_DB may point to akdb.sqlite or its containing directory.
+func stagePackTestDir(fallback string) string {
+	db := os.Getenv("RIOS_DB")
+	if db == "" {
+		return fallback
+	}
+	if filepath.Base(db) == "akdb.sqlite" {
+		return filepath.Dir(db)
+	}
+	return db
+}
+
 type tlStageItem struct {
 	ID         string
 	Code       string
@@ -63,10 +75,7 @@ var allTLStages = []tlStageItem{
 func TestSqliteResourcePackAct55Side(t *testing.T) {
 	chdirRepoRootForData(t)
 
-	dbRoot := os.Getenv("RIOS_DB")
-	if dbRoot == "" {
-		dbRoot = "data"
-	}
+	dbRoot := stagePackTestDir("data")
 	gamedataDir := os.Getenv("RIOS_DATA")
 	if gamedataDir == "" {
 		gamedataDir = filepath.Join("data", "gamedata")

@@ -534,7 +534,7 @@ func TestMainReunionCh1To4BossesAndEMP(t *testing.T) {
 
 func TestMainReunionStagePackLoadingCh1To8(t *testing.T) {
 	chdirRepoRootForData(t)
-	dbRoot := filepath.Join("data")
+	dbRoot := stagePackTestDir("data")
 	enemyDBPath := filepath.Join(dbRoot, "enemydb_pure.sqlite")
 	if _, err := os.Stat(enemyDBPath); err != nil {
 		t.Skipf("enemydb_pure.sqlite not found at %s: %v", enemyDBPath, err)

@@ -108,6 +108,7 @@ func TestSelfHealSourceMutationRefusal(t *testing.T) {
 
 func TestSelfHealUnsupportedProductionRefuses(t *testing.T) {
 	chdirRepoRootForData(t)
+	useGenericMechanismAudit(t, "char_155_tiger")
 	roster := writeTempRoster(t, `[{"name":"因陀罗","charId":"char_155_tiger","elite":2,"level":1,"potential":1}]`)
 	plan := json.RawMessage(`{"stage":"main_01-07","deploys":[{"operator":"因陀罗","position":[3,5],"direction":"Up","skill":2}]}`)
 	built, err := BuildSpecFull("main_01-07", "", BuildSpecQuery{Plan: plan, Roster: json.RawMessage(`"` + strings.ReplaceAll(roster, `\`, `\\`) + `"`), AllowSkills: true})

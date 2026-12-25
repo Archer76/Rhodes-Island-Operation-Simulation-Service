@@ -9,6 +9,12 @@ import (
 )
 
 func findRepoDataDir() string {
+	if db := os.Getenv("RIOS_DB"); db != "" {
+		if filepath.Base(db) == "akdb.sqlite" {
+			return filepath.Dir(db)
+		}
+		return db
+	}
 	dir, _ := os.Getwd()
 	for i := 0; i < 5; i++ {
 		cand := filepath.Join(dir, "data")

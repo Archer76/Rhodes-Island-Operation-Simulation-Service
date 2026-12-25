@@ -11,10 +11,7 @@ import (
 )
 
 func TestAct56SideStagePackAndBuildSpecAll9Stages(t *testing.T) {
-	dataDir := os.Getenv("RIOS_DB")
-	if dataDir == "" {
-		dataDir = filepath.Join("..", "data")
-	}
+	dataDir := stagePackTestDir(filepath.Join("..", "data"))
 	gamedataDir := os.Getenv("RIOS_DATA")
 	if gamedataDir == "" {
 		gamedataDir = filepath.Join("..", "data", "gamedata")
@@ -572,10 +569,7 @@ func TestAct56EXAll8StagesJSONSmoke(t *testing.T) {
 }
 
 func TestAct56EXAll16StagesSQLitePackSmoke(t *testing.T) {
-	dataDir := os.Getenv("RIOS_DB")
-	if dataDir == "" {
-		dataDir = filepath.Join("..", "data")
-	}
+	dataDir := stagePackTestDir(filepath.Join("..", "data"))
 	packPath := filepath.Join(dataDir, "stages_act56side.sqlite")
 	enemyDBPath := filepath.Join(dataDir, "enemydb_pure.sqlite")
 	if _, err := os.Stat(packPath); err != nil {

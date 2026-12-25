@@ -108,7 +108,19 @@ func TestMechanismRawProbabilityCannotBypass(t *testing.T) {
 	}
 }
 
+// useGenericMechanismAudit models an operator with no custom consumer.
+// Declarative handlers replace the generic audit with their own key claims.
+// Keep these tests serial while the handler registry is temporarily changed.
+func useGenericMechanismAudit(t *testing.T, charID string) {
+	t.Helper()
+	if handler, ok := operatorHandlers[charID]; ok {
+		delete(operatorHandlers, charID)
+		t.Cleanup(func() { operatorHandlers[charID] = handler })
+	}
+}
+
 func TestMechanismProductionChainAndIncompleteSolve(t *testing.T) {
+	useGenericMechanismAudit(t, "char_196_sunbr")
 	chdirRepoRootForData(t)
 	roster := writeTempRoster(t, `[{"name":"古米","charId":"char_196_sunbr","elite":2,"level":60,"potential":1}]`)
 	q := SolveQuery{Roster: roster, Operators: []string{"古米"}, PerOp: 1, MaxOps: 1}
@@ -137,6 +149,7 @@ func TestMechanismProductionChainAndIncompleteSolve(t *testing.T) {
 }
 
 func TestMechanismExcludedCandidateKeepsCompletePlan(t *testing.T) {
+	useGenericMechanismAudit(t, "char_196_sunbr")
 	chdirRepoRootForData(t)
 	roster := writeTempRoster(t, `[{"name":"古米","charId":"char_196_sunbr","elite":2,"level":60,"potential":1},{"name":"玫兰莎","charId":"char_208_melan","elite":1,"level":55,"potential":6}]`)
 	out, err := Solve("main_01-07", "", SolveQuery{Roster: roster, Operators: []string{"古米", "玫兰莎"}, PerOp: 1, MaxOps: 1})

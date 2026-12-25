@@ -448,7 +448,7 @@ func init() {
 			},
 		},
 		{
-			charID: "char_1014_nearl2", name: "耀骑士临光", sourceKey: "nearl2_1014_source", instantS1: true,
+			charID: "char_1014_nearl2", name: "耀骑士临光", sourceKey: "nearl2_1014_source",
 			claim: PluginClaimSpec{
 				AllowedModules: map[string]bool{},
 				TalentKeys: map[string]bool{"atk_scale": true, "def_penetrate": true, "stun": true},
