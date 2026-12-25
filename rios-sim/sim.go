@@ -755,6 +755,7 @@ type operator struct {
 	//: 不是在技能面板上**乘上去**（两者在有技能时不等价）。
 	auraAtkPct     float64
 	auraDefPct     float64
+	flwr2Buff      *flwr2Buff
 	allyBlockBonus int
 	retreated      bool
 	//: 这一次部署**实际付出的**费用（`_do_deploy` 里扣多少就记多少）。
@@ -1735,6 +1736,7 @@ func runSimContext(cancelCtx context.Context, spec *Spec) (*Verdict, error) {
 			op.regenPerSec = 0
 			op.auraAtkPct = 0
 			op.auraDefPct = 0
+			op.flwr2Buff = nil
 			op.allyBlockBonus = 0
 			op.retreated = false
 			op.leftAt = -1
@@ -2322,6 +2324,9 @@ func runSimContext(cancelCtx context.Context, spec *Spec) (*Verdict, error) {
 			if op != nil && op.spec.CharID == f12yinID && f12yinChargeStance(op) {
 				mountainOff = append(mountainOff, op)
 			}
+			if op != nil && op.spec.CharID == flwr2CharID {
+				flwr2Prepare(op, ops)
+			}
 			if op != nil && op.spec.CharID == lieselCharID {
 				lieselPrepare(op, enemies, t)
 			}
@@ -2575,6 +2580,7 @@ func runSimContext(cancelCtx context.Context, spec *Spec) (*Verdict, error) {
 // 每次现取，不能在第一帧把切片头存下来（否则机制看到的是一个冻结的、越用越旧的
 // 列表——这类错只在"敌人变多的那一刻"才现形）。
 type simCtx struct {
+	hasFlwr2        bool
 	aphrisAttackPen float64
 
 	thumpy     *operator
@@ -3803,6 +3809,9 @@ func updateBlocking(ops []*operator, enemies []*enemy) {
 // 说明这一段真的跑过，所以每次**真的扣了血**都打一行。
 func traitDrainTick(ops []*operator, dt, t float64) {
 	for _, op := range ops {
+		if b := op.flwr2Buff; b != nil {
+			b.tick(op, dt)
+		}
 		rate := op.spec.HPDrainPerSec
 		if rate <= 0 || !op.alive() {
 			continue
@@ -3913,6 +3922,9 @@ func operatorsAttackMode(ops []*operator, enemies []*enemy, dt, t float64, spec 
 			continue
 		}
 		if op.spec.CharID == veenCharID && veenFullIdle(op, enemies, t) {
+			continue
+		}
+		if op.spec.CharID == flwr2CharID && op.skillActive && flwr2HealAttack(op, ops, t, verdict) {
 			continue
 		}
 		if ao, ok := operatorHandlerFor(op.spec.CharID).(AttackActionOverride); ok {
@@ -5082,6 +5094,10 @@ func teamAuraTick(ops []*operator) {
 		}
 		op.auraAtkPct = atk + op.infectionAtkPct
 		op.auraDefPct = def
+		if b := op.flwr2Buff; b != nil {
+			op.auraDefPct += b.def
+			op.auraAtkPct += b.atk
+		}
 		op.allyBlockBonus = allyBlock
 		//: ★ 行使指纹（建模族清点用）：**只在真的算出了非零光环时**才打。
 		//: 打在「入口被调用」上会退化成「每帧都打」——那种计数证明不了这一族被行使。
@@ -6397,7 +6413,11 @@ func (o *operator) takeWithMeta(amount float64, dmgType string, srcOp *operator,
 	// 黍「百谷长青」：站在播种地块上的友方获得庇护（伤害减免）。
 	// 地块效果是环境效果：施加者撤退后仍按地块结算（该口径登记在
 	// `ShuRuntimeConfig.Unresolved`，只有行为证据能定死）。
-	if p := o.sownProtect(); p > 0 {
+	pProtect := o.sownProtect()
+	if o.sim != nil && o.sim.hasFlwr2 && (dmgType == "MAGIC" || dmgType == "PHYSICAL") {
+		pProtect = max(pProtect, flwr2Protection(o))
+	}
+	if p := pProtect; p > 0 {
 		amount *= 1 - p
 	}
 	// 黍 Y 模组特性「受到的伤害减少 15%」：**只作用于黍自身承伤**。

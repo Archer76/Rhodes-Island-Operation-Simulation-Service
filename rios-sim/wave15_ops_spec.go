@@ -55,18 +55,6 @@ func init() {
 			},
 		},
 		{
-			charID: "char_1022_flwr2", name: "撷英调香师", sourceKey: "flwr2_1022_source", instantS1: true,
-			claim: PluginClaimSpec{
-				AllowedModules: map[string]bool{},
-				TraitKeys:      map[string]bool{"heal_scale": true},
-				TalentKeys:     map[string]bool{"damage_resistance": true},
-				SkillKeys: map[int]map[string]bool{
-					1: map[string]bool{"cnt": true, "def": true, "duration": true, "heal_scale": true},
-					2: map[string]bool{"attack@atk": true, "attack@buff_duration": true, "attack@hp_ratio": true, "attack_speed": true, "talent_scale": true},
-				},
-			},
-		},
-		{
 			charID: "char_4212_nasti", name: "娜斯提", sourceKey: "nasti_4212_source",
 			claim: PluginClaimSpec{
 				AllowedModules: map[string]bool{},
