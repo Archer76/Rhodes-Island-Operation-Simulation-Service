@@ -428,47 +428,133 @@ def selftest(log=print) -> int:
             check("④ 负对照：含本体数据的包 ⇒ 拒装", "游戏本体数据" in str(e),
                   str(e)[:60])
 
+        #: ⑤ 多源回退自检：Gitee 返回伪装 HTML 登录页 ⇒ 自动拦截并回退 GitHub
+        from .updates import GITEE_MANIFEST_URL, PACK_API
+        zip_bytes = zip1.read_bytes()
+        dst_fb = t / "dst_fb"
+        dst_fb.mkdir()
+
+        def fake_meta(url: str, timeout: float = 20.0) -> str:
+            if url == GITEE_MANIFEST_URL:
+                return json.dumps({"version": "test-0", "zip_name": "rios-data-latest.zip"})
+            if url == PACK_API:
+                return json.dumps({"tag_name": "test-0", "assets": [
+                    {"name": "rios-data-test-0.zip", "browser_download_url": "https://gh.invalid/pack.zip"}
+                ]})
+            raise OSError("unexpected url " + url)
+
+        def fake_dl(url: str, dst: Path) -> None:
+            if "gitee.com" in url:
+                dst.write_bytes(b"<!DOCTYPE html><html><body>Login required</body></html>")
+            else:
+                dst.write_bytes(zip_bytes)
+
+        rc_fb = fetch_latest_pack(
+            data_dir=dst_fb, log=lambda *a: None,
+            sources=("gitee", "github"), fetcher=fake_meta, downloader=fake_dl,
+        )
+        marker_fb = json.loads((dst_fb / "datapack.json").read_text(encoding="utf-8"))
+        check("⑤ 回退自检：Gitee 返回 HTML 登录页 ⇒ 拦截并回退 GitHub 成功装入",
+              rc_fb == 0 and marker_fb.get("source") == "github" and (dst_fb / "enemydb.sqlite").is_file(),
+              "source=%s" % marker_fb.get("source"))
+
     log("== 结论：%s（红 %d 条）==" % ("全绿" if bad == 0 else "有红", bad))
     return 0 if bad == 0 else 1
 
 
+def _default_download(url: str, dst: Path, *, timeout: float = 120.0) -> None:
+    req = urllib.request.Request(url, headers={"User-Agent": "rios-datapack-fetch"})
+    with urllib.request.urlopen(req, timeout=timeout) as r, dst.open("wb") as f:
+        shutil.copyfileobj(r, f)
+
+
 def fetch_latest_pack(*, data_dir: Path | str | None = None,
-                      log=print) -> int:
-    """从我们的数据仓拉**最新**的包并装入（打开工具时自动请求的那一条路）。
+                      log=print,
+                      sources: tuple[str, ...] | list[str] | None = None,
+                      fetcher=None,
+                      downloader=None) -> int:
+    """按源顺序（默认 Gitee → GitHub）拉取最新数据包并装入。
 
-    ★ 为什么这一步在 Python 而不是 Go：取数（含代理解析、重定向、许可校验）在
-    Python 侧只有一份实现；Go 再来一份就是两份，迟早会漂（本仓那条老账）。
-    博士 2026-09-27 也说了「不是非要 tui 直连，怎么方便怎么来」。
+    任一源拉取失败、返回 HTML 登录页或 zip 损坏，自动记录原因并回退下一源；
+    全部源均不可用时才抛出 SystemExit。
     """
-    from .updates import PACK_API, PACK_REPO, _default_fetcher
+    from .updates import (
+        _default_fetcher,
+        configured_pack_sources,
+        pack_source_meta_url,
+        parse_pack_meta,
+    )
 
-    log("查数据包最新版：%s" % PACK_REPO)
-    try:
-        rel = json.loads(_default_fetcher(PACK_API))
-    except Exception as e:                                    # noqa: BLE001
-        raise SystemExit("★ 查数据包最新版失败：%s: %s" % (type(e).__name__, e))
-    tag = str(rel.get("tag_name") or "")
-    assets = rel.get("assets") or []
-    zip_url = ""
-    for a in assets:
-        if str(a.get("name") or "").endswith(".zip"):
-            zip_url = str(a.get("browser_download_url") or "")
-            break
-    if not tag or not zip_url:
-        raise SystemExit("★ 最新 release 里没有 zip 资产（tag=%r）—— 仓里是不是还没发？" % tag)
+    f = fetcher or _default_fetcher
+    dl = downloader or _default_download
+    order = configured_pack_sources(sources)
+    errors: list[str] = []
 
-    with tempfile.TemporaryDirectory(prefix="rios-pack-dl-") as td:
-        dst = Path(td) / "pack.zip"
-        log("  下载 %s" % zip_url)
+    for src in order:
+        log(f"尝试从 {src} 获取最新数据包…")
         try:
-            req = urllib.request.Request(zip_url, headers={
-                "User-Agent": "rios-datapack-fetch"})
-            with urllib.request.urlopen(req, timeout=120) as r, dst.open("wb") as f:
-                shutil.copyfileobj(r, f)
-        except Exception as e:                                # noqa: BLE001
-            raise SystemExit("★ 下载数据包失败：%s: %s" % (type(e).__name__, e))
-        log("  下到 %.2f MB（%s）" % (dst.stat().st_size / 1048576.0, tag))
-        return install_pack(dst, data_dir=data_dir, log=log)
+            meta_url = pack_source_meta_url(src)
+            tag, zip_url = parse_pack_meta(src, f(meta_url))
+        except Exception as e:  # noqa: BLE001
+            msg = f"{src} 查元信息失败：{type(e).__name__}: {e}"
+            log("  ⚠ " + msg)
+            errors.append(msg)
+            continue
+
+        if not tag or not zip_url:
+            msg = f"{src} 未返回有效版本或下载地址（tag={tag!r}, url={zip_url!r}）"
+            log("  ⚠ " + msg)
+            errors.append(msg)
+            continue
+
+        with tempfile.TemporaryDirectory(prefix="rios-pack-dl-") as td:
+            dst = Path(td) / "pack.zip"
+            log(f"  下载 [{src}] {zip_url}")
+            try:
+                dl(zip_url, dst)
+            except Exception as e:  # noqa: BLE001
+                msg = f"{src} 下载失败：{type(e).__name__}: {e}"
+                log("  ⚠ " + msg)
+                errors.append(msg)
+                continue
+
+            if not dst.is_file() or dst.stat().st_size == 0:
+                msg = f"{src} 下载得到空文件"
+                log("  ⚠ " + msg)
+                errors.append(msg)
+                continue
+
+            head = dst.read_bytes()[:64].lstrip()
+            if head.startswith((b"<!DOCTYPE", b"<html", b"<HTML")) or not zipfile.is_zipfile(dst):
+                msg = f"{src} 返回内容不是合法 zip（可能被重定向到登录页或限流）"
+                log("  ⚠ " + msg)
+                errors.append(msg)
+                continue
+
+            log("  下到 %.2f MB（%s，源=%s）" % (dst.stat().st_size / 1048576.0, tag, src))
+            try:
+                rc = install_pack(dst, data_dir=data_dir, log=log)
+            except SystemExit as e:
+                msg = f"{src} 校验拒装：{e}"
+                log("  ⚠ " + msg)
+                errors.append(msg)
+                continue
+
+            # 回写来源标记到 datapack.json，便于诊断本次命中了哪条源
+            data = Path(data_dir) if data_dir else DATA
+            marker = data / "datapack.json"
+            if marker.is_file():
+                try:
+                    info = json.loads(marker.read_text(encoding="utf-8"))
+                    info["source"] = src
+                    info["source_url"] = zip_url
+                    marker.write_text(json.dumps(info, ensure_ascii=False, indent=1) + "\n",
+                                      encoding="utf-8")
+                except (OSError, ValueError):
+                    pass
+            return rc
+
+    raise SystemExit("★ 所有数据包源均不可用：\n  - " + "\n  - ".join(errors))
 
 
 def _main(argv: list[str] | None = None) -> int:

@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 import json
+import threading
 import time
 
 __all__ = ["ProgressWriter"]
@@ -26,13 +27,16 @@ class ProgressWriter:
 
     def __init__(self, path: str | None = None) -> None:
         self.path = path
+        self._lock = threading.Lock()
 
     def _w(self, obj: dict) -> None:
         if not self.path:
             return
+        line = json.dumps(obj, ensure_ascii=False) + "\n"
         try:
-            with open(self.path, "a", encoding="utf-8") as f:
-                f.write(json.dumps(obj, ensure_ascii=False) + "\n")
+            with self._lock:
+                with open(self.path, "a", encoding="utf-8") as f:
+                    f.write(line)
         except OSError:
             pass                       #: 进度写不进去不该让建库失败
 

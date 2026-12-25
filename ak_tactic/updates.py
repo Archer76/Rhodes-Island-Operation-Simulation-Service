@@ -38,6 +38,77 @@ VERSION_URL = ("https://raw.githubusercontent.com/Kengxxiao/ArknightsGameData/"
 PACK_REPO = "Archer76/rios-data"
 PACK_API = "https://api.github.com/repos/%s/releases/latest" % PACK_REPO
 
+#: Gitee 国内镜像数据仓（CC BY-NC-SA 4.0，仅含 prts/theresa 派生数据）
+GITEE_PACK_REPO = "Archer_76/rios-data"
+GITEE_RAW_BASE = "https://gitee.com/%s/raw/main" % GITEE_PACK_REPO
+GITEE_MANIFEST_URL = "%s/manifest.json" % GITEE_RAW_BASE
+
+#: 默认数据包源顺序：Gitee 优先 → GitHub 回退（可用环境变量 RIOS_PACK_MIRROR 覆写，如 "github,gitee"）
+DEFAULT_PACK_SOURCES: tuple[str, ...] = ("gitee", "github")
+
+
+def configured_pack_sources(sources: tuple[str, ...] | list[str] | None = None) -> tuple[str, ...]:
+    """返回本次生效的数据包源顺序。"""
+    if sources is not None:
+        return tuple(s.strip().lower() for s in sources if s and s.strip())
+    env = os.environ.get("RIOS_PACK_MIRROR", "").strip()
+    if env:
+        parsed = tuple(s.strip().lower() for s in env.split(",") if s.strip())
+        if parsed:
+            return parsed
+    return DEFAULT_PACK_SOURCES
+
+
+def pack_source_meta_url(source: str) -> str:
+    """给定源名，返回其元信息查询 URL。"""
+    if source == "gitee":
+        return GITEE_MANIFEST_URL
+    if source == "github":
+        return PACK_API
+    raise ValueError(f"不认识的数据包源：{source!r}")
+
+
+def parse_pack_meta(source: str, text: str) -> tuple[str, str]:
+    """纯函数：解析指定源的元信息，返回 `(version_tag, zip_url)`。"""
+    data = json.loads(text)
+    if not isinstance(data, dict):
+        return "", ""
+    if source == "gitee":
+        ver = str(data.get("version") or "").strip()
+        explicit_url = str(data.get("zip_url") or "").strip()
+        if explicit_url:
+            return ver, explicit_url
+        zip_name = str(data.get("zip_name") or "rios-data-latest.zip").strip().lstrip("/")
+        return ver, f"{GITEE_RAW_BASE}/{zip_name}" if ver and zip_name else ""
+    if source == "github":
+        tag = str(data.get("tag_name") or "").strip()
+        assets = data.get("assets") or []
+        zip_url = ""
+        for a in assets:
+            if str(a.get("name") or "").endswith(".zip"):
+                zip_url = str(a.get("browser_download_url") or "").strip()
+                break
+        return tag, zip_url
+    raise ValueError(f"不认识的数据包源：{source!r}")
+
+
+def probe_pack_latest(
+    *,
+    fetcher=None,
+    sources: tuple[str, ...] | list[str] | None = None,
+) -> tuple[str, str, str]:
+    """按源顺序探测最新数据包，返回 `(tag, zip_url, hit_source)`；全败返回三空串。"""
+    f = fetcher or _default_fetcher
+    for src in configured_pack_sources(sources):
+        try:
+            url = pack_source_meta_url(src)
+            tag, zip_url = parse_pack_meta(src, f(url))
+            if tag:
+                return tag, zip_url, src
+        except Exception:  # noqa: BLE001
+            continue
+    return "", "", ""
+
 
 def _default_fetcher(url: str, timeout: float = 20.0) -> str:
     req = urllib.request.Request(url, headers={
@@ -95,13 +166,14 @@ def verdict(local: str, remote: str) -> tuple[bool, str]:
 
 def check_updates(*, data_dir: Path | str | None = None,
                   db_path: Path | str | None = None,
-                  fetcher=None, packs: bool = True) -> dict:
+                  fetcher=None, packs: bool = True,
+                  pack_sources: tuple[str, ...] | list[str] | None = None) -> dict:
     """检查一次。返回一个**只含结论**的字典（界面直接念给玩家听）。"""
     f = fetcher or _default_fetcher
     out: dict = {"checked": False, "note": "", "data_update": False,
                  "data_local": "", "data_remote": "",
                  "pack_local": local_pack_version(data_dir),
-                 "pack_latest": "", "pack_update": False}
+                 "pack_latest": "", "pack_source": "", "pack_update": False}
     out["data_local"] = local_data_version(db_path)
 
     try:
@@ -115,11 +187,9 @@ def check_updates(*, data_dir: Path | str | None = None,
     out["note"] = why
 
     if packs:
-        try:
-            tag = json.loads(f(PACK_API)).get("tag_name") or ""
-        except Exception:                                     # noqa: BLE001
-            tag = ""
+        tag, _zip_url, hit_src = probe_pack_latest(fetcher=f, sources=pack_sources)
         out["pack_latest"] = tag
+        out["pack_source"] = hit_src
         if tag and out["pack_local"] and tag != out["pack_local"]:
             out["pack_update"] = True
     return out
@@ -161,8 +231,12 @@ def selftest(log=print) -> int:
         calls.append(url)
         if url == VERSION_URL:
             return newer
+        if url == GITEE_MANIFEST_URL:
+            return json.dumps({"version": "data-v0.1.1", "zip_name": "rios-data-latest.zip"})
         if url == PACK_API:
-            return json.dumps({"tag_name": "data-v0.1.1"})
+            return json.dumps({"tag_name": "data-v0.1.1", "assets": [
+                {"name": "rios-data-v0.1.1.zip", "browser_download_url": "https://example.invalid/a.zip"}
+            ]})
         raise AssertionError("不该请求这个地址：%s" % url)
 
     import tempfile
@@ -176,14 +250,33 @@ def selftest(log=print) -> int:
         con.execute("insert into meta values('data_version', ?)", (same,))
         con.commit()
         con.close()
-        r = check_updates(data_dir=d, db_path=db, fetcher=fake)
-        check("端到端：数据要更新 ＋ 数据包要更新",
-              r["checked"] and r["data_update"] and r["pack_update"],
-              "data %s→%s｜pack %s→%s"
+        r = check_updates(data_dir=d, db_path=db, fetcher=fake, pack_sources=("gitee", "github"))
+        check("端到端：数据要更新 ＋ 数据包要更新（Gitee 优先命中）",
+              r["checked"] and r["data_update"] and r["pack_update"] and r["pack_source"] == "gitee",
+              "data %s→%s｜pack %s→%s (%s)"
               % (r["data_local"].splitlines()[-1], r["data_remote"].splitlines()[-1],
-                 r["pack_local"], r["pack_latest"]))
-        check("端到端：只问了那两条地址（没多打一个请求）",
-              sorted(calls) == sorted([VERSION_URL, PACK_API]), "%d 次" % len(calls))
+                 r["pack_local"], r["pack_latest"], r["pack_source"]))
+        check("端到端：Gitee 命中后不再多打 GitHub 请求",
+              sorted(calls) == sorted([VERSION_URL, GITEE_MANIFEST_URL]), "%d 次" % len(calls))
+
+        #: 回退对照：Gitee 失败 ⇒ 自动回退 GitHub
+        calls_fb = []
+
+        def fake_fallback(url, timeout=20.0):
+            calls_fb.append(url)
+            if url == VERSION_URL:
+                return newer
+            if url == GITEE_MANIFEST_URL:
+                raise OSError("gitee timeout")
+            if url == PACK_API:
+                return json.dumps({"tag_name": "data-v0.1.2"})
+            raise AssertionError("不该请求这个地址：%s" % url)
+
+        r_fb = check_updates(data_dir=d, db_path=db, fetcher=fake_fallback,
+                             pack_sources=("gitee", "github"))
+        check("回退对照：Gitee 失败 ⇒ 自动回退 GitHub",
+              r_fb["pack_latest"] == "data-v0.1.2" and r_fb["pack_source"] == "github",
+              "source=%s latest=%s" % (r_fb["pack_source"], r_fb["pack_latest"]))
 
         #: 负对照：取数抛错 ⇒ checked=False 且**不判更新**
         def boom(url, timeout=20.0):

@@ -381,6 +381,33 @@ def skipped_by_datapack(step: Step) -> bool:
     return (DATA / "datapack.json").is_file() and (DATA / "enemydb.sqlite").is_file()
 
 
+def _try_prefetch_datapack(*, quiet: bool = False) -> bool:
+    """干净启动时优先尝试拉取社区数据包（Gitee → GitHub），失败则静默回退现场抓取。
+
+    返回 True 表示数据包已装入（后续可直接跳过 prts.wiki 1800 页抓取与 theresa.wiki 抓取）。
+    """
+    if (DATA / "datapack.json").is_file() and (DATA / "enemydb.sqlite").is_file():
+        return True
+    sys.path.insert(0, str(ROOT))
+    from ak_tactic.datapack import fetch_latest_pack  # noqa: PLC0415
+
+    if not quiet:
+        print("\n== 优先尝试拉取社区数据包（Gitee → GitHub；失败自动回退现场抓取） ==")
+    try:
+        fetch_latest_pack(data_dir=DATA, log=(lambda *a: None) if quiet else print)
+        if not quiet:
+            print("  ✅ 社区数据包已装入，将跳过 prts.wiki 与 theresa.wiki 在线抓取。")
+        return True
+    except SystemExit as e:
+        if not quiet:
+            print(f"  ⚠ 社区数据包拉取未成功，自动回退到现场抓取：{e}")
+        return False
+    except Exception as e:  # noqa: BLE001
+        if not quiet:
+            print(f"  ⚠ 社区数据包拉取异常（{type(e).__name__}: {e}），自动回退到现场抓取。")
+        return False
+
+
 def _run_step(step: Step, *, offline_only: bool,              progress: "Progress | None" = None,
               logs_dir: Path | None = None, quiet: bool = False) -> Result:
     if step.kind == "online" and offline_only:
@@ -601,6 +628,8 @@ def main() -> int:
                          "同时把各子步骤的输出改写成日志文件，失败时打印日志尾部")
     ap.add_argument("--quiet", action="store_true",
                     help="少说话（配 --progress-file 时用：屏幕交给进度条）")
+    ap.add_argument("--no-datapack", action="store_true",
+                    help="不预先拉取 Gitee/GitHub 数据包，强制现场抓取 prts.wiki / theresa.wiki")
     args = ap.parse_args()
 
     wanted: set[str] | None = None
@@ -669,6 +698,12 @@ def main() -> int:
         logs_dir = Path(tempfile.mkdtemp(prefix="rios-rebuild-logs-"))
     to_run = [s for s in STEPS if wanted is None or s.key in wanted]
     progress.plan(to_run)
+
+    #: 干净启动优化：若本次包含 akdb.sqlite 或 enemydb.sqlite 且允许联网，
+    #: 先尝试拉取社区数据包（Gitee → GitHub 回退）；拉不到再平滑回退现场抓取。
+    step_keys = {s.key for s in to_run}
+    if (not args.offline) and (not args.no_datapack) and ({"akdb.sqlite", "enemydb.sqlite"} & step_keys):
+        _try_prefetch_datapack(quiet=args.quiet)
 
     if not args.quiet:
         print("\n== 步骤 ==")

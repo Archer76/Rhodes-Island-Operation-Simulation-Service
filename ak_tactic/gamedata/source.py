@@ -29,6 +29,7 @@ ark-nights 的前端把一份 4694 条的关卡索引直接编译进了 JS bundl
 
 from __future__ import annotations
 
+import concurrent.futures
 import json
 import os
 import re
@@ -119,46 +120,136 @@ ENGINE_FILES: tuple[str, ...] = (
 )
 
 
-def fetch_gamedata_tables(progress: object | None = None, *, log=print) -> int:
-    """把 `GAMEDATA_TABLES`（GitHub 镜像的 excel）＋ `ENGINE_FILES`（ark-nights）
-    取到本地缓存。**可续跑**（盘上有就跳过）。rc：0 = 齐了。
+def _is_missing_error(err: BaseException) -> bool:
+    """区分镜像 404 与瞬时网络/TLS 抖动：404 不重试，避免白等。"""
+    return "镜像里没有这个文件" in str(err)
 
-    每一份报一次 `tick("gamedata 源表", done, total, bytes_=累计字节)` —— 界面靠它
-    画百分比与下载速度（与别的步骤同一个形状，见 `ak_tactic/progress.py`）。
+
+def download_with_retry(
+    src: GameDataSource,
+    rel_path: str,
+    *,
+    retries: int = 3,
+    base_delay: float = 0.5,
+    sleep=time.sleep,
+) -> tuple[int, bool]:
+    """带指数退避重试的 `download_to_cache`：瞬时错误重试，404 立刻放弃。"""
+    last: BaseException | None = None
+    for attempt in range(retries + 1):
+        try:
+            return src.download_to_cache(rel_path)
+        except (GamedataError, OSError) as exc:
+            last = exc
+            if _is_missing_error(exc) or attempt == retries:
+                break
+            sleep(min(4.0, base_delay * (2 ** attempt)))
+    raise last if last is not None else GamedataError(f"下载失败：{rel_path}")
+
+
+def ensure_engine_files(
+    *,
+    src: GameDataSource | None = None,
+    retries: int = 3,
+    base_delay: float = 0.5,
+    sleep=time.sleep,
+) -> list[tuple[str, int, bool]]:
+    """确保引擎直接读取的 `ENGINE_FILES`（含 `enemy_database.json`）在本地缓存就位。"""
+    ark = src or GameDataSource()
+    results: list[tuple[str, int, bool]] = []
+    for rel in ENGINE_FILES:
+        size, fetched = download_with_retry(
+            ark, rel, retries=retries, base_delay=base_delay, sleep=sleep
+        )
+        results.append((rel, size, fetched))
+    return results
+
+
+def fetch_gamedata_tables(
+    progress: object | None = None,
+    *,
+    log=print,
+    retries: int = 3,
+    sleep=time.sleep,
+    workers: int | None = None,
+    gh_src: GameDataSource | None = None,
+    ark_src: GameDataSource | None = None,
+) -> int:
+    """把 `GAMEDATA_TABLES`（GitHub 镜像的 excel）＋ `ENGINE_FILES`（ark-nights）＋
+    `_level_index.json` **多线程并发**取到本地缓存。**可续跑**（盘上有就跳过）。rc：0 = 齐了。
+
+    每一份完成时在锁保护下报一次 `tick("gamedata 源表", done, total, bytes_=累计字节)`
+    —— 界面靠它画百分比与下载速度（与别的步骤同一个形状，见 `ak_tactic/progress.py`）。
     """
-    gh = GameDataSource(base=GITHUB_BASE)
-    ark = GameDataSource()                 #: 默认 base 就是 ark-nights
+    gh = gh_src or GameDataSource(base=GITHUB_BASE)
+    ark = ark_src or GameDataSource()      #: 默认 base 就是 ark-nights
     jobs: list[tuple[GameDataSource, str]] = (
         [(gh, rel) for rel in GAMEDATA_TABLES] + [(ark, rel) for rel in ENGINE_FILES]
     )
-    total = len(jobs)
+    total = len(jobs) + 1                  #: +1 为 _level_index.json
+    if workers is None:
+        try:
+            workers = int(os.environ.get("RIOS_DL_WORKERS", "6"))
+        except ValueError:
+            workers = 6
+    max_workers = max(1, min(workers, total))
+
+    lock = threading.Lock()
     done = 0
     cum = 0
     failed: list[tuple[str, str]] = []
-    for i, (src, rel) in enumerate(jobs):
-        if progress is not None:
-            progress.tick("gamedata 源表", i, total, bytes_=cum)
-        try:
-            size, fetched = src.download_to_cache(rel)
-        except GamedataError as exc:
-            failed.append((rel, str(exc)))
-            continue
-        done += 1
-        cum += size
-        log("  %s %-46s %7.2f MB%s"
-            % ("+" if fetched else "-", rel, size / 1048576.0,
-               "" if fetched else " (跳过)"))
-    #: `_level_index.json` 也归这一步：引擎的 `LoadIndex()` 读它，而它在
-    #: **缓存根**（不在镜像子目录里），所以单独调 `level_index()`（它会落盘）。
-    try:
-        idx = ark.level_index()
-        log("  + %-46s %7d 个关卡键" % ("_level_index.json", len(idx)))
-    except GamedataError as exc:
-        failed.append(("_level_index.json", str(exc)))
+
     if progress is not None:
-        progress.tick("gamedata 源表", done, total, bytes_=cum)
-    log("源表：%d / %d 就位、共 %.1f MB"
-        % (done, total, cum / 1048576.0))
+        progress.tick("gamedata 源表", 0, total, bytes_=0)
+
+    def _run_file_job(src: GameDataSource, rel: str) -> None:
+        nonlocal done, cum
+        try:
+            size, fetched = download_with_retry(src, rel, retries=retries, sleep=sleep)
+        except (GamedataError, OSError) as exc:
+            with lock:
+                failed.append((rel, str(exc)))
+                if progress is not None:
+                    progress.tick("gamedata 源表", done, total, bytes_=cum)
+            return
+        with lock:
+            done += 1
+            cum += size
+            log("  %s %-46s %7.2f MB%s"
+                % ("+" if fetched else "-", rel, size / 1048576.0,
+                   "" if fetched else " (跳过)"))
+            if progress is not None:
+                progress.tick("gamedata 源表", done, total, bytes_=cum)
+
+    def _run_index_job() -> None:
+        nonlocal done
+        idx_err: BaseException | None = None
+        for attempt in range(retries + 1):
+            try:
+                idx = ark.level_index()
+                with lock:
+                    done += 1
+                    log("  + %-46s %7d 个关卡键" % ("_level_index.json", len(idx)))
+                    if progress is not None:
+                        progress.tick("gamedata 源表", done, total, bytes_=cum)
+                return
+            except (GamedataError, OSError) as exc:
+                idx_err = exc
+                if _is_missing_error(exc) or attempt == retries:
+                    break
+                sleep(min(4.0, 0.5 * (2 ** attempt)))
+        if idx_err is not None:
+            with lock:
+                failed.append(("_level_index.json", str(idx_err)))
+                if progress is not None:
+                    progress.tick("gamedata 源表", done, total, bytes_=cum)
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as pool:
+        futs = [pool.submit(_run_file_job, src, rel) for src, rel in jobs]
+        futs.append(pool.submit(_run_index_job))
+        concurrent.futures.wait(futs)
+
+    log("源表：%d / %d 就位、共 %.1f MB（%d 线程）"
+        % (done, total, cum / 1048576.0, max_workers))
     for rel, err in failed[:8]:
         log("  ✗ %s\n      %s" % (rel, err.splitlines()[0] if err else ""))
     return 0 if not failed else 1
@@ -318,9 +409,16 @@ class GameDataSource:
 
     def _write_cache(self, local: Path, raw: bytes) -> None:
         local.parent.mkdir(parents=True, exist_ok=True)
-        tmp = local.with_suffix(local.suffix + ".part")
-        tmp.write_bytes(raw)
-        tmp.replace(local)
+        tmp = local.with_suffix(f"{local.suffix}.part.{threading.get_ident()}")
+        try:
+            tmp.write_bytes(raw)
+            tmp.replace(local)
+        except Exception:
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise
 
     def _download(self, url: str, *, accept: str = "application/json,*/*",
                   timeout: float | None = None) -> bytes:
@@ -350,7 +448,8 @@ class GameDataSource:
             raise GamedataError(f"下载失败：{url}\n  {e}") from e
         except (TimeoutError, OSError) as e:
             raise GamedataError(f"下载失败：{url}\n  {e}") from e
-        self.stats["bytes"] += len(raw)
+        with self._lock:
+            self.stats["bytes"] += len(raw)
         return raw
 
     @staticmethod
