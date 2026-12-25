@@ -279,6 +279,27 @@ func (s *EnemyStats) DeriveBlackboardFields() {
 	s.RebornDefAdd = rb.DefAdd
 	s.RebornDamageMagic = rb.DamageMagic
 	s.RebornSummons = rb.Summons
+	//: 通用跨章节敌人黑板机制（`enemy_generic_mech.go`）。
+	s.PeriodicDamage = bbFloat(bb, "periodic_damage.damage")
+	s.VampireHealScale = bbFloat(bb, "vampire.heal_scale")
+	s.VampireMaxTargets = bbInt(bb, "vampire.attack@max_target")
+	s.RefractingResDelta = bbFloat(bb, "refracting.magic_resistance")
+	s.DmgResRatio = bbFloat(bb, "dmg_res.damage_resistance")
+	s.BlockerBlockBonus = bbInt(bb, "buff_to_blocker.block_cnt")
+	s.BlockerBlockMaxStack = bbInt(bb, "buff_to_blocker.max_valid_stack_cnt")
+	if isGenericDeathBoomEnemy(s.EnemyID) {
+		s.DeathBoomAtkScale = bbFloat(bb, "boom.atk_scale")
+		s.DeathBoomFreeze = bbFloat(bb, "boom.freeze")
+	} else {
+		s.DeathBoomAtkScale = 0
+		s.DeathBoomFreeze = 0
+	}
+	if isGenericFrozenBonusEnemy(s.EnemyID) {
+		s.FrozenTargetAtkScale = bbFloat(bb, "atkup.atk_scale")
+	} else {
+		s.FrozenTargetAtkScale = 0
+	}
+
 	//: 机制前缀那一族（`mech_fields`，七个前缀）。★ 它**逐前缀判断**，
 	//: 不是「有任意一个就全填」——混着填会让没有某机制的敌人凭空带上默认值。
 	s.Mechs = mechFields(bb)

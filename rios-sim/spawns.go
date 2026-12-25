@@ -379,10 +379,21 @@ type enemyView struct {
 	EpDamageResistance float64
 	EpResistance       float64
 	MoveSpeed          float64
-	AttackInterval float64
-	LifeCost       int
-	KillCost       int
-	TauntLevel     float64
+	AttackInterval     float64
+	LifeCost           int
+	KillCost           int
+	TauntLevel         float64
+
+	PeriodicDamage       float64
+	VampireHealScale     float64
+	VampireMaxTargets    int
+	RefractingResDelta   float64
+	DmgResRatio          float64
+	BlockerBlockBonus    int
+	BlockerBlockMaxStack int
+	DeathBoomAtkScale    float64
+	DeathBoomFreeze      float64
+	FrozenTargetAtkScale float64
 
 	IsFlying    bool
 	ApplyWay    string
@@ -484,6 +495,17 @@ func viewOf(es *EnemyStats, enemyID string, level int, legs []RouteLeg,
 	}
 	v.KillCost = es.KillCost
 	v.TauntLevel = es.TauntLevel
+
+	v.PeriodicDamage = es.PeriodicDamage
+	v.VampireHealScale = es.VampireHealScale
+	v.VampireMaxTargets = es.VampireMaxTargets
+	v.RefractingResDelta = es.RefractingResDelta
+	v.DmgResRatio = es.DmgResRatio
+	v.BlockerBlockBonus = es.BlockerBlockBonus
+	v.BlockerBlockMaxStack = es.BlockerBlockMaxStack
+	v.DeathBoomAtkScale = es.DeathBoomAtkScale
+	v.DeathBoomFreeze = es.DeathBoomFreeze
+	v.FrozenTargetAtkScale = es.FrozenTargetAtkScale
 
 	v.IsFlying = es.IsFlying
 	v.ApplyWay = es.ApplyWay
@@ -670,6 +692,36 @@ func unitSpecOf(v *enemyView, t float64, reborn []map[string]any) map[string]any
 	}
 	if v.EpResistance != 0 {
 		out["ep_resistance"] = v.EpResistance
+	}
+	if v.PeriodicDamage != 0 {
+		out["periodic_damage"] = v.PeriodicDamage
+	}
+	if v.VampireHealScale != 0 {
+		out["vampire_heal_scale"] = v.VampireHealScale
+	}
+	if v.VampireMaxTargets != 0 {
+		out["vampire_max_targets"] = v.VampireMaxTargets
+	}
+	if v.RefractingResDelta != 0 {
+		out["refracting_res_delta"] = v.RefractingResDelta
+	}
+	if v.DmgResRatio != 0 {
+		out["dmg_res_ratio"] = v.DmgResRatio
+	}
+	if v.BlockerBlockBonus != 0 {
+		out["blocker_block_bonus"] = v.BlockerBlockBonus
+	}
+	if v.BlockerBlockMaxStack != 0 {
+		out["blocker_block_max_stack"] = v.BlockerBlockMaxStack
+	}
+	if v.DeathBoomAtkScale != 0 {
+		out["death_boom_atk_scale"] = v.DeathBoomAtkScale
+	}
+	if v.DeathBoomFreeze != 0 {
+		out["death_boom_freeze"] = v.DeathBoomFreeze
+	}
+	if v.FrozenTargetAtkScale != 0 {
+		out["frozen_target_atk_scale"] = v.FrozenTargetAtkScale
 	}
 	return out
 }

@@ -193,28 +193,28 @@ type TeamAuraSpec struct {
 // `OperatorUnit.current_atk()` 在无技能帧的值），所以 Go 这边不需要任何再计算。
 type OperatorSpec struct {
 	// Evidence only; deliberately not read by battle consumers.
-	WangSource       *WangSourceSpec       `json:"wang_source,omitempty"`
-	Chen3Source      *Chen3SourceSpec      `json:"chen3_source,omitempty"`
-	LingSource       *LingSourceSpec       `json:"ling_source,omitempty"`
-	WisdelSource     *WisdelSourceSpec     `json:"wisdel_source,omitempty"`
-	EntelechiaSource *EntelechiaSourceSpec `json:"entelechia_source,omitempty"`
-	SakikoSource     *SakikoSourceSpec     `json:"sakiko_source,omitempty"`
-	ShuSource        *ShuSourceSpec        `json:"shu_source,omitempty"`
-	AsclnSource      *AsclnSourceSpec      `json:"ascln_source,omitempty"`
-	LogosSource      *LogosSourceSpec      `json:"logos_source,omitempty"`
-	TyphonSource     *TyphonSourceSpec     `json:"typhon_source,omitempty"`
-	OxiSource        *OxiSourceSpec        `json:"oxi_source,omitempty"`
-	TockaSource      *TockaSourceSpec      `json:"tocka_source,omitempty"`
-	McnistSource     *McnistSourceSpec     `json:"mcnist_source,omitempty"`
-	UlpiaSource      *UlpiaSourceSpec      `json:"ulpia_source,omitempty"`
-	RadianSource     *RadianSourceSpec     `json:"radian_source,omitempty"`
+	WangSource       *WangSourceSpec            `json:"wang_source,omitempty"`
+	Chen3Source      *Chen3SourceSpec           `json:"chen3_source,omitempty"`
+	LingSource       *LingSourceSpec            `json:"ling_source,omitempty"`
+	WisdelSource     *WisdelSourceSpec          `json:"wisdel_source,omitempty"`
+	EntelechiaSource *EntelechiaSourceSpec      `json:"entelechia_source,omitempty"`
+	SakikoSource     *SakikoSourceSpec          `json:"sakiko_source,omitempty"`
+	ShuSource        *ShuSourceSpec             `json:"shu_source,omitempty"`
+	AsclnSource      *AsclnSourceSpec           `json:"ascln_source,omitempty"`
+	LogosSource      *LogosSourceSpec           `json:"logos_source,omitempty"`
+	TyphonSource     *TyphonSourceSpec          `json:"typhon_source,omitempty"`
+	OxiSource        *OxiSourceSpec             `json:"oxi_source,omitempty"`
+	TockaSource      *TockaSourceSpec           `json:"tocka_source,omitempty"`
+	McnistSource     *McnistSourceSpec          `json:"mcnist_source,omitempty"`
+	UlpiaSource      *UlpiaSourceSpec           `json:"ulpia_source,omitempty"`
+	RadianSource     *RadianSourceSpec          `json:"radian_source,omitempty"`
 	DminonSource     *DminonSourceSpec          `json:"dminon_source,omitempty"`
 	Sbell2Source     *Sbell2SourceSpec          `json:"sbell2_source,omitempty"`
 	CustomSources    map[string]json.RawMessage `json:"custom_sources,omitempty"`
 	Placeholders     []mechanisms.Gap           `json:"mechanism_placeholders,omitempty"`
-	CharID           string                `json:"char_id"`
-	Name             string                `json:"name"`
-	Cell             [2]int                `json:"cell"`
+	CharID           string                     `json:"char_id"`
+	Name             string                     `json:"name"`
+	Cell             [2]int                     `json:"cell"`
 
 	MaxHP float64 `json:"max_hp"`
 	//: 「圣山的祝福」（圣聆初雪的天赋）：**受到致命伤害时不撤退**——免死一次、
@@ -656,8 +656,8 @@ type SpawnSpec struct {
 	EpDamageResistance float64 `json:"ep_damage_resistance,omitempty"`
 	EpResistance       float64 `json:"ep_resistance,omitempty"`
 	MoveSpeed          float64 `json:"move_speed"`
-	Interval   float64 `json:"interval"`
-	DamageType string  `json:"damage_type"`
+	Interval           float64 `json:"interval"`
+	DamageType         string  `json:"damage_type"`
 
 	AttackRange float64 `json:"attack_range"`
 	ApplyWay    string  `json:"apply_way"`
@@ -769,6 +769,18 @@ type SpawnSpec struct {
 	//: 它不是数值而是一道闸门——当成"没用的标记"删掉，这只敌人就会技能与
 	//: 普攻双份出手（HS-EX-8 第 2 手就是这么多出两笔 192 的）。
 	SkillAtkNoNormal bool `json:"skill_atk_no_normal,omitempty"`
+
+	// 通用跨章节敌人黑板机制（见 enemy_generic_mech.go）
+	PeriodicDamage       float64 `json:"periodic_damage,omitempty"`
+	VampireHealScale     float64 `json:"vampire_heal_scale,omitempty"`
+	VampireMaxTargets    int     `json:"vampire_max_targets,omitempty"`
+	RefractingResDelta   float64 `json:"refracting_res_delta,omitempty"`
+	DmgResRatio          float64 `json:"dmg_res_ratio,omitempty"`
+	BlockerBlockBonus    int     `json:"blocker_block_bonus,omitempty"`
+	BlockerBlockMaxStack int     `json:"blocker_block_max_stack,omitempty"`
+	DeathBoomAtkScale    float64 `json:"death_boom_atk_scale,omitempty"`
+	DeathBoomFreeze      float64 `json:"death_boom_freeze,omitempty"`
+	FrozenTargetAtkScale float64 `json:"frozen_target_atk_scale,omitempty"`
 
 	//: ---- 伤害相性 P3R（原版 `TotalAttack.*` / `Mode_A|B`，`battle/p3r.py`）
 	//:

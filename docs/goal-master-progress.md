@@ -2,14 +2,19 @@
 
 > Single-source-of-truth tracker for achieving full `rios-sim` (Go) coverage across all **443 obtainable operators** and **79 official activities** in newest-to-oldest order.
 
-## 1. Summary Metrics
+## 1. Summary Metrics (Traffic-Light Honesty Standard)
 
-| Track | Total | Completed | Remaining | Progress |
+> **红黄绿判据**（自动化审计工具：[tools/audit_mechanism_traffic_light.py](file:///d:/home/DSH/ak-tactic/tools/audit_mechanism_traffic_light.py)）：
+> - **🟢 绿（深审闭环）**：专用深度插件 + 零未建模敌人黑板/技能键 + 完整三层测试。
+> - **🟡 黄（部分实现）**：已有深度插件（首领/主装置已通），但仍有 ≤50% 的带机制普通/精英敌人未闭合，或干员仅声明式封装未过严格三层闭环。
+> - **🔴 红（占位/未审/大缺口）**：仅 `wave2`/`wave3`/`remaining` 纯首领重生骨架占位，或 >50% 的带机制敌人尚未实现。
+
+| Track | Total | 🟢 Green (Deep Zero-Gap) | 🟡 Yellow (Partial / Unaudited) | 🔴 Red (Placeholder / Major Gap) |
 | --- | ---: | ---: | ---: | ---: |
-| Obtainable Operators (Strict 3-Layer Zero-Gap Audit) | 443 | 113 (`registeredZeroGap=111`, `zeroGapUnregistered=2`, verified 2026-12-25) | 330 | 25.51% |
-| Obtainable Operators (Wave Declarative + Engine Guard) | 443 | 437 (`talent_dodge` deterministic RNG landed; +Spot/Hoshiguma) | 6 | 98.65% |
-| Official Activities (Stage Packs + Mechs) | 79 | 79 / 79 (100% packed + plugin registered; 8 deep-audited + 71 boss/reborn framework) | 0 | 100.00% |
-| Official Activity Stage Entries (JSON Ready) | 2143 | 2143 / 2143 packed & loadable | 0 | 100.00% |
+| Obtainable Operators | 443 | **113** (25.51%, strict 3-layer zero-gap) | **324** (declarative/engine-guarded only) | **6** (explicit unresolved gaps) |
+| Mainline Chapters (Ch.0–17) | 18 | **2** (`Ch.00`, `Ch.01`) | **5** (`Ch.02`–`Ch.04`, `Ch.06`, `Ch.08`) | **11** (`Ch.05`, `Ch.07`, `Ch.09`–`Ch.17`, bosses/traps done but >50% special mobs unhandled) |
+| Official Activities (non-mainss) | 75 | **4** (`act52side`, `act54side`, `act55side`, `act56side`) | **4** (`act21mini`, `act31side`, `act50side`, `act53side`) | **67** (stage packs ready, boss-reborn skeleton placeholder only) |
+| Official Activity Stage Packs (JSON/SQLite Loadable) | 2143 | 2143 / 2143 loadable (data-pack layer only; ≠ mechanism closure) | — | — |
 
 ### Operator Breakdown by Rarity
 

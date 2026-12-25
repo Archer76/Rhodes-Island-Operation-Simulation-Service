@@ -131,6 +131,18 @@ type EnemyStats struct {
 	SkillAtkInterval   float64 `json:"skill_atk_interval"`
 	SkillAtkInit       float64 `json:"skill_atk_init"`
 
+	//: ---- 通用跨章节敌人黑板机制（见 `enemy_generic_mech.go`）----
+	PeriodicDamage       float64 `json:"periodic_damage,omitempty"`
+	VampireHealScale     float64 `json:"vampire_heal_scale,omitempty"`
+	VampireMaxTargets    int     `json:"vampire_max_targets,omitempty"`
+	RefractingResDelta   float64 `json:"refracting_res_delta,omitempty"`
+	DmgResRatio          float64 `json:"dmg_res_ratio,omitempty"`
+	BlockerBlockBonus    int     `json:"blocker_block_bonus,omitempty"`
+	BlockerBlockMaxStack int     `json:"blocker_block_max_stack,omitempty"`
+	DeathBoomAtkScale    float64 `json:"death_boom_atk_scale,omitempty"`
+	DeathBoomFreeze      float64 `json:"death_boom_freeze,omitempty"`
+	FrozenTargetAtkScale float64 `json:"frozen_target_atk_scale,omitempty"`
+
 	//: ---- 机制前缀那一族（七个前缀，见 `enemy_mech.go`）----
 	//: 用匿名嵌入把 36 个字段**平铺**进 JSON：Python 侧就是平铺的，对拍要同形。
 	Mechs
