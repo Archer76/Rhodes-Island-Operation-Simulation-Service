@@ -6,7 +6,7 @@
 
 | Track | Total | Completed | Remaining | Progress |
 | --- | ---: | ---: | ---: | ---: |
-| Obtainable Operators (Strict 3-Layer Zero-Gap Audit) | 443 | 91 (`registeredZeroGap=89`, `zeroGapUnregistered=2`, verified 2026-12-25) | 352 | 20.54% |
+| Obtainable Operators (Strict 3-Layer Zero-Gap Audit) | 443 | 95 (`registeredZeroGap=93`, `zeroGapUnregistered=2`, verified 2026-12-25) | 348 | 21.44% |
 | Obtainable Operators (Wave Declarative + Engine Guard) | 443 | 437 (`talent_dodge` deterministic RNG landed; +Spot/Hoshiguma) | 6 | 98.65% |
 | Official Activities (Stage Packs + Mechs) | 79 | 79 / 79 (100% packed + plugin registered; 7 deep-audited + 72 boss/reborn framework) | 0 | 100.00% |
 | Official Activity Stage Entries (JSON Ready) | 2143 | 2143 / 2143 packed & loadable | 0 | 100.00% |
@@ -55,11 +55,11 @@
 | #9 | 2026年11月1日 12:00 | `char_4170_hdbell` | 行铃 | 4★ | SPECIAL/dispatcher | 0 | `[x]` done (`hdbell_spec.go`) |
 | #10 | 2026年10月9日 12:00 | `char_4231_clemnt` | 克莱门莎 | 6★ | WARRIOR/primguard | 0 | `[x]` done (`clemnt_spec.go`) |
 | #11 | 2026年10月9日 12:00 | `char_393_toledo` | 德·托莱多 | 5★ | SUPPORT/underminer | 0 | `[x]` done (`toledo_spec.go`) |
-| #12 | 2026年10月9日 12:00 | `char_4232_hbound` | 旅骨 | 5★ | SPECIAL/alchemist | 9 | `[ ]` queued |
-| #13 | 2026年9月4日 12:00 | `char_4217_makoto` | 结城理 | 6★ | SPECIAL/dollkeeper | 2 | `[~]` module gap only (`makoto_spec.go`, `uniequip_002_makoto`) |
-| #14 | 2026年9月4日 12:00 | `char_4218_aigis` | 埃癸斯 | 5★ | SNIPER/skybreaker | 4 | `[ ]` queued |
-| #15 | 2026年9月4日 12:00 | `char_4219_yukari` | 岳羽由加莉 | 5★ | SUPPORT/supportiveranger | 8 | `[ ]` queued |
-| #16 | 2026年9月4日 12:00 | `char_4220_kormr` | 虎狼丸 | 1★ | WARRIOR/sword | 3 | `[ ]` queued |
+| #12 | 2026年10月9日 12:00 | `char_4232_hbound` | 旅骨 | 5★ | SPECIAL/alchemist | 0 | `[x]` done (`hbound_spec.go`, `uniequip_002_hbound`) |
+| #13 | 2026年9月4日 12:00 | `char_4217_makoto` | 结城理 | 6★ | SPECIAL/dollkeeper | 0 | `[x]` done (`makoto_spec.go`, `uniequip_002_makoto`) |
+| #14 | 2026年9月4日 12:00 | `char_4218_aigis` | 埃癸斯 | 5★ | SNIPER/skybreaker | 0 | `[x]` done (`wave2_ops_spec.go`, `uniequip_002_aigis`) |
+| #15 | 2026年9月4日 12:00 | `char_4219_yukari` | 岳羽由加莉 | 5★ | SUPPORT/supportiveranger | 0 | `[x]` done (`yukari_spec.go`, `uniequip_002_yukari`) |
+| #16 | 2026年9月4日 12:00 | `char_4220_kormr` | 虎狼丸 | 1★ | WARRIOR/sword | 0 | `[x]` done (`wave2_ops_spec.go`) |
 | #17 | 2026年8月1日 12:00 | `char_1015_aglna2` | 予愿安洁莉娜 | 6★ | SPECIAL/skywalker | 0 | `[x]` done (`aglna2_spec.go`) |
 | #18 | 2026年8月1日 12:00 | `char_4235_thumpy` | 珊比 | 6★ | TANK/primprotector | 0 | `[x]` done (`thumpy_spec.go`) |
 
