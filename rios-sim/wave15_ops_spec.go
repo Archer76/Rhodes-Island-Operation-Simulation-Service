@@ -65,14 +65,6 @@ func init() {
 			},
 		},
 		{
-			charID: "char_4215_buddy", name: "罗德岛隐秘队", sourceKey: "buddy_4215_source",
-			claim: PluginClaimSpec{
-				AllowedModules: map[string]bool{},
-				TraitKeys:      map[string]bool{"atk_scale": true},
-				TalentKeys:     map[string]bool{"attack@atk_scale_boom": true, "attack@boom_duration": true, "attack@cost": true, "attack@max_boom_cnt": true, "attack@stun_duration": true, "max_cnt": true},
-			},
-		},
-		{
 			charID: "char_4226_veen", name: "维伊", sourceKey: "veen_4226_source",
 			claim: PluginClaimSpec{
 				AllowedModules: map[string]bool{},
