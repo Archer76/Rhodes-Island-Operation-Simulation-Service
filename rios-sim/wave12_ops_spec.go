@@ -8,7 +8,7 @@ import (
 // char_254_vodfox (巫恋), char_222_bpipe (风笛), char_379_sesa (慑砂),
 // char_226_hmau (吽), char_302_glaze (安比尔), char_356_broca (布洛卡),
 // char_308_swire (诗怀雅), char_220_grani (格拉尼), char_137_brownb (猎蜂),
-// char_172_svrash (银灰), char_101_sora (空), char_144_red (红)
+// char_101_sora (空), char_144_red (红)
 
 func init() {
 	for _, d := range []declarativePluginOp{
@@ -76,19 +76,6 @@ func init() {
 				AllowedModules: map[string]bool{},
 				TalentKeys:     map[string]bool{"max_stack_cnt": true, "atk": true},
 				SkillKeys:      map[int]map[string]bool{1: {"prob": true}, 2: {"base_attack_time": true}},
-			},
-		},
-		{
-			charID: "char_172_svrash", name: "银灰", sourceKey: "svrash_source",
-			claim: PluginClaimSpec{
-				AllowedModules: map[string]bool{},
-				TraitKeys:      map[string]bool{"atk_scale": true},
-				TalentKeys:     map[string]bool{"atk": true, "respawn_time": true},
-				SkillKeys: map[int]map[string]bool{
-					1: {"atk_scale": true},
-					2: {"def": true, "hp_recovery_per_sec_by_max_hp_ratio": true},
-					3: {"def": true, "atk": true, "attack@max_target": true},
-				},
 			},
 		},
 		{

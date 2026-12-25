@@ -1459,7 +1459,8 @@ func runSimContext(cancelCtx context.Context, spec *Spec) (*Verdict, error) {
 	var ops []*operator
 	var enemies []*enemy
 	onField := map[string]*operator{} //: char_id → 当前在场的那一个（含已阵亡的）
-	lastLeft := map[string]int64{}          //: char_id → 最近一次离场时刻
+	leader := svrashSquad(spec)
+	lastLeft := map[string]int64{}              //: char_id → 最近一次离场时刻
 	lastLeftRedeployMul := map[string]float64{} //: char_id → 离场时的再部署冷却倍率（如 P3R 交接 0.2）
 
 	cursor := 0
@@ -1607,6 +1608,9 @@ func runSimContext(cancelCtx context.Context, spec *Spec) (*Verdict, error) {
 			var cooldown timing.Deadline
 			if previouslyLeft {
 				rd := op.spec.RedeployTime
+				if leader != nil {
+					rd = leader.cooldown(d.CharID, rd)
+				}
 				if mul := lastLeftRedeployMul[d.CharID]; mul > 0 {
 					rd *= mul
 				}
@@ -1671,6 +1675,9 @@ func runSimContext(cancelCtx context.Context, spec *Spec) (*Verdict, error) {
 					delete(lastLeftRedeployMul, relayReplace.spec.CharID)
 				}
 				delete(onField, relayReplace.spec.CharID)
+			}
+			if leader != nil {
+				delete(leader.cards, d.CharID)
 			}
 			delete(lastLeftRedeployMul, d.CharID)
 			op.element = nil
@@ -2444,6 +2451,9 @@ func runSimContext(cancelCtx context.Context, spec *Spec) (*Verdict, error) {
 		resolve(enemies, &cost, &life, t, verdict)
 		asclnResolveDeaths(ops, enemies, t, verdict)
 		intrinsicCountTick(enemies, t)
+		if leader != nil && leader.nearby != 0 {
+			leader.markCards(ops)
+		}
 		// 离场时刻（1743-1750）：阵亡统一在这里记一次，再部署冷却靠它
 		for _, op := range ops {
 			if op.leftAt < 0 && (op.retreated || op.hp <= 0) {
@@ -4214,6 +4224,9 @@ func operatorsAttackMode(ops []*operator, enemies []*enemy, dt, t float64, spec 
 			//: 与"没被挡的那个"，两个倍率不同。写在出手那一层会让其中一个用错倍率。
 			atkBase := power
 			rangedScale := op.rangedScaleFor(target)
+			if op.spec.CharID == svrashID {
+				rangedScale = svrashScale(op, target, rangedScale)
+			}
 			if target.blockedBy != op && op.skillActive && op.spec.RangedAtkScale > 0 && op.spec.RangedAtkScale != 1 && validSkillRangedExemption(op.spec.CharID, op.spec.SkillRangedExemption) {
 				verdict.SkillRangedExemptions++
 				if traceOn {
@@ -4331,6 +4344,9 @@ func operatorsAttackMode(ops []*operator, enemies []*enemy, dt, t float64, spec 
 				if op.spec.CharID == "char_4010_etlchi" && !targetInvincible && dmg > 0 {
 					entelechiaStealBeforeDamage(op, target, t)
 				}
+				if op.spec.CharID == svrashID {
+					svrashArts(op, target, hitAtkBase*hitScale, targetRES)
+				}
 				dealt := target.takeTyped(dmg, usedType, op, false)
 				//: 逻各斯天赋二：**打中**之后把减益挂上去（作用于之后的伤害）。
 				//: 时点口径见 `logos_runtime.go::logosTalent2OnHit`；`dealt > 0`
@@ -4441,6 +4457,9 @@ func operatorsAttackMode(ops []*operator, enemies []*enemy, dt, t float64, spec 
 			op.entelechiaRuntime.S1EmpoweredSwing = false
 		} else {
 			spOnAttack(op)
+		}
+		if op.spec.CharID == svrashID && op.skillActive {
+			svrashFinishStrike(op)
 		}
 		if op.spec.CharID == surtrID && op.skillActive {
 			surtrFinishStrike(op, targets)
