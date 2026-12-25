@@ -2309,7 +2309,11 @@ func runSimContext(cancelCtx context.Context, spec *Spec) (*Verdict, error) {
 		//
 		// 位置是定的：刚攒满技力的那一帧就得算数，晚一帧会让每次开技都慢一个 dt。
 		var stunMasked []*operator
+		var mountainOff []*operator
 		for _, op := range ops {
+			if op != nil && op.spec.CharID == f12yinID && f12yinChargeStance(op) {
+				mountainOff = append(mountainOff, op)
+			}
 			if op != nil && op.spec.CharID == sariaID && op.skillReq && sariaAutomatic(op) {
 				op.skillReq = false
 			}
@@ -2325,6 +2329,11 @@ func runSimContext(cancelCtx context.Context, spec *Spec) (*Verdict, error) {
 			}
 		}
 		skillTickFrame(ops, t, spec, &cost, verdict)
+		// End after the skill tick so the off-switch frame cannot charge twice.
+		for _, op := range mountainOff {
+			deactivate(op)
+			verdict.Events = append(verdict.Events, Event{T: t, Kind: "skill", Who: op.spec.Name})
+		}
 		for _, op := range stunMasked {
 			op.dozeTimer = 0
 			op.dozeClock.Reset()
@@ -4216,6 +4225,9 @@ func operatorsAttackMode(ops []*operator, enemies []*enemy, dt, t float64, spec 
 			continue
 		}
 		entelechiaHits := 0
+		if op.spec.CharID == f12yinID {
+			power = f12yinAttack(op, targets, power, t, verdict)
+		}
 		for _, target := range targets {
 			//: ---- 特性「可以进行远程攻击，但攻击力降低至 v」（领主那一族，月见夜）----
 			//:
@@ -4464,6 +4476,9 @@ func operatorsAttackMode(ops []*operator, enemies []*enemy, dt, t float64, spec 
 			op.entelechiaRuntime.S1EmpoweredSwing = false
 		} else {
 			spOnAttack(op)
+		}
+		if op.spec.CharID == f12yinID && op.skillActive {
+			f12yinFinish(op, targets)
 		}
 		if op.spec.CharID == svrashID && op.skillActive {
 			svrashFinishStrike(op)
@@ -5151,7 +5166,7 @@ func enemiesAttackMode(ops []*operator, enemies []*enemy, dt, t float64, spec *S
 			continue
 		}
 		// 战栗 (Tremble)：阻挡该敌人的干员使其无法攻击
-		if isEnemyTrembleBlocked(e, ops) {
+		if isEnemyTrembleBlocked(e, ops) || f12yinTrembleBlocked(e, ops) {
 			continue
 		}
 		op := enemyTarget(e, ops, spec.RangedEnemies)
@@ -6185,6 +6200,11 @@ func (o *operator) rollTalentDodge(dmgType string) bool {
 	}
 	if !o.probChance(p, "talent_dodge", t, v) {
 		return false
+	}
+	if o.spec.CharID == f12yinID {
+		if r, ok := getOperatorState[f12yinRuntime](o); ok && r.tremble > 0 {
+			r.armed = true
+		}
 	}
 	if v != nil {
 		v.Events = append(v.Events, Event{T: t, Kind: "talent_dodge", Who: o.spec.Name})
