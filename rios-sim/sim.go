@@ -2426,7 +2426,13 @@ func runSimContext(cancelCtx context.Context, spec *Spec) (*Verdict, error) {
 		var act55AspdOps []*operator
 		for _, op := range ops {
 			if op != nil {
-				if d := op.act55AspdDelta() + dispatchActivityOperatorAspdDelta(op); d != 0 {
+				d := op.act55AspdDelta() + dispatchActivityOperatorAspdDelta(op)
+				if op.spec.CharID == botanyCharID {
+					if r, ok := getOperatorState[BotanyRuntime](op); ok {
+						d += float64(r.Stacks) * r.Config.Speed
+					}
+				}
+				if d != 0 {
 					savedAct55Aspd = append(savedAct55Aspd, op.shuAspd)
 					act55AspdOps = append(act55AspdOps, op)
 					op.shuAspd += d

@@ -33,17 +33,6 @@ func init() {
 			},
 		},
 		{
-			charID: "char_4223_botany", name: "伯塔尼", sourceKey: "botany_4223_source", instantS1: true,
-			claim: PluginClaimSpec{
-				AllowedModules: map[string]bool{},
-				TalentKeys:     map[string]bool{"attack_speed": true, "max_stack_cnt": true},
-				SkillKeys: map[int]map[string]bool{
-					1: map[string]bool{"atk_scale": true, "botany_s1_extra.atk_scale": true, "botany_s1_extra.ep_damage_ratio": true, "ep_damage_ratio": true},
-					2: map[string]bool{"attack@ep_break_recover_speed": true, "attack@ep_damage_ratio": true, "attack@extra_atk_scale": true, "attack@max_target": true},
-				},
-			},
-		},
-		{
 			charID: "char_4037_demetr", name: "贝洛内", sourceKey: "demetr_4037_source",
 			claim: PluginClaimSpec{
 				AllowedModules: map[string]bool{},

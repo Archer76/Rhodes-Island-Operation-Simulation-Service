@@ -97,6 +97,9 @@ func (e *enemy) triggerElementBurst(kind elementKind, burst elementBurst, attack
 	}
 	if kind == elemWater && e.sim != nil && e.sim.ops != nil {
 		for _, op := range *e.sim.ops {
+			if op != nil && op.spec.CharID == botanyCharID && op.alive() {
+				botanyBurst(op, e)
+			}
 			if op != nil && op.spec.CharID == clemntID && op.alive() && op.skillActive {
 				clemntMark(op, e, now)
 			}
@@ -181,6 +184,9 @@ func (e *enemy) tickElementBurst(dt, now float64) {
 				break
 			}
 		}
+	}
+	if e.element.cool[elemWater] > 0 && e.sim != nil && e.sim.ops != nil {
+		dt *= 1 + botanyRecovery(e)
 	}
 	done := e.element.tick(dt)
 	if len(done) > 0 {
