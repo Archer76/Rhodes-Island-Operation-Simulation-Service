@@ -20,17 +20,6 @@ func init() {
 			},
 		},
 		{
-			charID: "char_4222_taraxa", name: "风絮", sourceKey: "taraxa_4222_source",
-			claim: PluginClaimSpec{
-				AllowedModules: map[string]bool{},
-				TalentKeys:     map[string]bool{"block_cnt": true, "damage_resistance": true},
-				SkillKeys: map[int]map[string]bool{
-					1: map[string]bool{"attack@base_attack_time": true, "attack@fly_duration": true, "attack@fly_end_duration": true, "attack@fly_height": true, "attack@heal_scale": true},
-					2: map[string]bool{"attack@atk": true, "attack@fly_duration": true, "attack@fly_end_duration": true, "attack@fly_height": true, "attack@heal_scale": true, "attack@heal_scale_2": true, "attack@splash_num": true},
-				},
-			},
-		},
-		{
 			charID: "char_4221_ju", name: "矩", sourceKey: "ju_4221_source",
 			claim: PluginClaimSpec{
 				AllowedModules: map[string]bool{},
@@ -63,17 +52,6 @@ func init() {
 					1: map[string]bool{"atk": true, "def": true, "talent@def": true},
 					2: map[string]bool{"attack@nasti_s2[update_shield].interval": true, "attack@nasti_s2[update_shield].shield_each_hp_rate": true, "attack@nasti_s2[update_shield].shield_max_hp_rate": true, "talent@shield_each_hp_rate": true, "talent@shield_max_hp_rate": true},
 					3: map[string]bool{"atk": true, "def": true},
-				},
-			},
-		},
-		{
-			charID: "char_4214_cairn", name: "响石", sourceKey: "cairn_4214_source", instantS2: true,
-			claim: PluginClaimSpec{
-				AllowedModules: map[string]bool{},
-				TalentKeys:     map[string]bool{"ep_damage_ratio": true},
-				SkillKeys: map[int]map[string]bool{
-					1: map[string]bool{"max_hp": true},
-					2: map[string]bool{"atk_scale": true, "buff_duration": true, "ep_damage_ratio": true, "shield_hp_ratio": true, "shield_max_hp_ratio": true},
 				},
 			},
 		},

@@ -24,11 +24,11 @@ var aglna2ClaimSpec = PluginClaimSpec{
 		"height_offset": true,
 	},
 	TalentKeys: map[string]bool{
-		"atk":                                  true,
-		"atk_scale_hi":                         true,
-		"atk_scale_lo":                         true,
-		"hp_recovery_per_sec_by_max_hp_ratio":  true,
-		"mass_level":                           true,
+		"atk":                                 true,
+		"atk_scale_hi":                        true,
+		"atk_scale_lo":                        true,
+		"hp_recovery_per_sec_by_max_hp_ratio": true,
+		"mass_level":                          true,
 	},
 	SkillKeys: map[int]map[string]bool{
 		1: {
@@ -36,13 +36,13 @@ var aglna2ClaimSpec = PluginClaimSpec{
 			"attack@max_target": true,
 		},
 		2: {
-			"atk":                         true,
-			"attack@max_target":           true,
-			"base_attack_time":            true,
-			"buff_duration_ground_bound":  true,
-			"buff_duration_levitate":      true,
-			"chant_duration":              true,
-			"mass_level":                  true,
+			"atk":                        true,
+			"attack@max_target":          true,
+			"base_attack_time":           true,
+			"buff_duration_ground_bound": true,
+			"buff_duration_levitate":     true,
+			"chant_duration":             true,
+			"mass_level":                 true,
 		},
 		3: {
 			"aglna2_s_3[blocked].attack_speed":   true,
@@ -74,10 +74,10 @@ type Aglna2Config struct {
 
 	S1MaxTarget int
 
-	S2MaxTarget       int
-	S2LevitateDur     float64
-	S2GroundBoundDur  float64
-	S2AtkPct          float64
+	S2MaxTarget      int
+	S2LevitateDur    float64
+	S2GroundBoundDur float64
+	S2AtkPct         float64
 
 	S3AtkPct        float64
 	S3AtkScale      float64
@@ -183,6 +183,12 @@ func isOperatorLifted(op *operator) bool {
 	// 凯尔希·思衡托（守望医师）部署后默认起飞
 	if op.spec.CharID == kalts2CharID {
 		return true
+	}
+	// 风絮（守望医师）技能期间起飞
+	if op.spec.CharID == taraxaCharID {
+		if rt, ok := getOperatorState[TaraxaRuntime](op); ok {
+			return rt.Lifted
+		}
 	}
 	return false
 }
@@ -409,19 +415,19 @@ func (aglna2Handler) Tick(ops []*operator, enemies []*enemy, dt, t float64, spec
 		if op.skillActive && rt.Config.Slot == 2 && !rt.S2ControlDone {
 			rt.S2ControlDone = true
 			rng := op.targetRange()
-	if op.skillActive && rt.Config.Slot == 3 {
-		// S3「酸橙的心事」：周围 8 格（当前格 3×3）视作额外攻击范围
-		cx := int(math.RoundToEven(op.cell[0]))
-		cy := int(math.RoundToEven(op.cell[1]))
-		ext := make([][2]int, len(rng), len(rng)+9)
-		copy(ext, rng)
-		for dx := -1; dx <= 1; dx++ {
-			for dy := -1; dy <= 1; dy++ {
-				ext = append(ext, [2]int{cx + dx, cy + dy})
+			if op.skillActive && rt.Config.Slot == 3 {
+				// S3「酸橙的心事」：周围 8 格（当前格 3×3）视作额外攻击范围
+				cx := int(math.RoundToEven(op.cell[0]))
+				cy := int(math.RoundToEven(op.cell[1]))
+				ext := make([][2]int, len(rng), len(rng)+9)
+				copy(ext, rng)
+				for dx := -1; dx <= 1; dx++ {
+					for dy := -1; dy <= 1; dy++ {
+						ext = append(ext, [2]int{cx + dx, cy + dy})
+					}
+				}
+				rng = ext
 			}
-		}
-		rng = ext
-	}
 			for _, e := range enemies {
 				if e == nil || !e.alive() || e.leaked || e.offMap || e.isNeutralAlly() {
 					continue
@@ -440,19 +446,19 @@ func (aglna2Handler) Tick(ops []*operator, enemies []*enemy, dt, t float64, spec
 		// S3「酸橙的心事」：范围内飞行敌人减速；未阻挡时若技能范围内有未阻挡飞行敌人则瞬移至其所在格。
 		if op.skillActive && rt.Config.Slot == 3 {
 			rng := op.targetRange()
-	if op.skillActive && rt.Config.Slot == 3 {
-		// S3「酸橙的心事」：周围 8 格（当前格 3×3）视作额外攻击范围
-		cx := int(math.RoundToEven(op.cell[0]))
-		cy := int(math.RoundToEven(op.cell[1]))
-		ext := make([][2]int, len(rng), len(rng)+9)
-		copy(ext, rng)
-		for dx := -1; dx <= 1; dx++ {
-			for dy := -1; dy <= 1; dy++ {
-				ext = append(ext, [2]int{cx + dx, cy + dy})
+			if op.skillActive && rt.Config.Slot == 3 {
+				// S3「酸橙的心事」：周围 8 格（当前格 3×3）视作额外攻击范围
+				cx := int(math.RoundToEven(op.cell[0]))
+				cy := int(math.RoundToEven(op.cell[1]))
+				ext := make([][2]int, len(rng), len(rng)+9)
+				copy(ext, rng)
+				for dx := -1; dx <= 1; dx++ {
+					for dy := -1; dy <= 1; dy++ {
+						ext = append(ext, [2]int{cx + dx, cy + dy})
+					}
+				}
+				rng = ext
 			}
-		}
-		rng = ext
-	}
 			for _, e := range enemies {
 				if e == nil || !e.alive() || e.leaked || e.offMap || e.isNeutralAlly() || !e.spec.IsFlying {
 					continue
