@@ -2345,6 +2345,9 @@ func runSimContext(cancelCtx context.Context, spec *Spec) (*Verdict, error) {
 				op.autoSkill = false
 				op.skillReq = false
 			}
+			if op != nil && op.spec.CharID == snhuntCharID {
+				snhuntPrepare(op, enemies, t)
+			}
 			if op != nil && op.spec.CharID == lieselCharID {
 				lieselPrepare(op, enemies, t)
 			}
@@ -3924,6 +3927,9 @@ func operatorsAttackMode(ops []*operator, enemies []*enemy, dt, t float64, spec 
 			if err != nil {
 				return err
 			}
+		}
+		if op.spec.CharID == snhuntCharID && snhuntReloading(op) {
+			interval = snhuntReloadInterval
 		}
 		due := false
 		if frameMode {

@@ -46,18 +46,6 @@ func init() {
 			},
 		},
 		{
-			charID: "char_4211_snhunt", name: "雪猎", sourceKey: "snhunt_4211_source",
-			claim: PluginClaimSpec{
-				AllowedModules: map[string]bool{},
-				TraitKeys:      map[string]bool{"atk_scale": true, "value": true},
-				TalentKeys:     map[string]bool{"atk_scale": true, "cold": true},
-				SkillKeys: map[int]map[string]bool{
-					1: map[string]bool{"atk_scale": true},
-					2: map[string]bool{"atk_scale_1": true, "atk_scale_2": true, "ct": true},
-				},
-			},
-		},
-		{
 			charID: "char_394_hadiya", name: "哈蒂娅", sourceKey: "hadiya_394_source",
 			claim: PluginClaimSpec{
 				AllowedModules: map[string]bool{},
