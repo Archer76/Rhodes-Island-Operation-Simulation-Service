@@ -524,3 +524,41 @@ func TestOneOptLNSCandidates_RelocatesRapidDeathIntoMedicCover(t *testing.T) {
 		t.Fatalf("expected rapid-death op 望 relocated first into active medic cover [8,2], got %+v (label=%q)", cands[0].state[1].Position, cands[0].label)
 	}
 }
+
+func TestBuildOrderSwapCandidates_MovesLateDefenderBeforeFirstLeak(t *testing.T) {
+	st := &Stage{LevelID: "main_06-05"}
+	roles := map[string]opRoleInfo{
+		"桃金娘": {Profession: "PIONEER", IsVanguard: true, IsMelee: true, DeployCost: 10},
+		"提丰":  {Profession: "SNIPER", IsMelee: false, DeployCost: 24},
+		"星熊":  {Profession: "TANK", IsMelee: true, DeployCost: 23},
+	}
+	seedV := &Verdict{
+		Leaks:      1,
+		LeakEvents: [][3]any{{32.1, "狂暴宿主投掷手", 1}},
+		Events: []Event{
+			{T: 3.0, Kind: "deploy", Who: "桃金娘"},
+			{T: 17.0, Kind: "deploy", Who: "提丰"},
+			{T: 34.0, Kind: "deploy", Who: "星熊"},
+		},
+	}
+	seed := scoredState{
+		key: rankOf(seedV),
+		state: []CandidateRow{
+			{Operator: "桃金娘", Position: [2]int{5, 3}, Direction: "Right", Skill: 1},
+			{Operator: "提丰", Position: [2]int{8, 2}, Direction: "Left", Skill: 2},
+			{Operator: "星熊", Position: [2]int{7, 3}, Direction: "Left", Skill: 2},
+		},
+		v: seedV,
+	}
+	cands := buildOrderSwapCandidates(st, seed, roles, nil, 8)
+	found := false
+	for _, c := range cands {
+		if len(c.state) == 3 && c.state[0].Operator == "桃金娘" && c.state[1].Operator == "星熊" {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("expected late melee defender 星熊 shifted before first leak @32.1s right after vanguard")
+	}
+}

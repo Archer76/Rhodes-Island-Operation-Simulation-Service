@@ -41,10 +41,10 @@ func selectDiverseBeamV5(uniq []scoredState, beam int, roles map[string]opRoleIn
 		inSelected[stateOrderAwareDedupeKey(s.state)] = true
 	}
 
-	// 1) 浅中层（depth <= 4）独立先锋开局保护：若候选里有先锋但 Beam 里无先锋开局，保留最佳先锋开局
+	// 1) 浅中深层（depth <= 6）独立先锋开局保护：若候选里有先锋但 Beam 里无先锋开局，保留最佳先锋开局
 	depth := len(selected[0].state)
 	vanguardSlot := -1
-	if depth <= 4 && beam >= 4 {
+	if depth <= 6 && beam >= 4 {
 		vgCount := 0
 		vgIdx := -1
 		for i, s := range selected {
@@ -904,7 +904,11 @@ func expandDepthStatesV5(
 		// 2) 漏怪路径反查定向拦截（追加 + 早期漏怪前插）
 		if leakIdx != nil && seedWrap.v != nil && seedWrap.v.Leaks > 0 {
 			leakTime, _ := firstLeakInfo(seedWrap.v)
-			interceptors := leakIdx.findInterceptCandidates(seedWrap, roles, usedOp, usedPos, "", 2, 4)
+			maxTotal := 4
+			if leakTime > 0 && leakTime < 45.0 {
+				maxTotal = 6
+			}
+			interceptors := leakIdx.findInterceptCandidates(seedWrap, roles, usedOp, usedPos, "", 2, maxTotal)
 			for _, ic := range interceptors {
 				// 队尾追加
 				tail := make([]CandidateRow, 0, len(seed)+1)
@@ -924,6 +928,13 @@ func expandDepthStatesV5(
 						front = append(front, ic)
 						front = append(front, seed[insertAt:]...)
 						pushState(front)
+					}
+					// 极早期快怪（< 35s）且第 0 位是先锋时，额外尝试直接插至第 0 位（先拦快怪再下先锋）
+					if leakTime < 35.0 && insertAt == 1 {
+						first := make([]CandidateRow, 0, len(seed)+1)
+						first = append(first, ic)
+						first = append(first, seed...)
+						pushState(first)
 					}
 				}
 			}
@@ -1008,6 +1019,46 @@ func buildOrderSwapCandidates(
 			perm := append([]CandidateRow(nil), seed.state...)
 			perm[deathIdx], perm[deathIdx+1] = perm[deathIdx+1], perm[deathIdx]
 			pushPerm(fmt.Sprintf("阵亡位 %s 后移", seed.state[deathIdx].Operator), perm)
+		}
+	}
+
+	// 2.5) 若存在漏怪，将落地晚于首漏（或未上场）的阻挡/输出干员前移至首漏前落位
+	if seed.v != nil && seed.v.Leaks > 0 && len(out) < maxOut {
+		leakTime, _ := firstLeakInfo(seed.v)
+		if leakTime > 0 {
+			facts := extractVerdictFacts(seed.v)
+			targetPos := 0
+			if roles[seed.state[0].Operator].IsVanguard {
+				if dt0, ok := facts.deployTime[seed.state[0].Operator]; ok && dt0 < leakTime-2.0 {
+					targetPos = 1
+				}
+			}
+			// 第一轮优先近战阻挡位，第二轮允许远程输出位
+			for pass := 0; pass < 2 && len(out) < maxOut; pass++ {
+				for i := targetPos + 1; i < n && len(out) < maxOut; i++ {
+					opName := seed.state[i].Operator
+					r := roles[opName]
+					if r.Profession == "MEDIC" || r.IsVanguard {
+						continue
+					}
+					if pass == 0 && !r.IsMelee {
+						continue
+					}
+					if pass == 1 && r.IsMelee {
+						continue
+					}
+					dt, deployed := facts.deployTime[opName]
+					if deployed && dt <= leakTime-2.0 {
+						continue
+					}
+					perm := make([]CandidateRow, 0, n)
+					perm = append(perm, seed.state[:targetPos]...)
+					perm = append(perm, seed.state[i])
+					perm = append(perm, seed.state[targetPos:i]...)
+					perm = append(perm, seed.state[i+1:]...)
+					pushPerm(fmt.Sprintf("防漏位 %s 前移至 #%d", opName, targetPos+1), perm)
+				}
+			}
 		}
 	}
 
