@@ -5911,6 +5911,20 @@ func (e *enemy) takeTyped(amount float64, dmgType string, src *operator, ignores
 			}
 			dispatchActivityOnEnemyDamagedTyped(e, dealt, dmgType, src, tm)
 		}
+		if len(operatorEnemyDamagedHooks) > 0 && e.sim.ops != nil {
+			var tm float64
+			if e.sim.time != nil {
+				tm = *e.sim.time
+			}
+			for _, op := range *e.sim.ops {
+				if op == nil || !op.alive() {
+					continue
+				}
+				if dh, ok := operatorHandlerFor(op.spec.CharID).(EnemyDamagedHook); ok {
+					dh.OnEnemyDamaged(op, e, dealt, dmgType, src, tm, e.sim.verdict)
+				}
+			}
+		}
 	}
 	return dealt
 }

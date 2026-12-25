@@ -171,6 +171,19 @@ type EnemyHitRateModifier interface {
 	EnemyHitRateDeltaFor(op *operator, attacker *enemy, dmgType string) float64
 }
 
+// AllyTauntLevelProvider 允许在场干员向任意友方干员（含自身）提供动态嘲讽等级修正（如佩德洛 S2 -1 嘲讽）。
+type AllyTauntLevelProvider interface {
+	OperatorHandler
+	AllyTauntDeltaFor(provider *operator, target *operator) float64
+}
+
+// EnemyDamagedHook 在任意敌人实际受到伤害（enemy.takeTyped, dealt > 0）后触发，
+// 允许在场干员响应跨来源的伤害事件（如佩德洛 S1 标记在敌人受到法术伤害时触发追加法伤）。
+type EnemyDamagedHook interface {
+	OperatorHandler
+	OnEnemyDamaged(listener *operator, e *enemy, dealt float64, dmgType string, src *operator, t float64, verdict *Verdict)
+}
+
 // ---- CustomSources (OperatorOut <-> JSON <-> OperatorSpec) 通用证据载荷存取 ----
 
 func setOperatorOutCustomSource(out *OperatorOut, key string, val any) error {

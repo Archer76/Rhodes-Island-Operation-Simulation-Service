@@ -43,17 +43,6 @@ func init() {
 			},
 		},
 		{
-			charID: "char_4234_pedro", name: "佩德洛", sourceKey: "pedro_4234_source", instantS1: true, instantS2: true,
-			claim: PluginClaimSpec{
-				AllowedModules: map[string]bool{},
-				TalentKeys:     map[string]bool{"atk": true, "cnt": true},
-				SkillKeys: map[int]map[string]bool{
-					1: map[string]bool{"atk_scale": true, "debuff_atk_scale": true, "max_target": true},
-					2: map[string]bool{"atk_scale": true, "duration": true, "hp_ratio": true, "max_target": true, "taunt_level": true},
-				},
-			},
-		},
-		{
 			charID: "char_1049_catap2", name: "雷狼龙S空爆", sourceKey: "catap2_1049_source",
 			claim: PluginClaimSpec{
 				AllowedModules: map[string]bool{},

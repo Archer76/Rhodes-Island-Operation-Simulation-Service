@@ -598,7 +598,7 @@ func (o *operator) res() float64 {
 	return base
 }
 
-// tauntLevel 返回这名干员当前的嘲讽等级（默认为 0，含伏击客基础 -1 与技能/天赋加成）。
+// tauntLevel 返回这名干员当前的嘲讽等级（默认为 0，含伏击客基础 -1 与技能/天赋/友方增益加成）。
 func (o *operator) tauntLevel() float64 {
 	if o == nil {
 		return 0
@@ -606,6 +606,16 @@ func (o *operator) tauntLevel() float64 {
 	tl := 0.0
 	if tm, ok := operatorHandlerFor(o.spec.CharID).(TauntLevelModifier); ok {
 		tl = tm.ModifyTauntLevel(o, tl)
+	}
+	if len(operatorAllyTauntProviders) > 0 && o.sim != nil && o.sim.ops != nil {
+		for _, provider := range *o.sim.ops {
+			if provider == nil || !provider.alive() {
+				continue
+			}
+			if tp, ok := operatorHandlerFor(provider.spec.CharID).(AllyTauntLevelProvider); ok {
+				tl += tp.AllyTauntDeltaFor(provider, o)
+			}
+		}
 	}
 	return tl
 }
