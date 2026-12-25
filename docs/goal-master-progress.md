@@ -12,7 +12,7 @@
 | Track | Total | 🟢 Green (Deep Zero-Gap) | 🟡 Yellow (Partial / Unaudited) | 🔴 Red (Placeholder / Major Gap) |
 | --- | ---: | ---: | ---: | ---: |
 | Obtainable Operators | 443 | **113** (25.51%, strict 3-layer zero-gap) | **324** (declarative/engine-guarded only) | **6** (explicit unresolved gaps) |
-| Mainline Chapters (Ch.0–17) | 18 | **2** (`Ch.00`, `Ch.01`) | **5** (`Ch.02`–`Ch.04`, `Ch.06`, `Ch.08`) | **11** (`Ch.05`, `Ch.07`, `Ch.09`–`Ch.17`, bosses/traps done but >50% special mobs unhandled) |
+| Mainline Chapters (Ch.0–17) | 18 | **9** (`Ch.00`–`Ch.08`, Reunion Arc 100% closed) | **0** | **9** (`Ch.09`–`Ch.17`, Victoria/Mainss bosses/traps done, >50% special mobs pending) |
 | Official Activities (non-mainss) | 75 | **4** (`act52side`, `act54side`, `act55side`, `act56side`) | **4** (`act21mini`, `act31side`, `act50side`, `act53side`) | **67** (stage packs ready, boss-reborn skeleton placeholder only) |
 | Official Activity Stage Packs (JSON/SQLite Loadable) | 2143 | 2143 / 2143 loadable (data-pack layer only; ≠ mechanism closure) | — | — |
 

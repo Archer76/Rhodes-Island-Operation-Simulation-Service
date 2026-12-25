@@ -270,12 +270,12 @@ type mainReunionEnemyState struct {
 	DanceFireTimer  float64
 
 	// 梅菲斯特·歌者 (enemy_1514_smephi)
-	PoisonStacks   []float64 // 每层独立 30s 计时，最多 5 层
-	PoisonTick     float64
-	NextThreshold  float64 // 血线阈值：P1 每 20%，P3 每 15%
-	DormantRem     float64 // P2 最长 100s
-	DormantExitHP  float64
-	HealTimer      float64
+	PoisonStacks  []float64 // 每层独立 30s 计时，最多 5 层
+	PoisonTick    float64
+	NextThreshold float64 // 血线阈值：P1 每 20%，P3 每 15%
+	DormantRem    float64 // P2 最长 100s
+	DormantExitHP float64
+	HealTimer     float64
 
 	// 不死的黑蛇 (enemy_1515_bsnake)
 	ScreenActive       bool
@@ -1398,6 +1398,9 @@ func (cs *mainReunionCtxState) tickTraps(ctx *simCtx, ops []*operator, enemies [
 						continue
 					}
 					if mrEnemyCell(e) == targetCell {
+						if notifySotiwzOrePulse(ctx, e) {
+							continue
+						}
 						e.takeTyped(500.0, "TRUE", nil, false)
 					}
 				}
@@ -2001,8 +2004,8 @@ func (cs *mainReunionCtxState) tickFrstar(ctx *simCtx, e *enemy, st *mainReunion
 
 func (cs *mainReunionCtxState) sealTilesAround(ctx *simCtx, center [2]float64, radius float64, count int, ops []*operator, t float64, who string) {
 	type candTile struct {
-		cell [2]int
-		dist float64
+		cell  [2]int
+		dist  float64
 		hasOp bool
 	}
 	var cands []candTile
