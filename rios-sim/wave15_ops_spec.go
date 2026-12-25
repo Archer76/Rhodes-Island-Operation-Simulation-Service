@@ -21,18 +21,6 @@ func init() {
 			},
 		},
 		{
-			charID: "char_4224_turdus", name: "乌啾", sourceKey: "turdus_4224_source",
-			claim: PluginClaimSpec{
-				AllowedModules: map[string]bool{},
-				TraitKeys:      map[string]bool{"attack@chain.atk_scale": true, "attack@chain.max_target": true, "chain.atk_scale": true, "chain.max_target": true},
-				TalentKeys:     map[string]bool{"attack@chain.atk_scale_2": true, "chain.atk_scale_2": true},
-				SkillKeys: map[int]map[string]bool{
-					1: map[string]bool{"attack@chain.extra_value": true, "attack_speed": true},
-					2: map[string]bool{"bonus_duration": true, "turdus_s2[continues_heal].heal_scale": true, "turdus_s2[self_damage].hp_ratio": true},
-				},
-			},
-		},
-		{
 			charID: "char_4037_demetr", name: "贝洛内", sourceKey: "demetr_4037_source",
 			claim: PluginClaimSpec{
 				AllowedModules: map[string]bool{},

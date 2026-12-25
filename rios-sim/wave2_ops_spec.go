@@ -3,17 +3,15 @@ package main
 import (
 	"fmt"
 	"math"
-	"sort"
 
 	"rios-sim/core"
 	"rios-sim/mechanisms"
 )
 
-// wave2_ops_spec.go 实现最新一批 4 名干员的零冲突插件：
+// wave2_ops_spec.go 实现最新一批 3 名干员的零冲突插件：
 // 1. char_4220_kormr (虎狼丸, 1★ 剑豪)
 // 2. char_4188_confes (CONFESS-47, 1★ 尖兵)
-// 3. char_4227_gallus (GALLUS², 1★ 中坚术师)
-// 4. char_4218_aigis (埃癸斯, 5★ 巡空者)
+// 3. char_4218_aigis (埃癸斯, 5★ 巡空者)
 
 const (
 	kormrCharID    = "char_4220_kormr"
@@ -21,9 +19,6 @@ const (
 
 	confesCharID    = "char_4188_confes"
 	confesSourceKey = "confes_source"
-
-	gallusCharID    = "char_4227_gallus"
-	gallusSourceKey = "gallus_source"
 
 	aigisCharID    = "char_4218_aigis"
 	aigisSourceKey = "aigis_source"
@@ -35,9 +30,6 @@ func init() {
 
 	core.RegisterImplementedOperator(confesCharID, "CONFESS-47")
 	registerOperatorHandler(confesHandler{})
-
-	core.RegisterImplementedOperator(gallusCharID, "GALLUS²")
-	registerOperatorHandler(gallusHandler{})
 
 	core.RegisterImplementedOperator(aigisCharID, "埃癸斯")
 	registerOperatorHandler(aigisHandler{})
@@ -258,150 +250,7 @@ func (confesHandler) Tick(ops []*operator, enemies []*enemy, dt, t float64, spec
 }
 
 // =========================================================================
-// 3. char_4227_gallus (GALLUS²)
-// =========================================================================
-
-var gallusClaimSpec = PluginClaimSpec{
-	AllowedModules: map[string]bool{},
-	TalentKeys: map[string]bool{
-		"duration":         true,
-		"buff_duration":    true,
-		"magic_resistance": true,
-	},
-}
-
-type gallusRuntime struct {
-	ActiveUntil float64
-	BuffDur     float64
-	ResMulDelta float64
-	DebuffUntil map[int]float64
-}
-
-type gallusHandler struct{}
-
-func (gallusHandler) CharID() string { return gallusCharID }
-
-func (gallusHandler) BuildSource(out *OperatorOut, st *OperatorStats, row DeployRow, skillLevel int) error {
-	src, err := buildPluginSourceSpec(st, row, skillLevel)
-	if err != nil {
-		return err
-	}
-	return setOperatorOutCustomSource(out, gallusSourceKey, src)
-}
-
-func (gallusHandler) BuildGaps(out *OperatorOut, row DeployRow, skillActivates bool) ([]mechanisms.Gap, bool) {
-	src, ok, err := getOperatorOutCustomSource[PluginSourceSpec](out, gallusSourceKey)
-	if err != nil || !ok || src == nil || !src.ConsumerImplemented {
-		return nil, false
-	}
-	return pluginAuditGaps(src, out.Name, row.PlanIdx, skillActivates, gallusClaimSpec), true
-}
-
-func (gallusHandler) RemainingGaps(op OperatorSpec, instance int) []mechanisms.Gap {
-	src, ok, err := getOperatorSpecCustomSource[PluginSourceSpec](op, gallusSourceKey)
-	if err != nil || !ok || src == nil || !src.ConsumerImplemented {
-		return nil
-	}
-	return pluginAuditGaps(src, op.Name, instance, false, gallusClaimSpec)
-}
-
-func (gallusHandler) OnDeploy(op *operator, spec *Spec, t float64, verdict *Verdict) error {
-	src, ok, err := getOperatorSpecCustomSource[PluginSourceSpec](op.spec, gallusSourceKey)
-	if err != nil || !ok || src == nil {
-		return fmt.Errorf("gallus: missing source")
-	}
-	dur, buffDur, resMul := 20.0, 10.0, -0.25
-	for _, tal := range src.Talents {
-		nums, _, _ := extractRawBlackboardMap(tal.Raw)
-		if v, ok := nums["duration"]; ok && v > 0 {
-			dur = v
-		}
-		if v, ok := nums["buff_duration"]; ok && v > 0 {
-			buffDur = v
-		}
-		if v, ok := nums["magic_resistance"]; ok && v != 0 {
-			resMul = v
-		}
-	}
-	setOperatorState(op, &gallusRuntime{
-		ActiveUntil: t + dur,
-		BuffDur:     buffDur,
-		ResMulDelta: resMul,
-		DebuffUntil: map[int]float64{},
-	})
-	return nil
-}
-
-func (gallusHandler) EnemyResModifierFor(op *operator, enemyIndex int) (mulDelta float64, flatDelta float64) {
-	rt, ok := getOperatorState[gallusRuntime](op)
-	if !ok {
-		return 0, 0
-	}
-	if until, has := rt.DebuffUntil[enemyIndex]; has {
-		if op.sim == nil || op.sim.time == nil || *op.sim.time < until {
-			return rt.ResMulDelta, 0
-		}
-	}
-	return 0, 0
-}
-
-func (gallusHandler) PerformAttack(op *operator, ops []*operator, enemies []*enemy, power float64, t float64, verdict *Verdict) bool {
-	rt, ok := getOperatorState[gallusRuntime](op)
-	if !ok {
-		return false
-	}
-	rng := op.targetRange()
-	cands := make([]*enemy, 0, 8)
-	for _, e := range enemies {
-		if e == nil || !e.alive() || e.leaked || e.offMap || e.isNeutralAlly() || e.isSleeping() {
-			continue
-		}
-		if !enemySelectableByOperator(e, selAbility) {
-			continue
-		}
-		ec := [2]int{int(math.RoundToEven(e.position[0])), int(math.RoundToEven(e.position[1]))}
-		if inCells(rng, ec) {
-			cands = append(cands, e)
-		}
-	}
-	if len(cands) == 0 {
-		return false
-	}
-	activeWindow := t <= rt.ActiveUntil
-	sort.SliceStable(cands, func(i, j int) bool {
-		a, b := cands[i], cands[j]
-		if activeWindow {
-			ad := rt.DebuffUntil[a.index] > t
-			bd := rt.DebuffUntil[b.index] > t
-			if ad != bd {
-				return !ad // 优先未获得此效果的敌人
-			}
-		}
-		if a.tauntLevel() != b.tauntLevel() {
-			return a.tauntLevel() > b.tauntLevel()
-		}
-		return a.progress > b.progress
-	})
-	target := cands[0]
-	if activeWindow {
-		rt.DebuffUntil[target.index] = t + rt.BuffDur
-	}
-	dmg := resolveDamage(power, "MAGIC", 1.0, target.def(), target.res(), target.dodgeVs("MAGIC"))
-	dealt := target.takeTyped(dmg, "MAGIC", op, false)
-	if dealt > 0 && verdict != nil {
-		verdict.DamageDealt += dealt
-	}
-	if !target.alive() && !target.pendingReborn() && target.deathTime == 0 {
-		target.deathTime = t
-		if verdict != nil {
-			verdict.Events = append(verdict.Events, Event{T: t, Kind: "kill", Who: target.spec.Name})
-		}
-	}
-	return true
-}
-
-// =========================================================================
-// 4. char_4218_aigis (埃癸斯, P3R 联动 5★ 巡空者)
+// 3. char_4218_aigis (埃癸斯, P3R 联动 5★ 巡空者)
 // =========================================================================
 
 const aigisModuleID = "uniequip_002_aigis"
