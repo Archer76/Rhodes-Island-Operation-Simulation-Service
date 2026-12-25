@@ -455,6 +455,12 @@ func (act1MainMobsBattleHook) OnEnemyInit(e *enemy) {
 		e.invincible = true
 		e.spec.Unblockable = true
 		e.spec.LifeCost = 0
+		e.spec.Legs = nil // 移动完全由 CustomEnemyMove 追踪信标接管，且非首要目标，清完其余敌人即判胜
+	case e.spec.EnemyID == act1MainMobLrchld:
+		e.invincible = true
+		e.spec.Unblockable = true
+		e.spec.LifeCost = 0
+		e.spec.Legs = nil
 	case isAct1MainMobLrthef(e.spec.EnemyID):
 		e.spec.Unblockable = true
 	case isAct1MainMobLrrook(e.spec.EnemyID):
