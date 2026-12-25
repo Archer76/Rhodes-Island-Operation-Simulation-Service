@@ -1978,6 +1978,7 @@ func runSimContext(cancelCtx context.Context, spec *Spec) (*Verdict, error) {
 			skillUses = skillUses[1:]
 			if !dispatchActivityDeviceSkillUse(ctx, u.Cell, t) {
 				useSkill(ops, u.Cell)
+				veenStopRequested(ops)
 			}
 		}
 
@@ -3900,6 +3901,9 @@ func operatorsAttackMode(ops []*operator, enemies []*enemy, dt, t float64, spec 
 		}
 		if op.spec.CharID == entelechiaCharID && op.skillActive && op.entelechiaRuntime != nil && op.entelechiaRuntime.Slot == 2 {
 			op.attackTimer = 0
+			continue
+		}
+		if op.spec.CharID == veenCharID && veenFullIdle(op, enemies, t) {
 			continue
 		}
 		if ao, ok := operatorHandlerFor(op.spec.CharID).(AttackActionOverride); ok {

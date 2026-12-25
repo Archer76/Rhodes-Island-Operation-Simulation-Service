@@ -8,19 +8,6 @@ import (
 func init() {
 	for _, d := range []declarativePluginOp{
 		{
-			charID: "char_4226_veen", name: "维伊", sourceKey: "veen_4226_source",
-			claim: PluginClaimSpec{
-				AllowedModules: map[string]bool{},
-				TraitKeys:      map[string]bool{"merge_cnt": true, "times": true},
-				TalentKeys:     map[string]bool{"atk": true, "attack@duration": true, "attack@max_stack_cnt": true, "attack@value": true, "attack_speed": true},
-				SkillKeys: map[int]map[string]bool{
-					1: map[string]bool{"attack_speed": true},
-					2: map[string]bool{"attack@veen_s_2_buff[stack].atk": true, "attack@veen_s_2_buff[stack].attack_speed": true, "attack@veen_s_2_buff[stack].max_stack_cnt": true, "base_attack_time": true},
-					3: map[string]bool{"attack@base_atk_scale": true, "attack@bounce_atk_scale": true, "attack@delay": true, "attack@trigger_time": true, "attack_speed": true, "merge_hit_cnt": true},
-				},
-			},
-		},
-		{
 			charID: "char_1051_headb2", name: "怒潮凛冬", sourceKey: "headb2_1051_source",
 			claim: PluginClaimSpec{
 				AllowedModules: map[string]bool{},
