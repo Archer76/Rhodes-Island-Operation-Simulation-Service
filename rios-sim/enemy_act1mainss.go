@@ -147,8 +147,8 @@ type act1MainEnemyState struct {
 	TimeoutTriggered bool
 
 	// lrdead P2 激光技能
-	LaserCD        float64
-	LaserRem       float64
+	LaserCD         float64
+	LaserRem        float64
 	HalfHPTriggered bool
 
 	// lrtsia 特蕾西娅
@@ -657,6 +657,21 @@ func (act1MainBattleHook) TickEnemies(ctx *simCtx, dt, t float64) {
 					st.P3Done = true
 					e.invincible = false
 					ctx.DamageEnemyTrue(e, e.hp+1, t)
+					// 特蕾西娅退场时，场上所有残留茧/茧缚随之一同消散（避免静态非首要目标拖入 900s 超时）
+					if ctx.enemies != nil {
+						for _, other := range *ctx.enemies {
+							if other == nil || other == e || !other.alive() {
+								continue
+							}
+							if strings.HasPrefix(other.spec.EnemyID, "enemy_1432_lrccon") ||
+								other.spec.Name == "茧缚" || other.spec.Name == "茧" {
+								other.spec.LifeCost = 0
+								other.hp = 0
+								other.offMap = true
+								releaseEnemyBlock(other)
+							}
+						}
+					}
 				}
 				continue
 			}

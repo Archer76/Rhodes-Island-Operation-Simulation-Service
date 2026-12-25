@@ -910,14 +910,12 @@ func expandDepthStatesV5(
 	allyPool *allyCoveragePool,
 	leakIdx *leakRouteIndex,
 ) ([][]CandidateRow, int) {
-	states, tried := expandDepthStatesWithHealers(seeds, baseCands, fallbackCands, roles, altSkills, allyPool)
+	baseStates, tried := expandDepthStatesWithHealers(seeds, baseCands, fallbackCands, roles, altSkills, allyPool)
 	if len(seeds) == 0 || (allyPool == nil && leakIdx == nil) {
-		return states, tried
+		return baseStates, tried
 	}
-	seenExact := make(map[string]bool, len(states))
-	for _, st := range states {
-		seenExact[exactOrderSig(st)] = true
-	}
+	seenExact := make(map[string]bool, len(baseStates)+32)
+	priorityStates := make([][]CandidateRow, 0, 32)
 	pushState := func(next []CandidateRow) {
 		k := exactOrderSig(next)
 		if seenExact[k] {
@@ -925,7 +923,7 @@ func expandDepthStatesV5(
 		}
 		seenExact[k] = true
 		tried++
-		states = append(states, next)
+		priorityStates = append(priorityStates, next)
 	}
 
 	for _, seedWrap := range seeds {
@@ -997,7 +995,18 @@ func expandDepthStatesV5(
 			}
 		}
 	}
-	return states, tried
+	// 故障驱动状态（医疗前插 + 漏怪定向拦截）置顶，确保慢关/大编队截断时绝不被裁掉
+	out := make([][]CandidateRow, 0, len(priorityStates)+len(baseStates))
+	out = append(out, priorityStates...)
+	for _, st := range baseStates {
+		k := exactOrderSig(st)
+		if seenExact[k] {
+			continue
+		}
+		seenExact[k] = true
+		out = append(out, st)
+	}
+	return out, tried
 }
 
 func exactOrderSig(seq []CandidateRow) string {
@@ -1591,7 +1600,7 @@ func refineWithV5LNS(
 			}
 			addBatch(buildOrderSwapCandidates(st, sd, roles, roster, orderQuota))
 			addBatch(buildOneOptLNSCandidates(st, sd, baseCands, fallbackCands, roles, altSkills, allyPool, leakIdx, roster, optQuota))
-			addBatch(buildV2AdvancedTacticalCandidates(st, sd, roles, allyPool, leakIdx, respawnByOp, roster, v2TactQuota))
+			addBatch(buildV2AdvancedTacticalCandidates(st, sd, baseCands, roles, allyPool, leakIdx, respawnByOp, roster, v2TactQuota))
 			addBatch(buildManualSkillTimingCandidates(st, sd, roles, roster, skillQuota))
 			addBatch(buildTacticalRefinements(st, sd, baseCands, fallbackCands, roles, respawnByOp, roster, tactQuota))
 		}

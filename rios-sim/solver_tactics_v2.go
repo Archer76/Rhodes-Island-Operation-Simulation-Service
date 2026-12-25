@@ -16,6 +16,7 @@ import (
 func buildV2AdvancedTacticalCandidates(
 	st *Stage,
 	seed scoredState,
+	baseCands []CandidateRow,
 	roles map[string]opRoleInfo,
 	allyPool *allyCoveragePool,
 	leakIdx *leakRouteIndex,
@@ -41,6 +42,13 @@ func buildV2AdvancedTacticalCandidates(
 		}
 		seen[sig] = true
 		out = append(out, tc)
+	}
+
+	// 0) 残局超时补刀（0 漏怪满血但剩站桩/高血 Boss 拖到超时）：追加未上场高输出补刀
+	if seed.v.TimedOut && seed.v.Leaks == 0 && len(seed.v.Remnants) > 0 && len(baseCands) > 0 {
+		for _, tc := range buildRemnantFinisherCandidates(st, seed, baseCands, roles, roster, 6) {
+			push(tc)
+		}
 	}
 
 	// 1) 双核联合爆发技能轴 + 医疗/奶盾提前开技保活
@@ -324,6 +332,66 @@ func buildLeakRouteFastDropCandidates(
 			p.Title = fmt.Sprintf("%d 人（%s）", len(seed.state), label)
 			out = append(out, tacticalCandidate{label: label, state: seed.state, plan: p})
 		}
+	}
+	return out
+}
+
+// buildRemnantFinisherCandidates 当方案已经 0 漏怪但因残余高血/站桩 Boss（如 H14-4 特蕾西娅）
+// 导致超时时，自动从未上场的高输出干员中挑选补刀位直接追加到队尾。
+func buildRemnantFinisherCandidates(
+	st *Stage,
+	seed scoredState,
+	baseCands []CandidateRow,
+	roles map[string]opRoleInfo,
+	roster *core.RosterRead,
+	maxOut int,
+) []tacticalCandidate {
+	if st == nil || seed.v == nil || len(baseCands) == 0 || maxOut <= 0 {
+		return nil
+	}
+	usedOp := make(map[string]bool, len(seed.state))
+	usedPos := make(map[[2]int]bool, len(seed.state))
+	for _, c := range seed.state {
+		usedOp[c.Operator] = true
+		usedPos[c.Position] = true
+	}
+	type scoredAdd struct {
+		cand  CandidateRow
+		score float64
+	}
+	var pool []scoredAdd
+	perOp := map[string]int{}
+	for _, c := range baseCands {
+		if usedOp[c.Operator] || usedPos[c.Position] {
+			continue
+		}
+		r := roles[c.Operator]
+		if r.IsVanguard || r.Profession == "MEDIC" {
+			continue
+		}
+		sc := c.Dwell + float64(r.DeployCost)*0.2
+		if !r.IsSupport {
+			sc += 25.0
+		}
+		pool = append(pool, scoredAdd{cand: c, score: sc})
+	}
+	sort.SliceStable(pool, func(i, j int) bool { return pool[i].score > pool[j].score })
+	var out []tacticalCandidate
+	for _, it := range pool {
+		if len(out) >= maxOut {
+			break
+		}
+		if perOp[it.cand.Operator] >= 2 {
+			continue
+		}
+		perOp[it.cand.Operator]++
+		next := make([]CandidateRow, 0, len(seed.state)+1)
+		next = append(next, seed.state...)
+		next = append(next, it.cand)
+		p := planFromState(st.LevelID, next, roster)
+		label := fmt.Sprintf("残局补刀 +%s@%v%s", it.cand.Operator, it.cand.Position, it.cand.Direction)
+		p.Title = fmt.Sprintf("%d 人（%s）", len(next), label)
+		out = append(out, tacticalCandidate{label: label, state: next, plan: p})
 	}
 	return out
 }

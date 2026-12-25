@@ -715,7 +715,10 @@ func SolveWithProgress(level, path string, q SolveQuery, notify func(progress.Sn
 	var beamStates []scoredState
 	var overall *scoredState
 	slowStage := false
-	const beamWallBudget = 38 * time.Second
+	beamWallBudget := 38 * time.Second
+	if maxOps >= 8 {
+		beamWallBudget = 55 * time.Second
+	}
 	for depth := 1; depth <= maxOps; depth++ {
 		if depth > 1 && time.Since(started) >= beamWallBudget {
 			emit("filtering", fmt.Sprintf("第 %d 层触发慢关墙钟预算（%.1fs），提前转入精修", depth, time.Since(started).Seconds()))
@@ -724,8 +727,10 @@ func SolveWithProgress(level, path string, q SolveQuery, notify func(progress.Sn
 		layerStarted := time.Now()
 		stats.Depths++
 		states, tried := expandDepthStatesV5(beamStates, baseCands, fallbackCands, roles, altSkills, allyPool, leakIdx)
-		if slowStage && len(states) > 28 {
-			states = states[:28]
+		if slowStage && len(states) > 48 {
+			states = states[:48]
+		} else if depth >= 2 && len(states) > 128 {
+			states = states[:128]
 		}
 		stats.StatesBuilt += len(states)
 		//: ★★ 2026-09-28 博士裁：「多线程要做，出三星直接给结果」——见 `evalDepthParallel`
