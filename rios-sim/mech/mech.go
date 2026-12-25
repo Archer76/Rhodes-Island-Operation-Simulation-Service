@@ -591,6 +591,10 @@ func Load(cfg map[string]json.RawMessage, ids ...string) (*Set, error) {
 		known[name] = true
 	}
 	for name := range cfg {
+		// SQLite 关卡资源包会把关卡级元数据（runes / route_modes / local_enemies）同放在 mech_config 中
+		if name == "runes" || name == "route_modes" || name == "local_enemies" {
+			continue
+		}
 		if !known[name] {
 			return nil, fmt.Errorf("规格里带了机制 %q 的参数，但它没被点名"+
 				"（点名的：%v）——两边对不上时不许猜", name, ids)
@@ -762,6 +766,155 @@ func (s *Set) SnowSpreadForward(opIndex int, dir [2]int, maxTiles int, walkable 
 		}
 	}
 	return total
+}
+
+func (s *Set) findAct55Trench() *act55TrenchMech {
+	if s == nil {
+		return nil
+	}
+	for _, m := range s.all {
+		if t, ok := m.(*act55TrenchMech); ok {
+			return t
+		}
+	}
+	return nil
+}
+
+func (s *Set) findAct55Boss() *act55BossMech {
+	if s == nil {
+		return nil
+	}
+	for _, m := range s.all {
+		if b, ok := m.(*act55BossMech); ok {
+			return b
+		}
+	}
+	return nil
+}
+
+func (s *Set) Act55IsTrenchCell(cell [2]int) bool {
+	if t := s.findAct55Trench(); t != nil {
+		return t.IsTrenchCell(cell)
+	}
+	return false
+}
+
+func (s *Set) Act55IsTrenchMode0(cell [2]int) bool {
+	if t := s.findAct55Trench(); t != nil {
+		return t.IsTrenchMode0(cell)
+	}
+	return false
+}
+
+func (s *Set) Act55IsConnectedTrench(cell [2]int) bool {
+	if t := s.findAct55Trench(); t != nil {
+		return t.IsConnectedTrench(cell)
+	}
+	return false
+}
+
+func (s *Set) Act55HasFlipboard(cell [2]int) (string, bool) {
+	if t := s.findAct55Trench(); t != nil {
+		return t.HasFlipboard(cell)
+	}
+	return "", false
+}
+
+func (s *Set) Act55PlaceFlipboard(cell [2]int, key string) bool {
+	if t := s.findAct55Trench(); t != nil {
+		return t.PlaceFlipboard(cell, key)
+	}
+	return false
+}
+
+func (s *Set) Act55DestroyFlipboard(cell [2]int, allowH bool) bool {
+	if t := s.findAct55Trench(); t != nil {
+		return t.DestroyFlipboard(cell, allowH)
+	}
+	return false
+}
+
+func (s *Set) Act55ScheduleDestroyFlipboard(cell [2]int, delay float64, allowH bool) {
+	if t := s.findAct55Trench(); t != nil {
+		t.ScheduleDestroyFlipboard(cell, delay, allowH)
+	}
+}
+
+func (s *Set) Act55DeployGrenade(cell [2]int) bool {
+	if t := s.findAct55Trench(); t != nil {
+		t.DeployGrenade(cell)
+		return true
+	}
+	return false
+}
+
+func (s *Set) Act55OnOperatorDeploy(opIdx int, charID string, cell [2]int) {
+	if t := s.findAct55Trench(); t != nil {
+		t.OnOperatorDeploy(opIdx, charID, cell)
+	}
+}
+
+func (s *Set) Act55GrenadeCost(influenceLevel int) int {
+	if t := s.findAct55Trench(); t != nil {
+		return t.GrenadeCost(influenceLevel)
+	}
+	return Act55GrenadeCost(influenceLevel, 1.0)
+}
+
+func (s *Set) Act55TokenCount(key string, base int) int {
+	if t := s.findAct55Trench(); t != nil {
+		return t.TokenCount(key, base)
+	}
+	return base
+}
+
+func (s *Set) Act55IsInKingdom(cell [2]int) bool {
+	if b := s.findAct55Boss(); b != nil {
+		return b.IsInKingdom(cell)
+	}
+	return false
+}
+
+func (s *Set) Act55KingdomCount() int {
+	if b := s.findAct55Boss(); b != nil {
+		return b.KingdomCount()
+	}
+	return 0
+}
+
+func (s *Set) Act55SpawnKingdoms(sourceID string, group int, count int) [][2]int {
+	if b := s.findAct55Boss(); b != nil {
+		return b.SpawnKingdoms(sourceID, group, count)
+	}
+	return nil
+}
+
+func (s *Set) Act55ClearKingdomsAround(cell [2]int, radius float64) int {
+	if b := s.findAct55Boss(); b != nil {
+		return b.ClearKingdomsAround(cell, radius)
+	}
+	return 0
+}
+
+func (s *Set) Act55ClearAllKingdoms(sourceID string) int {
+	if b := s.findAct55Boss(); b != nil {
+		return b.ClearAllKingdoms(sourceID)
+	}
+	return 0
+}
+
+func (s *Set) Act55FireballColRanges() [][2]int {
+	if b := s.findAct55Boss(); b != nil {
+		return b.FireballColRanges()
+	}
+	return nil
+}
+
+func (s *Set) Act55HasCameraPlugin() bool {
+	if b := s.findAct55Boss(); b != nil {
+		return b.HasCameraPlugin()
+	}
+	return false
 }
 
 // DeployDamage 汇总所有机制的"部署瞬间一次性环境伤害"（见 `DeployDamager`）。

@@ -63,9 +63,6 @@ func LoadSkillCatalog() (*SkillCatalog, error) {
 	return &SkillCatalog{chars, skills}, nil
 }
 func (c *SkillCatalog) Resolve(d DeployOrder, entry *RosterEntry, charID string) (slot, level, mastery int, err error) {
-	if d.Skill < 0 || d.Skill > 3 {
-		return 0, 0, 0, fmt.Errorf("技能槽%d越界", d.Skill)
-	}
 	raw, ok := c.Characters[charID]
 	if !ok {
 		return 0, 0, 0, fmt.Errorf("没有干员%s的技能槽数据", charID)
@@ -78,20 +75,20 @@ func (c *SkillCatalog) Resolve(d DeployOrder, entry *RosterEntry, charID string)
 	if err = json.Unmarshal(raw, &char); err != nil {
 		return
 	}
-	slot = d.Skill
-	if len(char.Skills) == 0 {
-		if slot != 0 || d.Mastery != 0 || d.SkillLevel != nil {
+	ids := make([]string, len(char.Skills))
+	for i, s := range char.Skills {
+		ids[i] = s.ID
+	}
+	id, slot, err := SelectSkillSlot(charID, ids, d.Skill, entry)
+	if err != nil {
+		return 0, 0, 0, err
+	}
+	if id == "" {
+		if d.Mastery != 0 || d.SkillLevel != nil {
 			return 0, 0, 0, fmt.Errorf("%s没有技能，不能请求技能槽/等级/专精", d.Operator)
 		}
 		return 0, 0, 0, nil
 	}
-	if slot == 0 {
-		slot = 1
-	}
-	if slot > len(char.Skills) {
-		return 0, 0, 0, fmt.Errorf("%s没有技能槽%d", d.Operator, slot)
-	}
-	id := char.Skills[slot-1].ID
 	level, mastery, err = ResolveSkillTraining(d, entry, id)
 	if err != nil {
 		return

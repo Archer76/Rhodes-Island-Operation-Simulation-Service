@@ -21,6 +21,45 @@ func trainingInt(raw json.RawMessage, field string, min, max int) (int, error) {
 	return n, nil
 }
 
+// SelectSkillSlot resolves a requested slot (0-3) to its concrete skill ID and 1-based slot.
+// When slot == 0 and entry carries DefaultSkillID, it resolves that default skill slot;
+// otherwise it falls back to slot 1 (preserving compatibility for rosters without defaultSkillId).
+func SelectSkillSlot(charID string, skillIDs []string, slot int, entry *RosterEntry) (id string, resolvedSlot int, err error) {
+	if slot < 0 || slot > 3 {
+		return "", 0, fmt.Errorf("%s 的技能槽%d越界（0–3）", charID, slot)
+	}
+	if len(skillIDs) == 0 {
+		if slot != 0 {
+			return "", 0, fmt.Errorf("%s 没有技能，不能选择槽%d", charID, slot)
+		}
+		if entry != nil && entry.DefaultSkillID != "" {
+			return "", 0, fmt.Errorf("%s 没有技能，但名册默认技能为 %s", charID, entry.DefaultSkillID)
+		}
+		return "", 0, nil
+	}
+	if slot == 0 {
+		if entry != nil && entry.DefaultSkillID != "" {
+			matched := 0
+			for i, sid := range skillIDs {
+				if sid == entry.DefaultSkillID {
+					matched = i + 1
+					break
+				}
+			}
+			if matched == 0 {
+				return "", 0, fmt.Errorf("%s 的名册默认技能 %s 不在技能列表中", charID, entry.DefaultSkillID)
+			}
+			slot = matched
+		} else {
+			slot = 1
+		}
+	}
+	if slot > len(skillIDs) {
+		return "", 0, fmt.Errorf("%s 没有%d号技能槽（只有%d个），不截断", charID, slot, len(skillIDs))
+	}
+	return skillIDs[slot-1], slot, nil
+}
+
 // ResolveSkillTraining uses roster training as truth. An explicit request may
 // confirm that truth, not replace it. Without a roster, saved plans are self-contained.
 // Missing ordinary roster training defaults to 7; missing mastery defaults to 0.

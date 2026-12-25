@@ -176,12 +176,15 @@ func buildTyphonSourceSpec(st *OperatorStats, slot, skillLevel int) (*TyphonSour
 
 	modID := st.Module
 	if modID != "" && st.ModuleLevel > 0 {
-		if modID != typhonXModuleID && modID != typhonYModuleID {
+		const typhonISModuleID = "uniequip_004_typhon"
+		if modID != typhonXModuleID && modID != typhonYModuleID && modID != typhonISModuleID {
 			return nil, fmt.Errorf("typhon source: unrecognized module id %s", modID)
 		}
 		modKind := "X"
 		if modID == typhonYModuleID {
 			modKind = "Y"
+		} else if modID == typhonISModuleID {
+			modKind = "IS"
 		}
 		out.ModuleKind = modKind
 
@@ -200,6 +203,7 @@ func buildTyphonSourceSpec(st *OperatorStats, slot, skillLevel int) (*TyphonSour
 
 		var phaseFields struct {
 			Parts []struct {
+				ValidInGameTag          string `json:"validInGameTag"`
 				OverrideTraitDataBundle struct {
 					Candidates []json.RawMessage `json:"candidates"`
 				} `json:"overrideTraitDataBundle"`
@@ -210,6 +214,10 @@ func buildTyphonSourceSpec(st *OperatorStats, slot, skillLevel int) (*TyphonSour
 		}
 		if err := json.Unmarshal(modLvl.Raw, &phaseFields); err == nil {
 			for _, part := range phaseFields.Parts {
+				if part.ValidInGameTag != "" {
+					// 集成战略等限定模式词条在常规战斗中不激活，仅保留基础面板加成
+					continue
+				}
 				if len(part.OverrideTraitDataBundle.Candidates) > 0 {
 					var bestTrait json.RawMessage
 					bestRank := -1

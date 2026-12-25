@@ -15,6 +15,21 @@ type SpecBuilder interface {
 	BuildSource(out *OperatorOut, st *OperatorStats, row DeployRow, skillLevel int) error
 }
 
+// BuildGapCollector 在 buildOperatorOutWithInputs 阶段接管单干员的规格缺口审计。
+// 当干员的专属 SourceSpec 已由主循环完整消费（ConsumerImplemented == true）时，返回 (gaps, true)
+// 以替代通用的 operatorMechanismGapsWithInputs 黑板扫描；返回 (nil, false) 时回退至通用扫描。
+type BuildGapCollector interface {
+	OperatorHandler
+	BuildGaps(out *OperatorOut, row DeployRow, skillActivates bool) (gaps []mechanisms.Gap, handled bool)
+}
+
+// ConsumedGapFilter 在通用 operatorMechanismGapsWithInputs 扫描后，剔除已由该干员专属消费器
+// 闭环处理的缺口条目，避免在公共层按 CharID 硬编码过滤分支。
+type ConsumedGapFilter interface {
+	OperatorHandler
+	FilterConsumedGaps(module string, slot int, gaps []mechanisms.Gap) []mechanisms.Gap
+}
+
 // GapCollector 负责在 specMechanismGaps 中收集单干员的专属剩余缺口。
 type GapCollector interface {
 	OperatorHandler
@@ -149,8 +164,9 @@ type ExitHook interface {
 }
 
 var (
-	operatorHandlers = map[string]OperatorHandler{}
-	operatorTickers  []Ticker
+	operatorHandlers       = map[string]OperatorHandler{}
+	operatorTickers        []Ticker
+	operatorCostGenerators []OperatorCostGenerator
 )
 
 func registerOperatorHandler(h OperatorHandler) {
@@ -160,6 +176,9 @@ func registerOperatorHandler(h OperatorHandler) {
 	operatorHandlers[h.CharID()] = h
 	if tk, ok := h.(Ticker); ok {
 		operatorTickers = append(operatorTickers, tk)
+	}
+	if cg, ok := h.(OperatorCostGenerator); ok {
+		operatorCostGenerators = append(operatorCostGenerators, cg)
 	}
 }
 

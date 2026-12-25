@@ -49,6 +49,12 @@ func (e *enemy) applyElementDamage(kind elementKind, amount float64, attacker *o
 	if kind < elemSanity || kind > elemAnger || amount <= 0 {
 		return false
 	}
+	if len(registeredActivityBattleHooks) > 0 {
+		amount = dispatchActivityFilterEnemyElementInjury(e, kind, amount, attacker, now)
+		if amount <= 0 {
+			return false
+		}
+	}
 	el := e.ensureElement()
 	if el.anyCooling() {
 		return false
@@ -98,6 +104,7 @@ func (e *enemy) triggerElementBurst(kind elementKind, burst elementBurst, attack
 		trace("ELEMBURST t=%.4f enemy=%s idx=%d kind=%s dur=%.2f direct=%.1f",
 			now, e.spec.Name, e.index, elementName(kind), burst.Duration, burst.Direct)
 	}
+	dispatchActivityOnEnemyElementBurst(e, kind, attacker, now)
 }
 
 func (e *enemy) resolveBurstDamage(amount float64, dmgType string) float64 {
@@ -120,7 +127,7 @@ func (e *enemy) applyElementBurstHP(dmg float64, attacker *operator, now float64
 	if dmg <= 0 || !e.alive() {
 		return 0
 	}
-	dealt := e.take(dmg, attacker)
+	dealt := e.takeTyped(dmg, "ELEMENT", attacker, false)
 	if dealt > 0 {
 		if e.sim != nil && e.sim.verdict != nil {
 			e.sim.verdict.DamageDealt += dealt
@@ -206,14 +213,41 @@ func (e *enemy) def() float64 {
 	if e == nil {
 		return 0
 	}
-	return math.Max(0.0, e.spec.DEF+e.act56DefDelta()-e.elemDefDown)
+	d := e.spec.DEF + e.act56DefDelta() - e.elemDefDown
+	if ad := dispatchActivityEnemyDefDelta(e); ad != 0 {
+		d += ad
+	}
+	if e.sim != nil && e.sim.ops != nil {
+		mulDelta, flatDelta := 0.0, 0.0
+		for _, op := range *e.sim.ops {
+			if op == nil || !op.alive() {
+				continue
+			}
+			if h, ok := operatorHandlerFor(op.spec.CharID).(EnemyDefDebuffHook); ok {
+				m, f := h.EnemyDefModifierFor(op, e.index)
+				mulDelta += m
+				flatDelta += f
+			}
+		}
+		if flatDelta != 0 {
+			d += flatDelta
+		}
+		if mulDelta != 0 {
+			d *= math.Max(0.0, 1.0+mulDelta)
+		}
+	}
+	return math.Max(0.0, d)
 }
 
 func (e *enemy) atk() float64 {
 	if e == nil {
 		return 0
 	}
-	return math.Max(0.0, (e.spec.ATK+e.act56AtkDelta())*e.act56AtkMul()*e.elemAtkMultiplier())
+	base := e.spec.ATK + e.act56AtkDelta()
+	if ad := dispatchActivityEnemyAtkDelta(e); ad != 0 {
+		base += ad
+	}
+	return math.Max(0.0, base*e.act56AtkMul()*e.act55AtkMul()*e.elemAtkMultiplier())
 }
 
 func (e *enemy) elemAtkMultiplier() float64 {
@@ -251,4 +285,158 @@ func (e *enemy) elemAspdBonus() float64 {
 		}
 	}
 	return bonus
+}
+
+// ---- H8: 干员侧元素损伤与爆发（复用 element.go::burstOnOperator 权威爆发参数表） ----
+
+func (o *operator) ensureElement() *elementState {
+	if o.element == nil {
+		o.element = newElementState(defaultMaxEP)
+	}
+	return o.element
+}
+
+func (o *operator) applyElementDamage(kind elementKind, amount float64, now float64) bool {
+	if o == nil || !o.alive() || kind < elemSanity || kind > elemAnger || amount <= 0 {
+		return false
+	}
+	el := o.ensureElement()
+	if el.anyCooling() {
+		return false
+	}
+	if !el.damage(kind, amount) {
+		return false
+	}
+	burst := burstOnOperator[kind]
+	if burst.Duration <= 0 {
+		burst = burstOnEnemy[kind]
+	}
+	el.startBurst(kind, burst.Duration)
+	if burst.ResDown != 0 {
+		o.elemResDown += burst.ResDown
+	}
+	if burst.DefDown != 0 {
+		o.elemDefDown += burst.DefDown
+	}
+	o.elemBursts[kind] = elemBurstRuntime{
+		active:  true,
+		burst:   burst,
+		dotRate: burst.Dot,
+	}
+	if burst.Direct > 0 {
+		dmgType := burst.DirectType
+		if dmgType == "" {
+			dmgType = "MAGIC"
+		}
+		var dmg float64
+		switch dmgType {
+		case "TRUE", "ELEMENT":
+			dmg = burst.Direct
+		default:
+			dmg = resolveDamage(burst.Direct, dmgType, 1.0, o.defense(), o.res(), 0)
+		}
+		o.takeWithMeta(dmg, dmgType, nil, 0)
+	}
+	return true
+}
+
+func (o *operator) hasElementBurst() bool {
+	if o == nil {
+		return false
+	}
+	for k := 1; k <= numElements; k++ {
+		if o.elemBursts[k].active {
+			return true
+		}
+	}
+	return false
+}
+
+func (o *operator) hasElementBurstKind(kind elementKind) bool {
+	if o == nil || kind < elemSanity || kind > elemAnger {
+		return false
+	}
+	return o.elemBursts[kind].active
+}
+
+func (o *operator) elemAspdBonus() float64 {
+	if o == nil || o.element == nil {
+		return 0
+	}
+	bonus := 0.0
+	for k := 1; k <= numElements; k++ {
+		if o.elemBursts[k].active {
+			bonus += o.elemBursts[k].burst.AspdUp
+		}
+	}
+	return bonus
+}
+
+func (o *operator) onOperatorElementAttack() {
+	if o == nil || o.element == nil {
+		return
+	}
+	for k := 1; k <= numElements; k++ {
+		b := &o.elemBursts[k]
+		if !b.active || b.burst.DotGrowth <= 0 {
+			continue
+		}
+		b.dotRate += b.burst.DotGrowth
+		if b.burst.DotCap > 0 && b.dotRate > b.burst.DotCap {
+			b.dotRate = b.burst.DotCap
+		}
+	}
+}
+
+func (o *operator) tickElementBurst(dt, now float64) {
+	if o == nil || o.element == nil || dt <= 0 {
+		return
+	}
+	if o.alive() {
+		for k := 1; k <= numElements; k++ {
+			b := o.elemBursts[k]
+			if !b.active || b.dotRate <= 0 {
+				continue
+			}
+			rem := o.element.cool[k]
+			activeDt := math.Min(dt, rem)
+			if activeDt <= 0 {
+				continue
+			}
+			rawDot := b.dotRate * activeDt
+			dotType := b.burst.DotType
+			if b.burst.DotIsTrue {
+				dotType = "TRUE"
+			}
+			if dotType == "" {
+				dotType = "TRUE"
+			}
+			dmg := rawDot
+			if dotType == "PHYSICAL" || dotType == "MAGIC" {
+				dmg = resolveDamage(rawDot, dotType, 1.0, o.defense(), o.res(), 0)
+			}
+			o.takeWithMeta(dmg, dotType, nil, 0)
+			if !o.alive() {
+				break
+			}
+		}
+	}
+	done := o.element.tick(dt)
+	if len(done) > 0 {
+		for _, k := range done {
+			b := o.elemBursts[k]
+			if b.active {
+				if b.burst.ResDown != 0 {
+					o.elemResDown = math.Max(0, o.elemResDown-b.burst.ResDown)
+				}
+				if b.burst.DefDown != 0 {
+					o.elemDefDown = math.Max(0, o.elemDefDown-b.burst.DefDown)
+				}
+			}
+			o.elemBursts[k] = elemBurstRuntime{}
+		}
+		if !o.element.anyCooling() {
+			o.element.reset(o.element.max)
+		}
+	}
 }

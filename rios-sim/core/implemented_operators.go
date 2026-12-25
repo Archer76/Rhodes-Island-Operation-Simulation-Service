@@ -58,3 +58,19 @@ func CanonicalImplementedName(identifier string) (string, bool) {
 	name, ok := ImplementedOperators[identifier]
 	return name, ok
 }
+
+// RegisterImplementedOperator 供各干员独立文件在 init() 中零冲突注册已完成闭环的干员。
+func RegisterImplementedOperator(charID, canonicalName string) {
+	if charID == "" || canonicalName == "" {
+		return
+	}
+	ImplementedOperators[charID] = canonicalName
+	ImplementedOperators[canonicalName] = canonicalName
+}
+
+// RegisterImplementedOperators 批量注册已完成闭环的干员（键为 char_id，值为官方规范中文名）。
+func RegisterImplementedOperators(byCharID map[string]string) {
+	for cid, name := range byCharID {
+		RegisterImplementedOperator(cid, name)
+	}
+}

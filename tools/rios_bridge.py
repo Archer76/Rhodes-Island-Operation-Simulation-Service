@@ -426,8 +426,12 @@ def cmd_ensure_level(req: dict) -> dict:
     if not level:
         raise ValueError("ensure_level 少了 level（给 levelId，如 main_09-12）")
     from ak_tactic.gamedata.levels import ensure_level_file
+    from ak_tactic.gamedata.source import ensure_engine_files
 
     r = ensure_level_file(level)
+    #: 顺手确保引擎直读的敌人库（enemy_database.json）在本地缓存就位；
+    #: 已在盘上时零网络请求，缺失时带重试补齐，避免选完关进入解算才报读敌人库失败。
+    ensure_engine_files()
     return {"level": r["level"], "data_path": r["data_path"],
             "cached": bool(r["cached"]), "bytes": int(r["bytes"])}
 

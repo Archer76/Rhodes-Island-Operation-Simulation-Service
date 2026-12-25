@@ -253,3 +253,76 @@ func TestSolverV2_SkillSwapSyncsSkillLevelWithRoster(t *testing.T) {
 		}
 	}
 }
+
+func TestSolverV2_OffensePriorityAvoidsWeakS1(t *testing.T) {
+	chars, err := loadCharTable()
+	if err != nil {
+		t.Skipf("char_table unavailable: %v", err)
+	}
+	skillTable, err := LoadSkillTable()
+	if err != nil {
+		t.Skipf("skill_table unavailable: %v", err)
+	}
+	priors := loadYituliuSkillPriors()
+	for _, tc := range []struct {
+		name   string
+		charID string
+	}{
+		{"圣聆初雪", "char_1046_sbell2"},
+		{"提丰", "char_2012_typhon"},
+		{"阿斯卡纶", "char_4132_ascln"},
+	} {
+		meta, ok := loadSolverCharMeta(chars, tc.charID)
+		if !ok {
+			t.Skipf("%s (%s) not in character_table", tc.name, tc.charID)
+		}
+		slots := selectPreferredSkillSlots(priors, skillTable, tc.charID, meta, 2, true)
+		if len(slots) == 0 {
+			t.Fatalf("%s returned empty skill slots in offensePriority mode", tc.name)
+		}
+		if slots[0] == 1 {
+			t.Fatalf("%s should NOT pick weak S1 as primary in 冻河 S2 offensePriority mode, got %v", tc.name, slots)
+		}
+		t.Logf("%s offensePriority slots = %v", tc.name, slots)
+	}
+}
+
+func TestSolverV2_EarlyLeakAndUndeployedFrontInsert(t *testing.T) {
+	sbell := CandidateRow{Operator: "圣聆初雪", Position: [2]int{4, 4}, Direction: "Right", Skill: 3}
+	tocka := CandidateRow{Operator: "冻河", Position: [2]int{1, 5}, Direction: "Right", Skill: 2}
+	ascln := CandidateRow{Operator: "阿斯卡纶", Position: [2]int{3, 4}, Direction: "Left", Skill: 2}
+
+	seed := scoredState{
+		state: []CandidateRow{sbell, tocka},
+		v: &Verdict{
+			Won:        false,
+			Elapsed:    37.1,
+			Deployed:   1, // 队尾冻河未能在失败前落地
+			Leaks:      2,
+			LeakEvents: [][3]any{{35.0, "enemy_1", 1}, {37.1, "enemy_2", 1}},
+		},
+	}
+	roles := map[string]opRoleInfo{
+		"圣聆初雪": {Profession: "CASTER", DeployCost: 24, IsMelee: false},
+		"冻河":   {Profession: "SUPPORT", DeployCost: 16, IsMelee: false, IsAutoSkillEnabler: true},
+		"阿斯卡纶": {Profession: "SPECIAL", DeployCost: 21, IsMelee: true},
+	}
+	states, _ := expandDepthStatesV2([]scoredState{seed}, []CandidateRow{ascln}, nil, roles, nil)
+
+	foundMeleeHead := false
+	foundCheaperReorder := false
+	for _, st := range states {
+		if len(st) == 3 && st[0].Operator == "阿斯卡纶" && st[1].Operator == "圣聆初雪" && st[2].Operator == "冻河" {
+			foundMeleeHead = true
+		}
+		if len(st) == 2 && st[0].Operator == "冻河" && st[1].Operator == "圣聆初雪" {
+			foundCheaperReorder = true
+		}
+	}
+	if !foundMeleeHead {
+		t.Fatalf("expected early-leak front insertion [阿斯卡纶, 圣聆初雪, 冻河], got %d states", len(states))
+	}
+	if !foundCheaperReorder {
+		t.Fatalf("expected undeployed cheaper-op head promotion [冻河, 圣聆初雪], got %d states", len(states))
+	}
+}

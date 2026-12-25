@@ -250,10 +250,60 @@ func StageEnv(opts StageOptions, runes []Rune, difficulty string) StageEnvOut {
 	if s := costRecoveryScale(runes, difficulty); s != 0 && s != 1.0 {
 		out.CostTime = costTime / s
 	}
+	if r := findRune(runes, "global_cost_recovery_mul", difficulty); r != nil {
+		if v := bbNumber(r.Blackboard, "scale"); v != nil {
+			if *v <= 0 {
+				out.CostTime = 1e9 // 停止自然回费（如 SR-EX-2 突袭）
+			} else if *v != 1.0 {
+				out.CostTime = out.CostTime / *v
+			}
+		}
+	}
+	if r := findRune(runes, "global_initial_cost_add", difficulty); r != nil {
+		if v := bbNumber(r.Blackboard, "value"); v != nil && *v != 0 {
+			out.CostInit += *v
+		}
+	}
 	if lp := globalLifepoint(runes, difficulty); lp != nil {
 		out.Life = *lp
 	}
 	return out
+}
+
+func globalDeployLimitDelta(runes []Rune, difficulty string) int {
+	r := findRune(runes, "global_placable_char_num_add", difficulty)
+	if r == nil {
+		return 0
+	}
+	if v := bbNumber(r.Blackboard, "value"); v != nil {
+		return int(*v)
+	}
+	return 0
+}
+
+func globalCharCostMul(runes []Rune, difficulty string) float64 {
+	mul := 1.0
+	for i := range runes {
+		r := &runes[i]
+		if r.Key != "char_cost_mul" || !maskApplies(r.DifficultyMask, difficulty) {
+			continue
+		}
+		// 仅全局生效的 char_cost_mul（无特定 char/profession 过滤时，如 SR-EX-8 突袭）
+		hasSelector := false
+		for _, b := range r.Blackboard {
+			if (b.Key == "char" || b.Key == "profession") && strings.TrimSpace(b.ValueStr) != "" {
+				hasSelector = true
+				break
+			}
+		}
+		if hasSelector {
+			continue
+		}
+		if v := bbNumber(r.Blackboard, "scale"); v != nil && *v > 0 {
+			mul *= *v
+		}
+	}
+	return mul
 }
 
 // LoadStageEnv 取一关的静态 8 项。

@@ -54,6 +54,7 @@ var immuneFields = []string{
 	"stunImmune", "silenceImmune", "sleepImmune", "frozenImmune",
 	"levitateImmune", "fearedImmune", "palsyImmune", "attractImmune",
 	"teleportImmune", "groundBoundImmune", "disarmedCombatImmune",
+	"nightmareImmune",
 }
 
 // EnemyStats 是一个敌人在**某一档**上的数值。

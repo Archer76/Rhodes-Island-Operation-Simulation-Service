@@ -51,8 +51,9 @@ type RosterEntry struct {
 	Potential   int            `json:"potential"`
 	Module      *string        `json:"module"` // nil = 没带模组（**不用空串顶替**）
 	ModuleLevel int            `json:"module_level"`
-	SkillLevel  *int           `json:"mainSkillLvl,omitempty"`
-	Mastery     map[string]int `json:"mastery,omitempty"`
+	SkillLevel     *int           `json:"mainSkillLvl,omitempty"`
+	DefaultSkillID string         `json:"defaultSkillId,omitempty"`
+	Mastery        map[string]int `json:"mastery,omitempty"`
 }
 
 // RosterRead 是 `roster` 的应答。
@@ -262,6 +263,16 @@ func ParseRosterBlob(data []byte, label string) (RosterRead, error) {
 		} else if has {
 			module = &s
 		}
+		defaultSkillID, hasDefaultSkill, err := pyStrStrict(m, "defaultSkillId")
+		if err != nil {
+			return out, fmt.Errorf("名册第 %d 行（%s）：%v", i, name, err)
+		}
+		if !hasDefaultSkill {
+			defaultSkillID, _, err = pyStrStrict(m, "default_skill_id")
+			if err != nil {
+				return out, fmt.Errorf("名册第 %d 行（%s）：%v", i, name, err)
+			}
+		}
 		var skillLevel *int
 		if raw, ok := m["mainSkillLvl"]; ok && strings.TrimSpace(string(raw)) != "null" {
 			v, e := trainingInt(raw, "mainSkillLvl", 1, 7)
@@ -290,7 +301,7 @@ func ParseRosterBlob(data []byte, label string) (RosterRead, error) {
 		byName[name] = RosterEntry{
 			Name: name, CharID: cid, Elite: elite, Level: level,
 			Potential: potential, Module: module, ModuleLevel: modLevel,
-			SkillLevel: skillLevel, Mastery: mastery,
+			SkillLevel: skillLevel, DefaultSkillID: defaultSkillID, Mastery: mastery,
 		}
 	}
 

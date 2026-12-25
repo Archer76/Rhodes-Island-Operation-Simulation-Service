@@ -221,7 +221,7 @@ func EnemyArrivals(st *Stage, lib *EnemyLibrary, speedScale float64,
 		mul = 1.0
 	}
 	out := []EnemyArrival{}
-	for _, item := range st.Timeline() {
+	for _, item := range st.ActiveTimeline() {
 		stats.Timeline++
 		spawnT := item.Time
 		enemyID := item.Spawn.EnemyID
@@ -232,7 +232,7 @@ func EnemyArrivals(st *Stage, lib *EnemyLibrary, speedScale float64,
 			stats.PlanMissing++
 			continue
 		}
-		es, err := lib.At(enemyID, level)
+		es, err := StatsForSpawn(lib, st, enemyID, level)
 		if err != nil {
 			return nil, stats, fmt.Errorf("取敌人 %s（第 %d 档）失败：%w", enemyID, level, err)
 		}
@@ -246,6 +246,9 @@ func EnemyArrivals(st *Stage, lib *EnemyLibrary, speedScale float64,
 		//: `visitLess` 那把**全序键的第 3 位** ⇒ 两侧平局顺序分叉 ⇒ `dwell`
 		//: 的求和序不同 ⇒ 差 1～2 ulp（`main_03-08` 上 12 条候选就是这么来的）。
 		name := lib.Name(enemyID)
+		if name == enemyID && es.Name != "" {
+			name = es.Name
+		}
 		ms := 1.0
 		if es.MoveSpeed != nil {
 			ms = *es.MoveSpeed

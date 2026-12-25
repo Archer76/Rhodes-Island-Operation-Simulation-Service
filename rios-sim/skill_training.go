@@ -59,26 +59,11 @@ func (q *SolveQuery) UnmarshalJSON(blob []byte) error {
 }
 
 func selectedSkillID(charID string, slot int) (string, int, error) {
-	if slot < 0 || slot > 3 {
-		return "", 0, fmt.Errorf("%s 的技能槽%d越界（0–3）", charID, slot)
-	}
 	ids, err := OperatorSkillIDs(charID)
 	if err != nil {
 		return "", 0, err
 	}
-	if len(ids) == 0 {
-		if slot != 0 {
-			return "", 0, fmt.Errorf("%s 没有技能，不能选择槽%d", charID, slot)
-		}
-		return "", 0, nil
-	}
-	if slot == 0 {
-		slot = 1
-	}
-	if slot > len(ids) {
-		return "", 0, fmt.Errorf("%s 没有%d号技能槽（只有%d个），不截断", charID, slot, len(ids))
-	}
-	return ids[slot-1], slot, nil
+	return core.SelectSkillSlot(charID, ids, slot, nil)
 }
 
 func deployRowSkillLevel(r DeployRow) (int, error) {
@@ -92,16 +77,20 @@ func deployRowSkillLevel(r DeployRow) (int, error) {
 }
 
 func resolveDeploymentSkill(d DeployOrder, roster RosterRead, charID string, inputs *buildInputs) (slot, level, mastery int, err error) {
-	id, slot, err := selectedSkillID(charID, d.Skill)
-	if err != nil {
-		return 0, 0, 0, err
-	}
 	var entry *core.RosterEntry
 	for i := range roster.Entries {
 		if roster.Entries[i].Name == d.Operator {
 			entry = &roster.Entries[i]
 			break
 		}
+	}
+	ids, err := OperatorSkillIDs(charID)
+	if err != nil {
+		return 0, 0, 0, err
+	}
+	id, slot, err := core.SelectSkillSlot(charID, ids, d.Skill, entry)
+	if err != nil {
+		return 0, 0, 0, err
 	}
 	level, mastery, err = core.ResolveSkillTraining(d, entry, id)
 	if err != nil {

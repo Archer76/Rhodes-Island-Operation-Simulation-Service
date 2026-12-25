@@ -68,3 +68,53 @@ func TestTrainingInvalidAndRosterConflict(t *testing.T) {
 		t.Fatalf("default %d %v", level, err)
 	}
 }
+
+func TestRosterDefaultSkillIDAndSelectSkillSlot(t *testing.T) {
+	// CamelCase defaultSkillId, snake_case fallback, empty/null, and type rejection.
+	rs, err := ParseRoster(json.RawMessage(`[
+		{"name":"A","charId":"char_a","defaultSkillId":"sk_a_2"},
+		{"name":"B","charId":"char_b","default_skill_id":"sk_b_3"},
+		{"name":"C","charId":"char_c","defaultSkillId":""},
+		{"name":"D","charId":"char_d","defaultSkillId":null}
+	]`))
+	if err != nil {
+		t.Fatalf("ParseRoster valid defaultSkillId failed: %v", err)
+	}
+	want := []string{"sk_a_2", "sk_b_3", "", ""}
+	for i, w := range want {
+		if rs.Entries[i].DefaultSkillID != w {
+			t.Fatalf("entry[%d].DefaultSkillID = %q, want %q", i, rs.Entries[i].DefaultSkillID, w)
+		}
+	}
+	for _, bad := range []string{
+		`[{"name":"X","charId":"x","defaultSkillId":2}]`,
+		`[{"name":"X","charId":"x","default_skill_id":true}]`,
+	} {
+		if _, err := ParseRoster(json.RawMessage(bad)); err == nil {
+			t.Fatalf("accepted non-string defaultSkillId: %s", bad)
+		}
+	}
+
+	skills := []string{"sk_1", "sk_2", "sk_3"}
+	if id, slot, err := SelectSkillSlot("char_x", skills, 0, &RosterEntry{DefaultSkillID: "sk_3"}); err != nil || id != "sk_3" || slot != 3 {
+		t.Fatalf("defaultSkillId slot=0 got (%q,%d,%v), want (sk_3,3,nil)", id, slot, err)
+	}
+	if id, slot, err := SelectSkillSlot("char_x", skills, 0, &RosterEntry{}); err != nil || id != "sk_1" || slot != 1 {
+		t.Fatalf("empty defaultSkillId fallback got (%q,%d,%v), want (sk_1,1,nil)", id, slot, err)
+	}
+	if id, slot, err := SelectSkillSlot("char_x", skills, 0, nil); err != nil || id != "sk_1" || slot != 1 {
+		t.Fatalf("nil entry fallback got (%q,%d,%v), want (sk_1,1,nil)", id, slot, err)
+	}
+	if id, slot, err := SelectSkillSlot("char_x", skills, 1, &RosterEntry{DefaultSkillID: "sk_3"}); err != nil || id != "sk_1" || slot != 1 {
+		t.Fatalf("explicit slot=1 override got (%q,%d,%v), want (sk_1,1,nil)", id, slot, err)
+	}
+	if _, _, err := SelectSkillSlot("char_x", skills, 0, &RosterEntry{DefaultSkillID: "sk_unknown"}); err == nil {
+		t.Fatal("accepted unknown defaultSkillId")
+	}
+	if id, slot, err := SelectSkillSlot("char_noskill", nil, 0, &RosterEntry{}); err != nil || id != "" || slot != 0 {
+		t.Fatalf("skill-less empty default got (%q,%d,%v), want ('',0,nil)", id, slot, err)
+	}
+	if _, _, err := SelectSkillSlot("char_noskill", nil, 0, &RosterEntry{DefaultSkillID: "sk_1"}); err == nil {
+		t.Fatal("accepted defaultSkillId on skill-less operator")
+	}
+}

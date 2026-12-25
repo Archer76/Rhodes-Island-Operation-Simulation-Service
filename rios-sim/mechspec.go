@@ -677,6 +677,27 @@ func MechSpecBuild(level, path string, q MechQuery) (MechOut, error) {
 			out.MechConfig[string(mech.Act56DreamID)] = cfg
 			out.Scanned["act56_dream"] = 1
 		}
+		if trenchCfg, ok := buildAct55TrenchSpec(st, raw, difficulty); ok {
+			cfg, err := json.Marshal(trenchCfg)
+			if err != nil {
+				return out, fmt.Errorf("act55side.trench 规格序列化失败：%v", err)
+			}
+			out.Mechanisms = append(out.Mechanisms, string(mech.Act55TrenchID))
+			out.MechConfig[string(mech.Act55TrenchID)] = cfg
+			out.Scanned["act55_trench"] = 1
+		}
+		if bossCfg, ok := buildAct55BossSpec(st, raw, difficulty); ok {
+			cfg, err := json.Marshal(bossCfg)
+			if err != nil {
+				return out, fmt.Errorf("act55side.boss 规格序列化失败：%v", err)
+			}
+			out.Mechanisms = append(out.Mechanisms, string(mech.Act55BossID))
+			out.MechConfig[string(mech.Act55BossID)] = cfg
+			out.Scanned["act55_boss"] = 1
+		}
+		if err := runRegisteredActivityMechBuilders(st, raw, difficulty, &out); err != nil {
+			return out, err
+		}
 		//: 没有环境系统 ⇒ `inp.farmland is None` ⇒ 田地那一条不给。
 		//: 这一支在 26 个主线关卡上真会被走到（判据里有计数）。
 		out.Scanned["farmland"] = 0
@@ -1101,10 +1122,81 @@ func buildAct56DreamSpec(st *Stage, raw map[string]json.RawMessage, difficulty s
 				}
 			}
 		}
+		// 从 mapData.tiles 读取明晰梦域地块上的黑板参数（与 SQLite 关卡包同口径）
+		var mapData struct {
+			Tiles []struct {
+				TileKey    string            `json:"tileKey"`
+				Blackboard []BlackboardEntry `json:"blackboard"`
+			} `json:"tiles"`
+		}
+		if rawMap, ok := raw["mapData"]; ok && len(rawMap) > 0 {
+			if err := json.Unmarshal(rawMap, &mapData); err == nil {
+				for _, tm := range mapData.Tiles {
+					if tm.TileKey != "tile_act56side_dream_road" && tm.TileKey != "tile_act56side_dream_wall" {
+						continue
+					}
+					if v := bbNumber(tm.Blackboard, "sp_recovery_per_sec"); v != nil {
+						spec.SPRecoveryPerSec = *v
+					}
+					if v := bbNumber(tm.Blackboard, "dreamer_periodic_sp"); v != nil {
+						spec.DreamerPeriodicSP = *v
+					}
+					if v := bbNumber(tm.Blackboard, "interval"); v != nil {
+						spec.Interval = *v
+					}
+				}
+			}
+		}
+
+		// 收集 level_predefines_enable（如 EX-3 FOUR_STAR 禁用 trap_340_dctnode#2/#3：value=0）
+		predefEnable := map[string]bool{}
+		for _, rn := range runes {
+			if !maskApplies(rn.DifficultyMask, difficulty) || rn.Key != "level_predefines_enable" {
+				continue
+			}
+			for _, b := range rn.Blackboard {
+				if b.Key == "" {
+					continue
+				}
+				v := bbNumber([]BlackboardEntry{b}, b.Key)
+				predefEnable[b.Key] = v != nil && *v > 0
+			}
+		}
+
+		// 收集波次中由 ACTIVATE_PREDEFINED 激活的 alias（按 hiddenGroup 过滤，如 EX-2 normal/raid）
+		activatedAliases := map[string]bool{}
+		var waves []struct {
+			Fragments []struct {
+				Actions []struct {
+					ActionType  any     `json:"actionType"`
+					Key         string  `json:"key"`
+					HiddenGroup *string `json:"hiddenGroup"`
+				} `json:"actions"`
+			} `json:"fragments"`
+		}
+		if rawWaves, ok := raw["waves"]; ok && len(rawWaves) > 0 {
+			if err := json.Unmarshal(rawWaves, &waves); err == nil {
+				for _, w := range waves {
+					for _, f := range w.Fragments {
+						for _, a := range f.Actions {
+							if fmt.Sprintf("%v", a.ActionType) == "ACTIVATE_PREDEFINED" || fmt.Sprintf("%v", a.ActionType) == "5" {
+								if act55HiddenGroupActive(runes, difficulty, a.HiddenGroup) && a.Key != "" {
+									activatedAliases[a.Key] = true
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+
 		// 扫描 predefines.tokenInsts 中的 trap_340_dctnode 觉醒道标
 		var pre struct {
 			TokenInsts []struct {
-				Position struct {
+				Alias       *string `json:"alias"`
+				Hidden      bool    `json:"hidden"`
+				HiddenGroup *string `json:"hiddenGroup"`
+				Position    struct {
 					Row int `json:"row"`
 					Col int `json:"col"`
 				} `json:"position"`
@@ -1117,12 +1209,457 @@ func buildAct56DreamSpec(st *Stage, raw map[string]json.RawMessage, difficulty s
 			if err := json.Unmarshal(rawPre, &pre); err == nil {
 				H := st.Map.Height
 				for _, tk := range pre.TokenInsts {
-					if tk.Inst.CharacterKey == "trap_340_dctnode" {
-						spec.BeaconCells = append(spec.BeaconCells, [2]int{tk.Position.Col, H - 1 - tk.Position.Row})
+					if tk.Inst.CharacterKey != "trap_340_dctnode" {
+						continue
+					}
+					if tk.Alias != nil {
+						if en, hasOverride := predefEnable[*tk.Alias]; hasOverride {
+							if !en {
+								continue
+							}
+							spec.BeaconCells = append(spec.BeaconCells, [2]int{tk.Position.Col, H - 1 - tk.Position.Row})
+							continue
+						}
+					}
+					if !act55HiddenGroupActive(runes, difficulty, tk.HiddenGroup) {
+						continue
+					}
+					if tk.Hidden && (tk.Alias == nil || !activatedAliases[*tk.Alias]) {
+						continue
+					}
+					spec.BeaconCells = append(spec.BeaconCells, [2]int{tk.Position.Col, H - 1 - tk.Position.Row})
+				}
+			}
+		}
+	}
+
+	// 收集当前难度生效的 enemy_skill_blackb_mul / enemy_talent_blackb_add（如 EX-7 / EX-8 FOUR_STAR）
+	for _, rn := range runes {
+		if !maskApplies(rn.DifficultyMask, difficulty) {
+			continue
+		}
+		switch rn.Key {
+		case skillMulKey:
+			if m := parseOneRuneMul(rn, "skill"); m != nil && m.Skill != "" && len(m.Factors) > 0 {
+				var enemies []string
+				for eid := range m.Enemies {
+					enemies = append(enemies, eid)
+				}
+				sort.Strings(enemies)
+				spec.SkillBBMuls = append(spec.SkillBBMuls, mech.Act56SkillBBMul{
+					Enemies: enemies,
+					Skill:   m.Skill,
+					Factors: m.Factors,
+				})
+			}
+		case "enemy_talent_blackb_add":
+			var enemies []string
+			deltas := map[string]float64{}
+			for _, kv := range runeBBPairs(rn) {
+				k, rawVal := kv[0].(string), kv[1]
+				if k == "enemy" {
+					for _, x := range strings.Split(bbToStr(rawVal), "|") {
+						x = strings.TrimSpace(x)
+						if x != "" {
+							enemies = append(enemies, x)
+						}
+					}
+					continue
+				}
+				if f, ok := bbToFloat(rawVal); ok {
+					deltas[k] = f
+				}
+			}
+			if len(deltas) > 0 {
+				sort.Strings(enemies)
+				spec.TalentBBAdds = append(spec.TalentBBAdds, mech.Act56TalentBBAdd{
+					Enemies: enemies,
+					Deltas:  deltas,
+				})
+			}
+		}
+	}
+	// 收集 enemyDbRefs 中 act56side 敌人的 overwrittenData（含 useDb:true 覆写如 EX-7 dctpmg_2 / EX-8 dctwch 与 useDb:false 召唤链）
+	if rawRefs, ok := raw["enemyDbRefs"]; ok && len(rawRefs) > 0 {
+		var refs []struct {
+			ID              string                     `json:"id"`
+			OverwrittenData map[string]json.RawMessage `json:"overwrittenData"`
+		}
+		if err := json.Unmarshal(rawRefs, &refs); err == nil {
+			for _, ref := range refs {
+				if !strings.Contains(ref.ID, "_dct") || len(ref.OverwrittenData) == 0 {
+					continue
+				}
+				compact := map[string]json.RawMessage{}
+				for _, field := range []string{"skills", "talentBlackboard"} {
+					if rawF, exists := ref.OverwrittenData[field]; exists {
+						if v, ok := unwrapCell(rawF); ok && len(v) > 0 && string(v) != "null" {
+							compact[field] = v
+						}
+					}
+				}
+				if len(compact) > 0 {
+					if b, merr := json.Marshal(compact); merr == nil {
+						if spec.EnemyOverwrites == nil {
+							spec.EnemyOverwrites = map[string]json.RawMessage{}
+						}
+						spec.EnemyOverwrites[ref.ID] = b
 					}
 				}
 			}
 		}
 	}
+	return spec, true
+}
+
+func act55HiddenGroupActive(runes []Rune, difficulty string, hg *string) bool {
+	if hg == nil || *hg == "" {
+		return true
+	}
+	disabled := false
+	enabled := false
+	for _, r := range runes {
+		if !maskApplies(r.DifficultyMask, difficulty) {
+			continue
+		}
+		key, ok := mechBBText(r.Blackboard, "key")
+		if !ok || key != *hg {
+			continue
+		}
+		if r.Key == "level_hidden_group_disable" {
+			disabled = true
+		} else if r.Key == "level_hidden_group_enable" {
+			enabled = true
+		}
+	}
+	if disabled {
+		return false
+	}
+	return enabled
+}
+
+func parseAct55ForbidLocations(rawStr string, height int) [][2]int {
+	var out [][2]int
+	for _, part := range strings.Split(rawStr, "|") {
+		part = strings.TrimSpace(part)
+		if !strings.HasPrefix(part, "(") || !strings.HasSuffix(part, ")") {
+			continue
+		}
+		inner := strings.TrimSuffix(strings.TrimPrefix(part, "("), ")")
+		rs, cs, ok := strings.Cut(inner, ",")
+		if !ok {
+			continue
+		}
+		rawRow, err1 := parseIntStrict(rs)
+		col, err2 := parseIntStrict(cs)
+		if err1 != nil || err2 != nil {
+			continue
+		}
+		out = append(out, [2]int{col, height - 1 - rawRow})
+	}
+	return out
+}
+
+func parseAct55ColRanges(rawStr string) [][2]int {
+	var out [][2]int
+	for _, part := range strings.Split(rawStr, "|") {
+		part = strings.TrimSpace(part)
+		a, b, ok := strings.Cut(part, "-")
+		if !ok {
+			continue
+		}
+		lo, err1 := parseIntStrict(a)
+		hi, err2 := parseIntStrict(b)
+		if err1 != nil || err2 != nil {
+			continue
+		}
+		out = append(out, [2]int{lo, hi})
+	}
+	return out
+}
+
+func buildAct55TrenchSpec(st *Stage, raw map[string]json.RawMessage, difficulty string) (mech.Act55TrenchSpec, bool) {
+	runes, err := parseRunes(raw["runes"])
+	if err != nil {
+		return mech.Act55TrenchSpec{}, false
+	}
+	var envRune *Rune
+	for i := range runes {
+		r := &runes[i]
+		if !maskApplies(r.DifficultyMask, difficulty) || r.Key != "env_system_new" {
+			continue
+		}
+		if key, ok := mechBBText(r.Blackboard, "key"); ok && key == "env_048_act55side_trench" {
+			envRune = r
+			break
+		}
+	}
+	if envRune == nil {
+		return mech.Act55TrenchSpec{}, false
+	}
+	spec := mech.Act55TrenchSpec{
+		EnvParams: mech.Act55TrenchEnvParams{
+			TileStun:       5.0,
+			TileTauntLevel: -1,
+			AttackSpeed:    100.0,
+		},
+		TokenCntAdd: map[string]int{},
+		CharCostMul: map[string]float64{},
+	}
+	if v := bbNumber(envRune.Blackboard, "tile.stun"); v != nil {
+		spec.EnvParams.TileStun = *v
+	}
+	if v := bbNumber(envRune.Blackboard, "tile.taunt_level"); v != nil {
+		spec.EnvParams.TileTauntLevel = int(*v)
+	}
+	if v := bbNumber(envRune.Blackboard, "attack_speed"); v != nil {
+		spec.EnvParams.AttackSpeed = *v
+	}
+
+	H := 0
+	if st != nil {
+		H = st.Map.Height
+		for y, row := range st.Map.Tiles {
+			for x, tile := range row {
+				switch tile.Key {
+				case "tile_trench":
+					spec.TrenchCells = append(spec.TrenchCells, [2]int{x, y})
+				case "tile_start":
+					spec.StartCells = append(spec.StartCells, [2]int{x, y})
+				case "tile_end":
+					spec.GoalCells = append(spec.GoalCells, [2]int{x, y})
+				}
+			}
+		}
+	}
+
+	// Scan raw mapData for tile_infection blackboards
+	var mapData struct {
+		Map   [][]int `json:"map"`
+		Tiles []struct {
+			TileKey    string            `json:"tileKey"`
+			Blackboard []BlackboardEntry `json:"blackboard"`
+		} `json:"tiles"`
+	}
+	if rawMap, ok := raw["mapData"]; ok && len(rawMap) > 0 {
+		if err := json.Unmarshal(rawMap, &mapData); err == nil {
+			if H == 0 {
+				H = len(mapData.Map)
+			}
+			for y, row := range mapData.Map {
+				for x, tidx := range row {
+					if tidx < 0 || tidx >= len(mapData.Tiles) {
+						continue
+					}
+					tm := mapData.Tiles[tidx]
+					if tm.TileKey == "tile_infection" {
+						inf := mech.Act55InfectionCell{
+							Cell:        [2]int{x, y},
+							Damage:      180,
+							AtkBonus:    0.5,
+							AttackSpeed: 50,
+							Duration:    300,
+						}
+						if v := bbNumber(tm.Blackboard, "damage"); v != nil {
+							inf.Damage = *v
+						}
+						if v := bbNumber(tm.Blackboard, "atk"); v != nil {
+							inf.AtkBonus = *v
+						}
+						if v := bbNumber(tm.Blackboard, "attack_speed"); v != nil {
+							inf.AttackSpeed = *v
+						}
+						if v := bbNumber(tm.Blackboard, "duration"); v != nil {
+							inf.Duration = *v
+						}
+						spec.InfectionCells = append(spec.InfectionCells, inf)
+					}
+				}
+			}
+		}
+	}
+
+	forbidSeen := map[[2]int]bool{}
+	for _, r := range runes {
+		if !maskApplies(r.DifficultyMask, difficulty) {
+			continue
+		}
+		switch r.Key {
+		case "global_forbid_location":
+			if loc, ok := mechBBText(r.Blackboard, "location"); ok {
+				for _, c := range parseAct55ForbidLocations(loc, H) {
+					if !forbidSeen[c] {
+						forbidSeen[c] = true
+						spec.ForbidLocations = append(spec.ForbidLocations, c)
+					}
+				}
+			}
+		case "global_token_cnt_add":
+			if ck, ok := mechBBText(r.Blackboard, "char"); ok {
+				if v := bbNumber(r.Blackboard, "value"); v != nil {
+					spec.TokenCntAdd[ck] += int(*v)
+				}
+			}
+		case "char_cost_mul":
+			if ck, ok := mechBBText(r.Blackboard, "char"); ok {
+				if v := bbNumber(r.Blackboard, "scale"); v != nil {
+					if cur, exists := spec.CharCostMul[ck]; exists {
+						spec.CharCostMul[ck] = cur * (*v)
+					} else {
+						spec.CharCostMul[ck] = *v
+					}
+				}
+			}
+		}
+	}
+
+	// Collect activated ACTIVATE_PREDEFINED aliases from waves
+	activatedAliases := map[string]bool{}
+	var waves []struct {
+		Fragments []struct {
+			Actions []struct {
+				ActionType  any     `json:"actionType"`
+				Key         string  `json:"key"`
+				HiddenGroup *string `json:"hiddenGroup"`
+			} `json:"actions"`
+		} `json:"fragments"`
+	}
+	if rawWaves, ok := raw["waves"]; ok && len(rawWaves) > 0 {
+		if err := json.Unmarshal(rawWaves, &waves); err == nil {
+			for _, w := range waves {
+				for _, f := range w.Fragments {
+					for _, a := range f.Actions {
+						if fmt.Sprintf("%v", a.ActionType) == "ACTIVATE_PREDEFINED" || fmt.Sprintf("%v", a.ActionType) == "5" {
+							if act55HiddenGroupActive(runes, difficulty, a.HiddenGroup) && a.Key != "" {
+								activatedAliases[a.Key] = true
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+
+	var pre struct {
+		TokenInsts []struct {
+			Alias       *string `json:"alias"`
+			Hidden      bool    `json:"hidden"`
+			HiddenGroup *string `json:"hiddenGroup"`
+			Direction   string  `json:"direction"`
+			Position    struct {
+				Row int `json:"row"`
+				Col int `json:"col"`
+			} `json:"position"`
+			Inst struct {
+				CharacterKey string `json:"characterKey"`
+			} `json:"inst"`
+			OverrideSkillBlackboard json.RawMessage `json:"overrideSkillBlackboard"`
+		} `json:"tokenInsts"`
+	}
+	if rawPre, ok := raw["predefines"]; ok && len(rawPre) > 0 {
+		if err := json.Unmarshal(rawPre, &pre); err == nil {
+			for _, tk := range pre.TokenInsts {
+				if !act55HiddenGroupActive(runes, difficulty, tk.HiddenGroup) {
+					continue
+				}
+				if tk.Hidden && (tk.Alias == nil || !activatedAliases[*tk.Alias]) {
+					continue
+				}
+				spec.Tokens = append(spec.Tokens, mech.Act55TrenchToken{
+					Alias:        tk.Alias,
+					CharacterKey: tk.Inst.CharacterKey,
+					Col:          tk.Position.Col,
+					Row:          H - 1 - tk.Position.Row,
+					Direction:    tk.Direction,
+					Hidden:       tk.Hidden,
+					HiddenGroup:  tk.HiddenGroup,
+					Blackboard:   tk.OverrideSkillBlackboard,
+				})
+			}
+		}
+	}
+
+	return spec, true
+}
+
+func buildAct55BossSpec(st *Stage, raw map[string]json.RawMessage, difficulty string) (mech.Act55BossSpec, bool) {
+	runes, err := parseRunes(raw["runes"])
+	if err != nil {
+		return mech.Act55BossSpec{}, false
+	}
+	var bossRune *Rune
+	for i := range runes {
+		r := &runes[i]
+		if !maskApplies(r.DifficultyMask, difficulty) || r.Key != "env_system_new" {
+			continue
+		}
+		if key, ok := mechBBText(r.Blackboard, "key"); ok && key == "env_050_act55side_boss" {
+			bossRune = r
+			break
+		}
+	}
+	if bossRune == nil {
+		return mech.Act55BossSpec{}, false
+	}
+	rawRanges, ok := mechBBText(bossRune.Blackboard, "fireball_col_ranges")
+	if !ok {
+		return mech.Act55BossSpec{}, false
+	}
+	camName, _ := mechBBText(bossRune.Blackboard, "camera_plugin_name")
+	spec := mech.Act55BossSpec{
+		FireballColRanges:    parseAct55ColRanges(rawRanges),
+		FireballColRangesRaw: rawRanges,
+		HasCameraPlugin:      camName == "act55side_camera_move_plugin",
+	}
+
+	type kCell struct {
+		val     float64
+		tileIdx int
+		cell    [2]int
+	}
+	var k1, k2 []kCell
+	var mapData struct {
+		Map   [][]int `json:"map"`
+		Tiles []struct {
+			Blackboard []BlackboardEntry `json:"blackboard"`
+		} `json:"tiles"`
+	}
+	if rawMap, ok := raw["mapData"]; ok && len(rawMap) > 0 {
+		if err := json.Unmarshal(rawMap, &mapData); err == nil {
+			for y, row := range mapData.Map {
+				for x, tidx := range row {
+					if tidx < 0 || tidx >= len(mapData.Tiles) {
+						continue
+					}
+					bb := mapData.Tiles[tidx].Blackboard
+					if v := bbNumber(bb, "dsjkingdom1"); v != nil {
+						k1 = append(k1, kCell{val: *v, tileIdx: tidx, cell: [2]int{x, y}})
+					}
+					if v := bbNumber(bb, "dsjkingdom2"); v != nil {
+						k2 = append(k2, kCell{val: *v, tileIdx: tidx, cell: [2]int{x, y}})
+					}
+				}
+			}
+		}
+	}
+	sort.Slice(k1, func(i, j int) bool {
+		if k1[i].val != k1[j].val {
+			return k1[i].val < k1[j].val
+		}
+		return k1[i].tileIdx < k1[j].tileIdx
+	})
+	sort.Slice(k2, func(i, j int) bool {
+		if k2[i].val != k2[j].val {
+			return k2[i].val < k2[j].val
+		}
+		return k2[i].tileIdx < k2[j].tileIdx
+	})
+	for _, c := range k1 {
+		spec.Kingdom1Cells = append(spec.Kingdom1Cells, c.cell)
+	}
+	for _, c := range k2 {
+		spec.Kingdom2Cells = append(spec.Kingdom2Cells, c.cell)
+	}
+
 	return spec, true
 }

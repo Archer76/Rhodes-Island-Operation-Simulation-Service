@@ -247,6 +247,97 @@ func TestArrivalsErrorsAreNamed(t *testing.T) {
 	}
 }
 
+func TestEnemyArrivalsAct55SideEX08(t *testing.T) {
+	if _, err := os.Stat(filepath.Join("data", "gamedata", "_level_index.json")); err != nil {
+		if wd, werr := os.Getwd(); werr == nil {
+			root := filepath.Dir(wd)
+			if _, e := os.Stat(filepath.Join(root, "data", "gamedata", "_level_index.json")); e == nil {
+				if cerr := os.Chdir(root); cerr == nil {
+					defer func() { _ = os.Chdir(wd) }()
+				}
+			}
+		}
+	}
+	lib, err := LoadEnemyLibrary()
+	if err != nil {
+		if missingData(err) {
+			t.Skipf("缺敌人库（环境问题，不是红）：%v", err)
+		}
+		t.Fatalf("取敌人库失败：%v", err)
+	}
+
+	cases := []struct {
+		query    string
+		wantIDs  []string
+		forbidID []string
+	}{
+		{
+			query:    "act55side_ex08",
+			wantIDs:  []string{"enemy_1602_blksnk2", "enemy_1603_hlystp2"},
+			forbidID: []string{"enemy_1602_blksnk2_1", "enemy_1603_hlystp2_1"},
+		},
+		{
+			query:    "act55side_ex08#f#",
+			wantIDs:  []string{"enemy_1602_blksnk2_1", "enemy_1603_hlystp2_1"},
+			forbidID: []string{"enemy_1602_blksnk2", "enemy_1603_hlystp2"},
+		},
+	}
+
+	for _, tc := range cases {
+		st, err := LoadStage(tc.query)
+		if err != nil {
+			if missingData(err) {
+				t.Skipf("缺关卡数据（%s）：%v", tc.query, err)
+			}
+			t.Fatalf("LoadStage(%s) failed: %v", tc.query, err)
+		}
+		active := st.ActiveTimeline()
+		raw := st.Timeline()
+		if len(active) == 0 || len(active) >= len(raw) {
+			t.Fatalf("%s: expected ActiveTimeline (%d) to filter raw Timeline (%d)", tc.query, len(active), len(raw))
+		}
+		activeIDs := map[string]bool{}
+		for _, ev := range active {
+			activeIDs[ev.Spawn.EnemyID] = true
+		}
+		for _, id := range tc.wantIDs {
+			if !activeIDs[id] {
+				t.Errorf("%s: expected %s in ActiveTimeline", tc.query, id)
+			}
+		}
+		for _, id := range tc.forbidID {
+			if activeIDs[id] {
+				t.Errorf("%s: forbidden hiddenGroup enemy %s leaked into ActiveTimeline", tc.query, id)
+			}
+		}
+
+		arrivals, stats, err := EnemyArrivals(st, lib, 1.0, nil)
+		if err != nil {
+			t.Fatalf("EnemyArrivals(%s) failed: %v", tc.query, err)
+		}
+		if stats.Timeline == 0 || len(arrivals) == 0 {
+			t.Fatalf("EnemyArrivals(%s) returned empty timeline/arrivals", tc.query)
+		}
+		seen := map[string]string{}
+		for _, a := range arrivals {
+			seen[a.EnemyID] = a.Name
+		}
+		for _, id := range tc.wantIDs {
+			name, ok := seen[id]
+			if !ok {
+				t.Errorf("%s: expected enemy %s in arrivals, got keys=%v", tc.query, id, seen)
+			} else if name == id || name == "" {
+				t.Errorf("%s: expected resolved display name for %s, got %q", tc.query, id, name)
+			}
+		}
+		for _, id := range tc.forbidID {
+			if _, ok := seen[id]; ok {
+				t.Errorf("%s: forbidden hiddenGroup enemy %s leaked into arrivals", tc.query, id)
+			}
+		}
+	}
+}
+
 // missingData 判「这条错误是缺数据造成的」。
 //
 // ⚠ 只用它决定 **skip**，绝不用它把红说成绿：真出错（解析坏了、字段改名了）的

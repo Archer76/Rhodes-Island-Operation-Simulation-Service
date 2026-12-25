@@ -50,7 +50,21 @@ func entelechiaFriendlyHealRestriction(st *OperatorStats) (*FriendlyHealRestrict
 	return r, nil
 }
 func (o *operator) acceptsFriendlyHealing() bool {
-	return !validFriendlyHealRestriction(o.spec.CharID, o.spec.FriendlyHealRestriction)
+	if o == nil || o.unhealable {
+		return false
+	}
+	if validFriendlyHealRestriction(o.spec.CharID, o.spec.FriendlyHealRestriction) {
+		return false
+	}
+	if f, ok := operatorHandlerFor(o.spec.CharID).(FriendlyHealFilter); ok {
+		return f.AcceptsFriendlyHealing(o)
+	}
+	if o.owner != nil {
+		if f, ok := operatorHandlerFor(o.owner.spec.CharID).(FriendlyHealFilter); ok {
+			return f.AcceptsFriendlyHealing(o)
+		}
+	}
+	return true
 }
 
 // Use only for explicit healing by a character. Self recovery and environmental

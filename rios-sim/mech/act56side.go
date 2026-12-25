@@ -8,15 +8,31 @@ import (
 // Act56DreamID 是 SideStory「星星不愿入睡」(act56side) 环境机制的稳定标识。
 const Act56DreamID = ID("act56side.dream")
 
+// Act56SkillBBMul 表示作用于 act56side 敌人技能黑板的乘法修饰（如 EX-7 突袭 SummonBegin.damage_resistance *= 1.8）。
+type Act56SkillBBMul struct {
+	Enemies []string           `json:"enemies,omitempty"`
+	Skill   string             `json:"skill"`
+	Factors map[string]float64 `json:"factors"`
+}
+
+// Act56TalentBBAdd 表示作用于 act56side 敌人天赋黑板的加法修饰（如 EX-8 突袭 SummonController.interval += -4）。
+type Act56TalentBBAdd struct {
+	Enemies []string           `json:"enemies,omitempty"`
+	Deltas  map[string]float64 `json:"deltas"`
+}
+
 // Act56DreamSpec 是 act56side.dream 的关卡配置。
 type Act56DreamSpec struct {
-	SPDepletionPerSec float64  `json:"sp_depletion_per_sec"`
-	DisableSPBurst    bool     `json:"disable_sp_burst"`
-	SPRecoveryPerSec  float64  `json:"sp_recovery_per_sec"`
-	DreamerPeriodicSP float64  `json:"dreamer_periodic_sp"`
-	Interval          float64  `json:"interval"`
-	DreamCells        [][2]int `json:"dream_cells"`
-	BeaconCells       [][2]int `json:"beacon_cells"`
+	SPDepletionPerSec float64            `json:"sp_depletion_per_sec"`
+	DisableSPBurst    bool               `json:"disable_sp_burst"`
+	SPRecoveryPerSec  float64            `json:"sp_recovery_per_sec"`
+	DreamerPeriodicSP float64            `json:"dreamer_periodic_sp"`
+	Interval          float64            `json:"interval"`
+	DreamCells        [][2]int           `json:"dream_cells"`
+	BeaconCells       [][2]int           `json:"beacon_cells"`
+	SkillBBMuls       []Act56SkillBBMul          `json:"skill_bb_muls,omitempty"`
+	TalentBBAdds      []Act56TalentBBAdd         `json:"talent_bb_adds,omitempty"`
+	EnemyOverwrites   map[string]json.RawMessage `json:"enemy_overwrites,omitempty"`
 }
 
 type act56DreamMech struct {

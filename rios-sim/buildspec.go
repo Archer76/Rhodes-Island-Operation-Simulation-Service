@@ -51,6 +51,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"sort"
 	"strings"
 
@@ -462,6 +463,12 @@ func BuildSpecFull(level, path string, q BuildSpecQuery) (BuildSpecOut, error) {
 	//: **同时部署上限**：直接从关卡的 `options.characterLimit` 搬（不折算、不夹）。
 	//: 0 也照搬——那是「这一关没声明」，模拟器据此不判上限（见 `Spec.DeployLimit`）。
 	out.Spec.DeployLimit = st.Options.CharacterLimit
+	if delta := globalDeployLimitDelta(st.Runes, difficulty); delta != 0 && out.Spec.DeployLimit > 0 {
+		out.Spec.DeployLimit += delta
+		if out.Spec.DeployLimit < 1 {
+			out.Spec.DeployLimit = 1
+		}
+	}
 
 	// ---- operators / deploys / skill_uses：有输入才有内容 ----
 	//: ⚠ 走**对象级的核心函数**（`BuildOperators` / `BuildDeploys`）而不是那两个
@@ -513,6 +520,14 @@ func BuildSpecFull(level, path string, q BuildSpecQuery) (BuildSpecOut, error) {
 		out.Scanned["operators.n"] = bundle.Scanned
 
 		out.Spec.Deploys = deploysFromRows(deployRows)
+		if costMul := globalCharCostMul(st.Runes, difficulty); costMul != 1.0 {
+			for i := range out.Spec.Operators {
+				out.Spec.Operators[i].DeployCost = int(math.Round(float64(out.Spec.Operators[i].DeployCost) * costMul))
+			}
+			for i := range out.Spec.Deploys {
+				out.Spec.Deploys[i].Cost = int(math.Round(float64(out.Spec.Deploys[i].Cost) * costMul))
+			}
+		}
 		out.Spec.SkillUses = BuildSkillUses(plan)
 		//: 撤退请求：**照计划原样搬**（时刻 ＋ 干员名）。这里不做任何解释——
 		//: 「到点该撤谁」是模拟器的事，规格只负责把请求送到。

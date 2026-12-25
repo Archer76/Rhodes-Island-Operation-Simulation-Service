@@ -811,3 +811,32 @@ func sowableCellsOf(m StageMap) [][2]int {
 	}
 	return cells
 }
+
+// hiddenGroupActive reports whether an enemy spawn's hiddenGroup is enabled
+// for st.Difficulty according to level_hidden_group_enable / disable runes.
+func (st *Stage) hiddenGroupActive(hg *string) bool {
+	if hg == nil || *hg == "" {
+		return true
+	}
+	disabled := false
+	enabled := false
+	for _, r := range st.Runes {
+		if !maskApplies(r.DifficultyMask, st.Difficulty) {
+			continue
+		}
+		k, ok := mechBBText(r.Blackboard, "key")
+		if !ok || k != *hg {
+			continue
+		}
+		switch r.Key {
+		case "level_hidden_group_disable":
+			disabled = true
+		case "level_hidden_group_enable":
+			enabled = true
+		}
+	}
+	if disabled {
+		return false
+	}
+	return enabled
+}

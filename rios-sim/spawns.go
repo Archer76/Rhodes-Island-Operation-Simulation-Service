@@ -181,7 +181,7 @@ type timelineEvent struct {
 	Spawn EnemySpawn
 }
 
-// Timeline 复刻 `Stage.timeline()`（`stage.py:724-728`）。
+// Timeline 复刻 `Stage.timeline()`（`stage.py:724-728`），不过滤 `hiddenGroup`。
 //
 // 两条语义都不能漏：
 //
@@ -194,8 +194,20 @@ type timelineEvent struct {
 // ⚠ `unsupported.go` 的 `gateSpawns` 只排「首次出现」（对理由的顺序够用）；
 // 这一份要**真展开**——`spawns` 是逐事件一条规格，数量展开直接决定条数。
 func (st *Stage) Timeline() []timelineEvent {
+	return st.timeline(false)
+}
+
+// ActiveTimeline 返回按当前难度启用规则（`hiddenGroupActive`）过滤后的出怪时刻表。
+func (st *Stage) ActiveTimeline() []timelineEvent {
+	return st.timeline(true)
+}
+
+func (st *Stage) timeline(filterHidden bool) []timelineEvent {
 	out := make([]timelineEvent, 0, len(st.Spawns))
 	for _, sp := range st.Spawns {
+		if filterHidden && !st.hiddenGroupActive(sp.HiddenGroup) {
+			continue
+		}
 		for i := 0; i < sp.Count; i++ {
 			t := sp.FragmentStart + sp.PreDelay + float64(i)*sp.Interval
 			out = append(out, timelineEvent{Time: t, Spawn: sp})

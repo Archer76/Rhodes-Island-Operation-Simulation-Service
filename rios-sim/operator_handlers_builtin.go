@@ -56,6 +56,12 @@ func (entelechiaHandler) TargetRange(o *operator) ([][2]int, bool) {
 	}
 	return nil, false
 }
+func (entelechiaHandler) BuildGaps(out *OperatorOut, row DeployRow, skillActivates bool) ([]mechanisms.Gap, bool) {
+	if out.EntelechiaSource != nil && out.EntelechiaSource.ConsumerImplemented {
+		return entelechiaRemainingGapsFromSpec(out.EntelechiaSource, out.Name, row.PlanIdx, skillActivates), true
+	}
+	return nil, false
+}
 func (entelechiaHandler) RemainingGaps(op OperatorSpec, instance int) []mechanisms.Gap {
 	if op.EntelechiaSource != nil && op.EntelechiaSource.ConsumerImplemented {
 		gaps := entelechiaRemainingGapsFromSpec(op.EntelechiaSource, op.Name, instance, op.Skill != nil)
@@ -134,6 +140,12 @@ func (sakikoHandler) BuildSource(out *OperatorOut, st *OperatorStats, row Deploy
 	out.SakikoSource = src
 	return nil
 }
+func (sakikoHandler) BuildGaps(out *OperatorOut, row DeployRow, skillActivates bool) ([]mechanisms.Gap, bool) {
+	if out.SakikoSource != nil && out.SakikoSource.ConsumerImplemented {
+		return sakikoRemainingGapsFromSpec(out.SakikoSource, out.Name, row.PlanIdx, skillActivates), true
+	}
+	return nil, false
+}
 func (sakikoHandler) RemainingGaps(op OperatorSpec, instance int) []mechanisms.Gap {
 	if op.SakikoSource != nil && op.SakikoSource.ConsumerImplemented {
 		return sakikoRemainingGapsFromSpec(op.SakikoSource, op.Name, instance, op.Skill != nil)
@@ -198,6 +210,45 @@ func (wangHandler) BuildSource(out *OperatorOut, st *OperatorStats, row DeployRo
 	}
 	out.WangSource = src
 	return nil
+}
+func (wangHandler) FilterConsumedGaps(module string, slot int, gaps []mechanisms.Gap) []mechanisms.Gap {
+	consumedIDs := map[string]bool{
+		"trait.trap_placement":                                      true,
+		"talent.summon_entity":                                      true,
+		"skill.summon_entity":                                       true,
+		"talent.blackboard.cnt":                                     true,
+		"talent.blackboard.attack@max_spawn_cnt":                    true,
+		"talent.blackboard.max_cnt":                                 true,
+		"talent.blackboard.interval":                                true,
+		"talent.blackboard.attack@per_atk_scale":                    true,
+		"talent.blackboard.attack@per_magic_resist_penetrate_fixed": true,
+		"talent.blackboard.attack@max_trigger_cnt":                  true,
+		"skill.blackboard.cnt":                                      true,
+		"skill.blackboard.attack@atk_scale":                         true,
+		"skill.blackboard.attack@sluggish":                          true,
+		"skill.blackboard.attack@move_speed":                        true,
+		"skill.blackboard.attack@duration":                          true,
+		"skill.blackboard.display_move_speed":                       true,
+		"skill.blackboard.trigger_time":                             true,
+		"skill.blackboard.atk_scale":                                true,
+		"skill.blackboard.ammo_discard_limit_count":                 true,
+	}
+	if slot == 3 {
+		consumedIDs["skill.range_override"] = true
+	}
+	if module == wangModuleID {
+		consumedIDs["module.token_attribute.cost"] = true
+		consumedIDs["module.token_attribute.max_deploy_count"] = true
+		consumedIDs["module.wang_non_panel"] = true
+	}
+	out := gaps[:0]
+	for _, g := range gaps {
+		if consumedIDs[g.ID] {
+			continue
+		}
+		out = append(out, g)
+	}
+	return out
 }
 func (wangHandler) RemainingGaps(op OperatorSpec, instance int) []mechanisms.Gap {
 	if op.WangSource != nil && op.WangSource.ConsumerImplemented {
@@ -272,6 +323,16 @@ func (chen3Handler) BuildSource(out *OperatorOut, st *OperatorStats, row DeployR
 	}
 	out.Chen3Source = src
 	return nil
+}
+func (chen3Handler) FilterConsumedGaps(module string, slot int, gaps []mechanisms.Gap) []mechanisms.Gap {
+	out := gaps[:0]
+	for _, g := range gaps {
+		if g.ID == "damage.weakness" {
+			continue
+		}
+		out = append(out, g)
+	}
+	return out
 }
 func (chen3Handler) RemainingGaps(op OperatorSpec, instance int) []mechanisms.Gap {
 	if op.Chen3Source != nil && op.Chen3Source.ConsumerImplemented {
@@ -532,6 +593,12 @@ func (lingHandler) BuildSource(out *OperatorOut, st *OperatorStats, row DeployRo
 	out.LingSource = src
 	return err
 }
+func (lingHandler) BuildGaps(out *OperatorOut, row DeployRow, skillActivates bool) ([]mechanisms.Gap, bool) {
+	if out.LingSource != nil && out.LingSource.ConsumerImplemented {
+		return lingRemainingGapsFromSpec(out.LingSource, out.Name, row.PlanIdx), true
+	}
+	return nil, false
+}
 func (lingHandler) RemainingGaps(op OperatorSpec, instance int) []mechanisms.Gap {
 	if op.LingSource != nil && op.LingSource.ConsumerImplemented {
 		return lingRemainingGapsFromSpec(op.LingSource, op.Name, instance)
@@ -747,6 +814,16 @@ func (wisdelHandler) BuildSource(out *OperatorOut, st *OperatorStats, row Deploy
 	out.WisdelSource = src
 	return err
 }
+func (wisdelHandler) FilterConsumedGaps(module string, slot int, gaps []mechanisms.Gap) []mechanisms.Gap {
+	out := gaps[:0]
+	for _, g := range gaps {
+		if wisdelConsumedGap(g) {
+			continue
+		}
+		out = append(out, g)
+	}
+	return out
+}
 func (wisdelHandler) RemainingGaps(op OperatorSpec, instance int) []mechanisms.Gap {
 	if op.WisdelSource != nil && op.WisdelSource.ConsumerImplemented {
 		return wisdelRemainingGapsFromSpec(op.WisdelSource, op.Name, instance)
@@ -945,6 +1022,12 @@ func (shuHandler) BuildSource(out *OperatorOut, st *OperatorStats, row DeployRow
 	out.ShuSource = src
 	return nil
 }
+func (shuHandler) BuildGaps(out *OperatorOut, row DeployRow, skillActivates bool) ([]mechanisms.Gap, bool) {
+	if out.ShuSource != nil && out.ShuSource.ConsumerImplemented {
+		return shuRemainingGapsFromSpec(out.ShuSource, out.Name, row.PlanIdx), true
+	}
+	return nil, false
+}
 func (shuHandler) RemainingGaps(op OperatorSpec, instance int) []mechanisms.Gap {
 	if op.ShuSource != nil && op.ShuSource.ConsumerImplemented {
 		return shuRemainingGapsFromSpec(op.ShuSource, op.Name, instance)
@@ -996,6 +1079,12 @@ func (asclnHandler) BuildSource(out *OperatorOut, st *OperatorStats, row DeployR
 	}
 	out.AsclnSource = src
 	return nil
+}
+func (asclnHandler) BuildGaps(out *OperatorOut, row DeployRow, skillActivates bool) ([]mechanisms.Gap, bool) {
+	if out.AsclnSource != nil && out.AsclnSource.ConsumerImplemented {
+		return asclnRemainingGapsFromSpec(out.AsclnSource, out.Name, row.PlanIdx), true
+	}
+	return nil, false
 }
 func (asclnHandler) RemainingGaps(op OperatorSpec, instance int) []mechanisms.Gap {
 	if op.AsclnSource != nil && op.AsclnSource.ConsumerImplemented {
@@ -1086,6 +1175,12 @@ func (logosHandler) BuildSource(out *OperatorOut, st *OperatorStats, row DeployR
 	out.LogosSource = src
 	return nil
 }
+func (logosHandler) BuildGaps(out *OperatorOut, row DeployRow, skillActivates bool) ([]mechanisms.Gap, bool) {
+	if out.LogosSource != nil && out.LogosSource.ConsumerImplemented {
+		return logosRemainingGapsFromSpec(out.LogosSource, out.Name, row.PlanIdx), true
+	}
+	return nil, false
+}
 func (logosHandler) RemainingGaps(op OperatorSpec, instance int) []mechanisms.Gap {
 	if op.LogosSource != nil && op.LogosSource.ConsumerImplemented {
 		return logosRemainingGapsFromSpec(op.LogosSource, op.Name, instance)
@@ -1146,6 +1241,12 @@ func (typhonHandler) BuildSource(out *OperatorOut, st *OperatorStats, row Deploy
 	out.TyphonSource = src
 	return err
 }
+func (typhonHandler) BuildGaps(out *OperatorOut, row DeployRow, skillActivates bool) ([]mechanisms.Gap, bool) {
+	if out.TyphonSource != nil && out.TyphonSource.ConsumerImplemented {
+		return typhonRemainingGapsFromSpec(out.TyphonSource, out.Name, row.PlanIdx), true
+	}
+	return nil, false
+}
 func (typhonHandler) RemainingGaps(op OperatorSpec, instance int) []mechanisms.Gap {
 	if op.TyphonSource != nil && op.TyphonSource.ConsumerImplemented {
 		return typhonRemainingGapsFromSpec(op.TyphonSource, op.Name, instance)
@@ -1196,6 +1297,12 @@ func (oxiHandler) BuildSource(out *OperatorOut, st *OperatorStats, row DeployRow
 	src, err := buildOxiSourceSpec(st, row.Skill, skillLevel)
 	out.OxiSource = src
 	return err
+}
+func (oxiHandler) BuildGaps(out *OperatorOut, row DeployRow, skillActivates bool) ([]mechanisms.Gap, bool) {
+	if out.OxiSource != nil && out.OxiSource.ConsumerImplemented {
+		return oxiRemainingGapsFromSpec(out.OxiSource, out.Name, row.PlanIdx), true
+	}
+	return nil, false
 }
 func (oxiHandler) RemainingGaps(op OperatorSpec, instance int) []mechanisms.Gap {
 	if op.OxiSource != nil && op.OxiSource.ConsumerImplemented {
@@ -1256,6 +1363,12 @@ func (tockaHandler) BuildSource(out *OperatorOut, st *OperatorStats, row DeployR
 	out.TockaSource = src
 	return err
 }
+func (tockaHandler) BuildGaps(out *OperatorOut, row DeployRow, skillActivates bool) ([]mechanisms.Gap, bool) {
+	if out.TockaSource != nil && out.TockaSource.ConsumerImplemented {
+		return tockaRemainingGapsFromSpec(out.TockaSource, out.Name, row.PlanIdx), true
+	}
+	return nil, false
+}
 func (tockaHandler) RemainingGaps(op OperatorSpec, instance int) []mechanisms.Gap {
 	if op.TockaSource != nil && op.TockaSource.ConsumerImplemented {
 		return tockaRemainingGapsFromSpec(op.TockaSource, op.Name, instance)
@@ -1309,6 +1422,16 @@ func (mcnistHandler) BuildSource(out *OperatorOut, st *OperatorStats, row Deploy
 	}
 	out.McnistSource = src
 	return err
+}
+func (mcnistHandler) FilterConsumedGaps(module string, slot int, gaps []mechanisms.Gap) []mechanisms.Gap {
+	out := gaps[:0]
+	for _, g := range gaps {
+		if mcnistConsumedGap(g) {
+			continue
+		}
+		out = append(out, g)
+	}
+	return out
 }
 func (mcnistHandler) RemainingGaps(op OperatorSpec, instance int) []mechanisms.Gap {
 	if op.McnistSource != nil && op.McnistSource.ConsumerImplemented {
@@ -1532,6 +1655,12 @@ func (ulpiaHandler) BuildSource(out *OperatorOut, st *OperatorStats, row DeployR
 	out.UlpiaSource = src
 	return nil
 }
+func (ulpiaHandler) BuildGaps(out *OperatorOut, row DeployRow, skillActivates bool) ([]mechanisms.Gap, bool) {
+	if out.UlpiaSource != nil && out.UlpiaSource.ConsumerImplemented {
+		return ulpiaRemainingGapsFromSpec(out.UlpiaSource, out.Name, row.PlanIdx), true
+	}
+	return nil, false
+}
 func (ulpiaHandler) RemainingGaps(op OperatorSpec, instance int) []mechanisms.Gap {
 	if op.UlpiaSource != nil && op.UlpiaSource.ConsumerImplemented {
 		return ulpiaRemainingGapsFromSpec(op.UlpiaSource, op.Name, instance)
@@ -1608,6 +1737,16 @@ func (radianHandler) BuildSource(out *OperatorOut, st *OperatorStats, row Deploy
 	}
 	out.RadianSource = src
 	return err
+}
+func (radianHandler) FilterConsumedGaps(module string, slot int, gaps []mechanisms.Gap) []mechanisms.Gap {
+	out := gaps[:0]
+	for _, g := range gaps {
+		if g.ID == "trait.summon_entity" || g.ID == "talent.summon_entity" || g.ID == "skill.summon_entity" {
+			continue
+		}
+		out = append(out, g)
+	}
+	return out
 }
 func (radianHandler) RemainingGaps(op OperatorSpec, instance int) []mechanisms.Gap {
 	if op.RadianSource != nil && op.RadianSource.ConsumerImplemented {
@@ -1825,6 +1964,12 @@ func (dminonHandler) BuildSource(out *OperatorOut, st *OperatorStats, row Deploy
 	out.DminonSource = src
 	return nil
 }
+func (dminonHandler) BuildGaps(out *OperatorOut, row DeployRow, skillActivates bool) ([]mechanisms.Gap, bool) {
+	if out.DminonSource != nil && out.DminonSource.ConsumerImplemented {
+		return dminonRemainingGapsFromSpec(out.DminonSource, out.Name, row.PlanIdx), true
+	}
+	return nil, false
+}
 func (dminonHandler) RemainingGaps(op OperatorSpec, instance int) []mechanisms.Gap {
 	if op.DminonSource != nil && op.DminonSource.ConsumerImplemented {
 		return dminonRemainingGapsFromSpec(op.DminonSource, op.Name, instance)
@@ -1893,6 +2038,12 @@ func (sbell2Handler) BuildSource(out *OperatorOut, st *OperatorStats, row Deploy
 	}
 	out.Sbell2Source = src
 	return nil
+}
+func (sbell2Handler) BuildGaps(out *OperatorOut, row DeployRow, skillActivates bool) ([]mechanisms.Gap, bool) {
+	if out.Sbell2Source != nil && out.Sbell2Source.ConsumerImplemented {
+		return sbell2RemainingGapsFromSpec(out.Sbell2Source, out.Name, row.PlanIdx), true
+	}
+	return nil, false
 }
 func (sbell2Handler) RemainingGaps(op OperatorSpec, instance int) []mechanisms.Gap {
 	if op.Sbell2Source != nil && op.Sbell2Source.ConsumerImplemented {

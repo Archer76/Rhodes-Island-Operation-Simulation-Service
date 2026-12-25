@@ -395,6 +395,91 @@ def build_stage_pack(gamedata_root: pathlib.Path, out_db: pathlib.Path):
     conn.close()
     print(f"Stage pack build complete: {len(all_stages)} stages written to {out_db}.")
 
+def _mask_applies(mask, difficulty: str) -> bool:
+    if mask is None or mask == "":
+        return True
+    return mask in ("ALL", difficulty)
+
+
+def _bb_map(rune: dict) -> dict:
+    out = {}
+    for entry in rune.get("blackboard") or []:
+        key = entry.get("key")
+        if not key:
+            continue
+        vstr = entry.get("valueStr")
+        if vstr is not None and str(vstr).strip() != "":
+            out[key] = str(vstr).strip()
+        else:
+            out[key] = entry.get("value", 0)
+    return out
+
+
+def _hidden_group_active(runes: list, difficulty: str, hg) -> bool:
+    if hg is None or hg == "":
+        return True
+    disabled = False
+    enabled = False
+    for r in runes:
+        if not _mask_applies(r.get("difficultyMask"), difficulty):
+            continue
+        bb = _bb_map(r)
+        if bb.get("key") != hg:
+            continue
+        rkey = r.get("key")
+        if rkey == "level_hidden_group_disable":
+            disabled = True
+        elif rkey == "level_hidden_group_enable":
+            enabled = True
+    if disabled:
+        return False
+    return enabled
+
+
+def _predefine_rune_overrides(runes: list, difficulty: str):
+    """Return (disabled_aliases, enabled_aliases) from active level_predefines_enable runes."""
+    disabled = set()
+    enabled = set()
+    for r in runes:
+        if not _mask_applies(r.get("difficultyMask"), difficulty):
+            continue
+        if r.get("key") != "level_predefines_enable":
+            continue
+        bb = _bb_map(r)
+        for alias_key, val in bb.items():
+            try:
+                num = float(val)
+            except (TypeError, ValueError):
+                continue
+            if num == 0.0:
+                disabled.add(alias_key)
+                enabled.discard(alias_key)
+            else:
+                enabled.add(alias_key)
+                disabled.discard(alias_key)
+    return disabled, enabled
+
+
+def _has_effective_overwrite(ref: dict) -> bool:
+    if not ref:
+        return False
+    if ref.get("useDb") is False:
+        return True
+    ow = ref.get("overwrittenData")
+    if not isinstance(ow, dict):
+        return False
+    for k, v in ow.items():
+        if k == "attributes" and isinstance(v, dict):
+            if any(isinstance(av, dict) and av.get("m_defined") for av in v.values()):
+                return True
+        elif k in ("skills", "talentBlackboard"):
+            if isinstance(v, list) and len(v) > 0:
+                return True
+        elif isinstance(v, dict) and v.get("m_defined"):
+            return True
+    return False
+
+
 def build_act56side_pack(gamedata_root: pathlib.Path, out_db: pathlib.Path):
     print(f"Building act56side stage pack -> {out_db}...")
     if out_db.exists():
@@ -500,12 +585,28 @@ def build_act56side_pack(gamedata_root: pathlib.Path, out_db: pathlib.Path):
         ("act56side_06", "DS-6", "NORMAL", "level_act56side_06"),
         ("act56side_07", "DS-7", "NORMAL", "level_act56side_07"),
         ("act56side_08", "DS-8", "NORMAL", "level_act56side_08"),
+        ("act56side_ex01", "DS-EX-1", "NORMAL", "level_act56side_ex01"),
+        ("act56side_ex01", "DS-EX-1", "FOUR_STAR", "level_act56side_ex01"),
+        ("act56side_ex02", "DS-EX-2", "NORMAL", "level_act56side_ex02"),
+        ("act56side_ex02", "DS-EX-2", "FOUR_STAR", "level_act56side_ex02"),
+        ("act56side_ex03", "DS-EX-3", "NORMAL", "level_act56side_ex03"),
+        ("act56side_ex03", "DS-EX-3", "FOUR_STAR", "level_act56side_ex03"),
+        ("act56side_ex04", "DS-EX-4", "NORMAL", "level_act56side_ex04"),
+        ("act56side_ex04", "DS-EX-4", "FOUR_STAR", "level_act56side_ex04"),
+        ("act56side_ex05", "DS-EX-5", "NORMAL", "level_act56side_ex05"),
+        ("act56side_ex05", "DS-EX-5", "FOUR_STAR", "level_act56side_ex05"),
+        ("act56side_ex06", "DS-EX-6", "NORMAL", "level_act56side_ex06"),
+        ("act56side_ex06", "DS-EX-6", "FOUR_STAR", "level_act56side_ex06"),
+        ("act56side_ex07", "DS-EX-7", "NORMAL", "level_act56side_ex07"),
+        ("act56side_ex07", "DS-EX-7", "FOUR_STAR", "level_act56side_ex07"),
+        ("act56side_ex08", "DS-EX-8", "NORMAL", "level_act56side_ex08"),
+        ("act56side_ex08", "DS-EX-8", "FOUR_STAR", "level_act56side_ex08"),
     ]
 
     cur.execute("INSERT INTO manifest VALUES ('activity_id', 'act56side')")
     cur.execute("INSERT INTO manifest VALUES ('activity_name', '星星不愿入睡')")
     cur.execute("INSERT INTO manifest VALUES ('stage_count', ?)", (str(len(all_stages)),))
-    cur.execute("INSERT INTO manifest VALUES ('version', '1.0.0')")
+    cur.execute("INSERT INTO manifest VALUES ('version', '2.0.0')")
 
     levels_dir = gamedata_root / "map.ark-nights.com" / "levels" / "activities" / "act56side"
 
@@ -513,12 +614,32 @@ def build_act56side_pack(gamedata_root: pathlib.Path, out_db: pathlib.Path):
         file_path = levels_dir / f"{file_prefix}.json"
         raw_level = json.loads(file_path.read_text(encoding="utf-8"))
 
-        opts = raw_level.get("options", {})
-        map_data = raw_level.get("mapData", {})
-        map_grid = map_data.get("map", [])
-        tiles_meta = map_data.get("tiles", [])
+        opts = raw_level.get("options") or {}
+        runes = raw_level.get("runes") or []
+        map_data = raw_level.get("mapData") or {}
+        map_grid = map_data.get("map") or []
+        tiles_meta = map_data.get("tiles") or []
         H = len(map_grid)
         W = len(map_grid[0]) if H > 0 else 0
+
+        # 解析当前难度下有效的 runes
+        life_override = None
+        sp_depletion = -0.5
+        disable_sp_burst = True
+        for r in runes:
+            if not _mask_applies(r.get("difficultyMask"), diff):
+                continue
+            rkey = r.get("key")
+            bb = _bb_map(r)
+            if rkey == "global_lifepoint" and "value" in bb:
+                life_override = int(float(bb["value"]))
+            elif rkey == "env_system_new":
+                if "sp_depletion_per_sec" in bb:
+                    sp_depletion = float(bb["sp_depletion_per_sec"])
+                if "disable_sp_burst" in bb:
+                    disable_sp_burst = float(bb["disable_sp_burst"]) > 0
+
+        disabled_predefines, enabled_predefines = _predefine_rune_overrides(runes, diff)
 
         dream_cells = []
         sp_recovery_per_sec = 0.5
@@ -545,12 +666,16 @@ def build_act56side_pack(gamedata_root: pathlib.Path, out_db: pathlib.Path):
                         elif ek == "interval":
                             dreamer_interval = float(entry.get("value", 4.0))
 
-        routes = raw_level.get("routes", [])
+        routes = raw_level.get("routes") or []
+        route_modes = {}
         for r_idx, r in enumerate(routes):
             if not r:
                 continue
-            sp = r.get("startPosition", {})
-            ep = r.get("endPosition", {})
+            mm = r.get("motionMode")
+            if mm in ("WALK", "FLY"):
+                route_modes[str(r_idx)] = mm
+            sp = r.get("startPosition") or {}
+            ep = r.get("endPosition") or {}
             start_col = float(sp.get("col", 0))
             start_row = float(H - 1 - sp.get("row", 0))
             end_col = float(ep.get("col", 0))
@@ -558,7 +683,7 @@ def build_act56side_pack(gamedata_root: pathlib.Path, out_db: pathlib.Path):
 
             cps = []
             for cp in r.get("checkpoints") or []:
-                pos = cp.get("position", {})
+                pos = cp.get("position") or {}
                 cps.append({
                     "type": cp.get("type", 0),
                     "time": cp.get("time", 0.0),
@@ -571,55 +696,127 @@ def build_act56side_pack(gamedata_root: pathlib.Path, out_db: pathlib.Path):
             VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             """, (stage_id, diff, r_idx, start_col, start_row, end_col, end_row, json.dumps(cps)))
 
+        # 收集当前难度下激活的 ACTIVATE_PREDEFINED alias
+        waves = raw_level.get("waves") or []
+        activated_aliases = set()
+        for w in waves:
+            for f in w.get("fragments") or []:
+                for a in f.get("actions") or []:
+                    if a.get("actionType") in ("ACTIVATE_PREDEFINED", 5):
+                        if _hidden_group_active(runes, diff, a.get("hiddenGroup")):
+                            if a.get("key"):
+                                activated_aliases.add(a["key"])
+
+        # 预定义装置写入（过滤 hiddenGroup、未激活的 hidden token 与 level_predefines_enable 禁用项；Y 翻转）
         beacon_cells = []
-        tokens = raw_level.get("predefines", {}).get("tokenInsts", [])
-        for t_idx, t in enumerate(tokens):
-            ckey = t.get("inst", {}).get("characterKey", "")
-            pos = t.get("position", {})
+        active_tokens = []
+        tokens = (raw_level.get("predefines") or {}).get("tokenInsts") or []
+        for t in tokens:
+            is_hidden = bool(t.get("hidden", False))
+            alias = t.get("alias")
+            hg = t.get("hiddenGroup")
+            if not _hidden_group_active(runes, diff, hg):
+                continue
+            if alias and alias in disabled_predefines:
+                continue
+            if is_hidden and alias not in activated_aliases and alias not in enabled_predefines:
+                continue
+
+            ckey = (t.get("inst") or {}).get("characterKey", "")
+            pos = t.get("position") or {}
             col = int(pos.get("col", 0))
             row = int(H - 1 - pos.get("row", 0))
             direction = t.get("direction", "Right")
-            bb = t.get("overrideSkillBlackboard", [])
+            bb = t.get("overrideSkillBlackboard") or []
+            override_talents = t.get("overrideTalents") or []
+            t_idx = len(active_tokens)
+
             if ckey == "trap_340_dctnode":
                 beacon_cells.append([col, row])
+                # 如 EX-2 FOUR_STAR 中 trap_340_dctnode#2 通过 overrideTalents 覆写 DreamkeeperAura.sp_recovery_per_sec
+                for ot in override_talents:
+                    if ot.get("prefabKey") == "DreamkeeperAura":
+                        for entry in (ot.get("blackboard") or []):
+                            if entry.get("key") == "sp_recovery_per_sec":
+                                sp_recovery_per_sec = float(entry.get("value", sp_recovery_per_sec))
 
             cur.execute("""
             INSERT INTO stage_tokens (stage_id, difficulty, token_index, character_key, col, row, direction, blackboard)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-            """, (stage_id, diff, t_idx, ckey, col, row, direction, json.dumps(bb)))
+            """, (stage_id, diff, t_idx, ckey, col, row, direction, json.dumps(bb, ensure_ascii=False)))
 
-        waves = raw_level.get("waves", [])
+            active_tokens.append({
+                "alias": alias,
+                "character_key": ckey,
+                "col": col,
+                "row": row,
+                "direction": direction,
+                "hidden": is_hidden,
+                "hidden_group": hg,
+                "blackboard": bb,
+                "override_talents": override_talents,
+            })
+
+        # 收集 enemyDbRefs 与 useDb:false 本地敌人定义
+        enemy_refs = {
+            r["id"]: r
+            for r in (raw_level.get("enemyDbRefs") or [])
+            if isinstance(r, dict) and r.get("id")
+        }
+        local_enemies = {
+            eid: ref.get("overwrittenData")
+            for eid, ref in enemy_refs.items()
+            if ref.get("useDb") is False and ref.get("overwrittenData")
+        }
+
+        # 波次展开出怪（按 hiddenGroup 过滤，并写入真实 level 与 overwritten_data）
         spawns = []
         start_time = 0.0
-        for w in waves:
-            fstart = start_time + w.get("preDelay", 0.0)
-            for f in w.get("fragments", []):
-                fstart += f.get("preDelay", 0.0)
-                acts = [a for a in f.get("actions", []) if a.get("actionType") == "SPAWN"]
-                for a in acts:
-                    cnt = a.get("count", 1)
-                    interval = a.get("interval", 1.0)
-                    pre_delay = a.get("preDelay", 0.0)
-                    key = a.get("key", "")
-                    route_idx = a.get("routeIndex", 0)
-                    overwritten = a.get("overwrittenData")
+        for wi, w in enumerate(waves):
+            fstart = start_time + float(w.get("preDelay") or 0.0)
+            for fi, f in enumerate(w.get("fragments") or []):
+                fstart += float(f.get("preDelay") or 0.0)
+                frag_span = 0.0
+                for a in f.get("actions") or []:
+                    if a.get("actionType") not in (0, "SPAWN"):
+                        continue
+                    cnt = int(a.get("count") or 1)
+                    interval = 1.0 if a.get("interval") is None else float(a["interval"])
+                    pre_delay = float(a.get("preDelay") or 0.0)
+                    span = pre_delay + max(0, cnt - 1) * interval
+                    if span > frag_span:
+                        frag_span = span
+
+                    if not _hidden_group_active(runes, diff, a.get("hiddenGroup")):
+                        continue
+
+                    ekey = a.get("key", "")
+                    route_idx = int(a.get("routeIndex") or 0)
+                    ref = enemy_refs.get(ekey) or {}
+                    lvl = int(ref.get("level") or 0)
+
+                    ow_payload = None
+                    if _has_effective_overwrite(ref):
+                        ow_payload = ref.get("overwrittenData")
+                    if a.get("overwrittenData"):
+                        ow_payload = a.get("overwrittenData")
+                    ow_json = json.dumps(ow_payload, ensure_ascii=False) if ow_payload else None
 
                     for i in range(cnt):
                         spawn_t = fstart + pre_delay + i * interval
-                        spawns.append((spawn_t, key, 0, route_idx, json.dumps(overwritten) if overwritten else None))
+                        spawns.append((spawn_t, wi, fi, ekey, lvl, route_idx, ow_json))
 
-                span = max((a.get("preDelay", 0.0) + (a.get("count", 1) - 1) * a.get("interval", 1.0) for a in acts), default=0.0)
-                fstart += span
-            start_time = fstart + w.get("postDelay", 0.0)
+                fstart += frag_span
+            start_time = fstart + float(w.get("postDelay") or 0.0)
 
-        spawns.sort(key=lambda x: x[0])
+        spawns.sort(key=lambda x: (x[0], x[1], x[2]))
         req_enemies = set()
-        for s_idx, (st_time, ekey, lvl, r_idx, ow) in enumerate(spawns):
+        for s_idx, (st_time, _wi, _fi, ekey, lvl, r_idx, ow_json) in enumerate(spawns):
             req_enemies.add(ekey)
             cur.execute("""
             INSERT INTO stage_spawns (stage_id, difficulty, spawn_index, enemy_id, time, level, route_index, overwritten_data)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-            """, (stage_id, diff, s_idx, ekey, st_time, lvl, r_idx, ow))
+            """, (stage_id, diff, s_idx, ekey, st_time, lvl, r_idx, ow_json))
 
         branches_raw = raw_level.get("branches") or {}
         branches_out = {}
@@ -628,6 +825,8 @@ def build_act56side_pack(gamedata_root: pathlib.Path, out_db: pathlib.Path):
             for ph in (bobj.get("phases") or []):
                 acts_out = []
                 for a in (ph.get("actions") or []):
+                    if not _hidden_group_active(runes, diff, a.get("hiddenGroup")):
+                        continue
                     acts_out.append({
                         "actionType": a.get("actionType"),
                         "key": a.get("key", ""),
@@ -639,23 +838,19 @@ def build_act56side_pack(gamedata_root: pathlib.Path, out_db: pathlib.Path):
                 phases_out.append({"preDelay": ph.get("preDelay", 0.0), "actions": acts_out})
             branches_out[bname] = {"phases": phases_out}
 
-        sp_depletion = -0.5
-        disable_sp_burst = True
-        for r in (raw_level.get("runes") or []):
-            if r.get("key") == "env_system_new":
-                for e in (r.get("blackboard") or []):
-                    if e.get("key") == "sp_depletion_per_sec":
-                        sp_depletion = float(e.get("value", -0.5))
-                    elif e.get("key") == "disable_sp_burst":
-                        disable_sp_burst = float(e.get("value", 1)) > 0
-
-        s_info = stage_table.get(stage_id, {})
-        life = int(opts.get("maxLifePoint", 3))
+        table_key = f"{stage_id}#f#" if diff == "FOUR_STAR" else stage_id
+        s_info = stage_table.get(table_key) or stage_table.get(stage_id, {})
+        if life_override is not None:
+            life = life_override
+        elif diff == "FOUR_STAR":
+            life = 1
+        else:
+            life = int(opts.get("maxLifePoint", 3))
         cost_init = float(opts.get("initialCost", 10.0))
         cost_max = float(opts.get("maxCost", 99.0))
         cost_time = float(opts.get("costIncreaseTime", 1.0))
         deploy_limit = int(opts.get("characterLimit", 8))
-        speed_scale = 0.5
+        speed_scale = float(opts.get("moveMultiplier", 0.5))
         fps = 30
         mechanisms = ["act56side.dream"]
         mech_config = {
@@ -667,8 +862,15 @@ def build_act56side_pack(gamedata_root: pathlib.Path, out_db: pathlib.Path):
                 "interval": dreamer_interval,
                 "dream_cells": dream_cells,
                 "beacon_cells": beacon_cells,
+                "tokens": active_tokens,
             }
         }
+        if runes:
+            mech_config["runes"] = runes
+        if any(m == "FLY" for m in route_modes.values()):
+            mech_config["route_modes"] = route_modes
+        if local_enemies:
+            mech_config["local_enemies"] = local_enemies
 
         cur.execute("""
         INSERT INTO stage (
@@ -679,8 +881,11 @@ def build_act56side_pack(gamedata_root: pathlib.Path, out_db: pathlib.Path):
         """, (
             stage_id, diff, code, s_info.get("name", code), W, H,
             life, cost_init, cost_max, cost_time, deploy_limit, speed_scale,
-            fps, json.dumps(mechanisms), json.dumps(mech_config),
-            json.dumps(sorted(list(req_enemies))), json.dumps(branches_out)
+            fps,
+            json.dumps(mechanisms, ensure_ascii=False),
+            json.dumps(mech_config, ensure_ascii=False),
+            json.dumps(sorted(list(req_enemies)), ensure_ascii=False),
+            json.dumps(branches_out, ensure_ascii=False),
         ))
 
     conn.commit()

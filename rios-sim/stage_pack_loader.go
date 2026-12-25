@@ -142,24 +142,7 @@ func LoadStageFromPack(packPath string, stageID string, difficulty string, enemy
 		return nil, fmt.Errorf("关卡包中未找到关卡 [%s] 难度 [%s]: %w", stageID, difficulty, err)
 	}
 
-	// 1. 严格依赖断言：校验所有需要的敌人是否存在于中央敌人库
-	var requiredEnemies []string
-	if reqEnemiesJSON != "" {
-		_ = json.Unmarshal([]byte(reqEnemiesJSON), &requiredEnemies)
-	}
-
-	var missingEnemies []string
-	for _, eID := range requiredEnemies {
-		if enemyLib == nil || enemyLib.ByKey == nil || len(enemyLib.ByKey[eID]) == 0 {
-			missingEnemies = append(missingEnemies, eID)
-		}
-	}
-	if len(missingEnemies) > 0 {
-		sort.Strings(missingEnemies)
-		return nil, fmt.Errorf("关卡 [%s (%s)] 依赖中央敌人库中缺失的敌人: [%s]，严禁静默伪造或占位放行",
-			code, stageID, strings.Join(missingEnemies, ", "))
-	}
-
+	// 1. 解析机制配置（含可选 runes，用于与 JSON 加载同口径的乘区与本地敌人支持）
 	spec := &Spec{
 		Stage:       stageID,
 		Life:        life,
@@ -175,17 +158,28 @@ func LoadStageFromPack(packPath string, stageID string, difficulty string, enemy
 	if mechsJSON != "" {
 		_ = json.Unmarshal([]byte(mechsJSON), &spec.Mechanisms)
 	}
+	var stageRunes []Rune
 	if mechConfigJSON != "" {
-		var mc map[string]any
+		var mc map[string]json.RawMessage
 		if err := json.Unmarshal([]byte(mechConfigJSON), &mc); err == nil {
 			for k, v := range mc {
-				b, _ := json.Marshal(v)
-				spec.MechConfig[k] = b
+				spec.MechConfig[k] = v
+			}
+			if rawRunes, ok := mc["runes"]; ok && len(rawRunes) > 0 {
+				_ = json.Unmarshal(rawRunes, &stageRunes)
 			}
 		}
 	}
+	muls := ParseRuneMuls(stageRunes, difficulty)
 
-	// 2. 读取出怪表
+	// 2. 读取出怪表并收集本地敌人覆盖数据
+	type packSpawnRow struct {
+		enemyID  string
+		time     float64
+		level    int
+		routeIdx int
+		owData   string
+	}
 	spawnRows, err := db.Query(`
 		SELECT enemy_id, time, level, route_index, overwritten_data
 		FROM stage_spawns
@@ -197,20 +191,75 @@ func LoadStageFromPack(packPath string, stageID string, difficulty string, enemy
 	}
 	defer spawnRows.Close()
 
+	var packSpawns []packSpawnRow
+	spawnOwByEnemy := map[string]string{}
 	for spawnRows.Next() {
-		var enemyID string
-		var spawnTime float64
-		var level, routeIdx int
+		var r packSpawnRow
 		var owData sql.NullString
-
-		if err := spawnRows.Scan(&enemyID, &spawnTime, &level, &routeIdx, &owData); err != nil {
+		if err := spawnRows.Scan(&r.enemyID, &r.time, &r.level, &r.routeIdx, &owData); err != nil {
 			return nil, fmt.Errorf("读取出怪行失败: %w", err)
 		}
+		if owData.Valid {
+			r.owData = strings.TrimSpace(owData.String)
+			if r.owData != "" && spawnOwByEnemy[r.enemyID] == "" {
+				spawnOwByEnemy[r.enemyID] = r.owData
+			}
+		}
+		packSpawns = append(packSpawns, r)
+	}
 
-		stats := enemyLib.ByKey[enemyID][level]
-		if stats == nil {
-			// 若当前等级无显式档位，则取默认最低档
-			stats = enemyLib.ByKey[enemyID][0]
+	// 3. 严格依赖断言：校验所有需要的敌人是否存在于中央敌人库（允许 useDb:false 本地敌人凭 prefabKey 校验）
+	var requiredEnemies []string
+	if reqEnemiesJSON != "" {
+		_ = json.Unmarshal([]byte(reqEnemiesJSON), &requiredEnemies)
+	}
+
+	var missingEnemies []string
+	for _, eID := range requiredEnemies {
+		if enemyLib != nil && enemyLib.ByKey != nil && len(enemyLib.ByKey[eID]) > 0 {
+			continue
+		}
+		if owRaw := spawnOwByEnemy[eID]; owRaw != "" {
+			var owMap map[string]json.RawMessage
+			if uerr := json.Unmarshal([]byte(owRaw), &owMap); uerr == nil && len(owMap) > 0 {
+				prefab := asStringRaw(owMap["prefabKey"])
+				if prefab == "" || (enemyLib != nil && enemyLib.ByKey != nil && len(enemyLib.ByKey[prefab]) > 0) {
+					continue
+				}
+			}
+		}
+		missingEnemies = append(missingEnemies, eID)
+	}
+	if len(missingEnemies) > 0 {
+		sort.Strings(missingEnemies)
+		return nil, fmt.Errorf("关卡 [%s (%s)] 依赖中央敌人库中缺失的敌人: [%s]，严禁静默伪造或占位放行",
+			code, stageID, strings.Join(missingEnemies, ", "))
+	}
+
+	for _, rowItem := range packSpawns {
+		enemyID := rowItem.enemyID
+		spawnTime := rowItem.time
+		level := rowItem.level
+
+		var stats *EnemyStats
+		if rowItem.owData != "" {
+			var owMap map[string]json.RawMessage
+			if uerr := json.Unmarshal([]byte(rowItem.owData), &owMap); uerr == nil && len(owMap) > 0 && enemyLib != nil {
+				ovStats, owErr := enemyLib.WithOverwrite(enemyID, level, owMap)
+				if owErr != nil {
+					return nil, fmt.Errorf("应用关卡本地/覆盖敌人 [%s] 失败: %w", enemyID, owErr)
+				}
+				stats = ovStats
+			}
+		}
+		if stats == nil && enemyLib != nil {
+			if atStats, atErr := enemyLib.At(enemyID, level); atErr == nil {
+				stats = atStats
+			}
+		}
+		if len(muls) > 0 && stats != nil {
+			stats = ApplyAttrMuls(stats, muls)
+			stats, _ = ApplyBBMuls(stats, muls)
 		}
 
 		hp := 1000.0
@@ -256,9 +305,20 @@ func LoadStageFromPack(packPath string, stageID string, difficulty string, enemy
 				immunities[k] = v
 			}
 		}
+		enemyName := enemyID
+		if enemyLib != nil {
+			enemyName = enemyLib.Name(enemyID)
+		}
+		if enemyName == enemyID && stats != nil && stats.Name != "" {
+			enemyName = stats.Name
+		}
+		applyWay := "MELEE"
+		if stats != nil && stats.ApplyWay != "" {
+			applyWay = stats.ApplyWay
+		}
 		sp := SpawnSpec{
 			Time:            spawnTime,
-			Name:            enemyID,
+			Name:            enemyName,
 			EnemyID:         enemyID,
 			Level:           level,
 			HP:              hp,
@@ -271,11 +331,19 @@ func LoadStageFromPack(packPath string, stageID string, difficulty string, enemy
 			Weight:          weight,
 			LifeCost:        cost,
 			DamageType:      "physical",
-			ApplyWay:        "MELEE",
+			ApplyWay:        applyWay,
+			AttackTimes:     1,
 			Immunities:      immunities,
 			CountVisibility: &CountVisibility{Hidden: false, Camouflage: false},
 		}
 		if stats != nil {
+			sp.IsFlying = stats.IsFlying
+			sp.TauntLevel = int(stats.TauntLevel)
+			sp.KillCost = stats.KillCost
+			sp.RawSources = cloneEnemySources(stats.RawSources)
+			if stats.IntrinsicCountVisibility != nil {
+				sp.IntrinsicCountVisibility = stats.IntrinsicCountVisibility
+			}
 			if lt, ok := stats.LevelType.(string); ok {
 				sp.LevelType = lt
 			}
@@ -314,13 +382,13 @@ func LoadStageObjectFromPack(packPath string, query string, difficulty string) (
 		difficulty = "NORMAL"
 	}
 
-	var stageID, code, name string
+	var stageID, code, name, mechConfigJSON string
 	var mapW, mapH, life, deployLimit int
 	var costInit, costMax, costTime, speedScale float64
 
 	row := db.QueryRow(`
 		SELECT stage_id, code, name, map_width, map_height, life, cost_init, cost_max,
-		       cost_time, deploy_limit, speed_scale
+		       cost_time, deploy_limit, speed_scale, COALESCE(mech_config, '')
 		FROM stage
 		WHERE (stage_id = ? OR code = ?)
 		ORDER BY CASE WHEN stage_id = ? THEN 0 ELSE 1 END,
@@ -329,9 +397,23 @@ func LoadStageObjectFromPack(packPath string, query string, difficulty string) (
 	`, query, query, query, difficulty)
 
 	err = row.Scan(&stageID, &code, &name, &mapW, &mapH, &life, &costInit, &costMax,
-		&costTime, &deployLimit, &speedScale)
+		&costTime, &deployLimit, &speedScale, &mechConfigJSON)
 	if err != nil {
 		return nil, fmt.Errorf("关卡包 (%s) 中未找到关卡 [%s]: %w", packPath, query, err)
+	}
+
+	var stageRunes []Rune
+	routeModes := map[string]string{}
+	if mechConfigJSON != "" {
+		var mc map[string]json.RawMessage
+		if uerr := json.Unmarshal([]byte(mechConfigJSON), &mc); uerr == nil {
+			if rawRunes, ok := mc["runes"]; ok && len(rawRunes) > 0 {
+				_ = json.Unmarshal(rawRunes, &stageRunes)
+			}
+			if rawModes, ok := mc["route_modes"]; ok && len(rawModes) > 0 {
+				_ = json.Unmarshal(rawModes, &routeModes)
+			}
+		}
 	}
 
 	// 1. 地图网格恢复
@@ -357,11 +439,11 @@ func LoadStageObjectFromPack(packPath string, query string, difficulty string) (
 					if k != "tile_hole" && k != "tile_wall" && k != "tile_fence_bound" && k != "tile_forbidden" && k != "tile_act56side_dream_wall" {
 						passable = "ALL"
 					}
-					// 战壕地块：支持地面干员部署且敌人可通行
+					// 战壕地块：保持真实 buildable_type（RANGED；受禁格影响时可为 NONE），敌人可通行（ALL）
 					if k == "tile_trench" {
 						passable = "ALL"
-						if b == "" || b == "RANGED" || b == "MELEE" {
-							b = "ALL"
+						if b == "" {
+							b = "RANGED"
 						}
 					}
 					tiles[row][col] = Tile{
@@ -389,9 +471,13 @@ func LoadStageObjectFromPack(packPath string, query string, difficulty string) (
 			var cpJSON string
 			var sx, sy, ex, ey float64
 			if scanErr := routeRows.Scan(&rIdx, &sx, &sy, &ex, &ey, &cpJSON); scanErr == nil {
+				mode := "WALK"
+				if m, ok := routeModes[fmt.Sprintf("%d", rIdx)]; ok && m != "" {
+					mode = m
+				}
 				rt := Route{
 					Index: rIdx,
-					Mode:  "WALK",
+					Mode:  mode,
 					Start: [2]int{int(sx), int(sy)},
 					End:   [2]int{int(ex), int(ey)},
 				}
@@ -404,10 +490,15 @@ func LoadStageObjectFromPack(packPath string, query string, difficulty string) (
 					}
 					if err := json.Unmarshal([]byte(cpJSON), &rawCPs); err == nil {
 						for _, cp := range rawCPs {
-							p := [2]int{int(cp.Col), int(cp.Row)}
+							ctype := fmt.Sprintf("%v", cp.Type)
+							var posPtr *[2]int
+							if ctype == "MOVE" || ctype == "APPEAR_AT_POS" {
+								p := [2]int{int(cp.Col), int(cp.Row)}
+								posPtr = &p
+							}
 							rt.Checkpoints = append(rt.Checkpoints, Checkpoint{
-								Type:     fmt.Sprintf("%v", cp.Type),
-								Position: &p,
+								Type:     ctype,
+								Position: posPtr,
 								Wait:     cp.Time,
 							})
 						}
@@ -420,8 +511,9 @@ func LoadStageObjectFromPack(packPath string, query string, difficulty string) (
 
 	// 3. 出怪恢复
 	var spawns []EnemySpawn
+	localEnemies := map[string]map[string]json.RawMessage{}
 	spawnRows, err := db.Query(`
-		SELECT enemy_id, time, level, route_index
+		SELECT enemy_id, time, level, route_index, overwritten_data
 		FROM stage_spawns
 		WHERE stage_id = ? AND difficulty = ?
 		ORDER BY spawn_index ASC
@@ -432,7 +524,8 @@ func LoadStageObjectFromPack(packPath string, query string, difficulty string) (
 			var eID string
 			var t float64
 			var lvl, rIdx int
-			if scanErr := spawnRows.Scan(&eID, &t, &lvl, &rIdx); scanErr == nil {
+			var owData sql.NullString
+			if scanErr := spawnRows.Scan(&eID, &t, &lvl, &rIdx, &owData); scanErr == nil {
 				sp := EnemySpawn{
 					EnemyID:       eID,
 					Count:         1,
@@ -443,6 +536,14 @@ func LoadStageObjectFromPack(packPath string, query string, difficulty string) (
 					FragmentStart: t,
 				}
 				spawns = append(spawns, sp)
+				if owData.Valid && strings.TrimSpace(owData.String) != "" {
+					if _, exists := localEnemies[eID]; !exists {
+						var owMap map[string]json.RawMessage
+						if uerr := json.Unmarshal([]byte(owData.String), &owMap); uerr == nil && len(owMap) > 0 {
+							localEnemies[eID] = owMap
+						}
+					}
+				}
 			}
 		}
 	}
@@ -466,7 +567,9 @@ func LoadStageObjectFromPack(packPath string, query string, difficulty string) (
 			CostIncreaseTime: costTime,
 			MoveMultiplier:   speedScale,
 		},
-		Branches: make(map[string][]BranchAction),
+		Branches:     make(map[string][]BranchAction),
+		Runes:        stageRunes,
+		LocalEnemies: localEnemies,
 	}
 
 	return st, nil
@@ -496,24 +599,58 @@ func TryLoadStageFromPacks(query string) (*Stage, bool, error) {
 	}
 	cands = append(cands, "data")
 
-	// 目前注册的活动资源包列表
-	knownPacks := []string{
-		"stages_act31side.sqlite",
-		"stages_act55side.sqlite",
-		"stages_act56side.sqlite",
+	// 动态发现与前缀直达：优先按 query 前缀（如 act52side_01 -> stages_act52side.sqlite）直查，
+	// 随后扫描 dataDir 下全部 stages_*.sqlite（按字典序稳定排序），新增活动无需再改此文件。
+	prefixKey := ""
+	cleanQuery := strings.TrimSuffix(strings.TrimSuffix(query, "#f#"), "#s")
+	if idx := strings.IndexByte(cleanQuery, '_'); idx > 0 {
+		prefixKey = strings.ToLower(cleanQuery[:idx])
+	}
+	diff := "NORMAL"
+	if strings.Contains(query, "#f#") {
+		diff = "FOUR_STAR"
+	} else if strings.HasSuffix(query, "#s") {
+		diff = "SIX_STAR"
 	}
 
 	for _, dataDir := range cands {
-		for _, packFile := range knownPacks {
+		var packFiles []string
+		seen := map[string]bool{}
+		addCandidate := func(fn string) {
+			if fn != "" && !seen[fn] {
+				seen[fn] = true
+				packFiles = append(packFiles, fn)
+			}
+		}
+		if prefixKey != "" {
+			addCandidate("stages_" + prefixKey + ".sqlite")
+			if strings.HasSuffix(prefixKey, "sre") {
+				addCandidate("stages_" + strings.TrimSuffix(prefixKey, "sre") + "side.sqlite")
+			} else if strings.HasSuffix(prefixKey, "side") {
+				addCandidate("stages_" + strings.TrimSuffix(prefixKey, "side") + "sre.sqlite")
+			}
+		}
+		for _, builtin := range []string{"stages_act31side.sqlite", "stages_act55side.sqlite", "stages_act56side.sqlite"} {
+			addCandidate(builtin)
+		}
+		if entries, err := os.ReadDir(dataDir); err == nil {
+			var discovered []string
+			for _, ent := range entries {
+				if !ent.IsDir() && strings.HasPrefix(ent.Name(), "stages_") && strings.HasSuffix(ent.Name(), ".sqlite") {
+					discovered = append(discovered, ent.Name())
+				}
+			}
+			sort.Strings(discovered)
+			for _, fn := range discovered {
+				addCandidate(fn)
+			}
+		}
+		for _, packFile := range packFiles {
 			packPath := filepath.Join(dataDir, packFile)
 			if _, err := os.Stat(packPath); err != nil {
 				continue
 			}
-			diff := "NORMAL"
-			if strings.Contains(query, "#f#") {
-				diff = "FOUR_STAR"
-			}
-			st, err := LoadStageObjectFromPack(packPath, query, diff)
+			st, err := LoadStageObjectFromPack(packPath, cleanQuery, diff)
 			if err == nil && st != nil {
 				return st, true, nil
 			}
