@@ -69,6 +69,8 @@ const coldASPDDown = 30.0
 const frozenResDown = 15.0
 
 type enemy struct {
+	juWound              *juWound
+	juMarked             bool
 	thornsPoison         *thornsPoison
 	countWasBlocked      bool
 	countHiddenRestoreAt float64
@@ -2172,6 +2174,13 @@ func runSimContext(cancelCtx context.Context, spec *Spec) (*Verdict, error) {
 		//
 		// 两件事共用这个窗口：BOSS 的"多一条命"，与「瘴 / 鄙瘴」的重生期充能。
 		for _, e := range enemies {
+			if e.juWound != nil && !e.leaked && !e.offMap && t+1e-9 >= e.juWound.until {
+				e.hp = 0
+				e.lastHitBy = nil
+				e.juWound = nil
+				e.deathTime = t
+				verdict.Events = append(verdict.Events, Event{T: t, Kind: "kill", Who: e.spec.Name})
+			}
 			if e.leaked {
 				continue
 			}
@@ -2222,6 +2231,7 @@ func runSimContext(cancelCtx context.Context, spec *Spec) (*Verdict, error) {
 					for i := range e.rebornSummonAt {
 						e.rebornSummonAt[i] = -1.0
 					}
+					e.juMarked = false
 					e.hp = e.spec.HP * e.spec.RebornHPRatio
 					// 重生后：防御力 +(def_add × 层数)%。从**基准**重算，
 					// 免得二次重生时把上一次的加成再乘一遍。
@@ -2326,6 +2336,10 @@ func runSimContext(cancelCtx context.Context, spec *Spec) (*Verdict, error) {
 			}
 			if op != nil && op.spec.CharID == flwr2CharID {
 				flwr2Prepare(op, ops)
+			}
+			if op != nil && op.spec.CharID == juCharID && op.spec.Skill != nil && op.spec.Skill.MaxCharge == 2 {
+				op.autoSkill = false
+				op.skillReq = false
 			}
 			if op != nil && op.spec.CharID == lieselCharID {
 				lieselPrepare(op, enemies, t)
@@ -3191,6 +3205,9 @@ func (c *simCtx) SetEnemyHP(index int, hp float64) {
 		if hp < 0 {
 			hp = 0
 		}
+		if e.juWound != nil && hp > e.hp {
+			return
+		}
 		e.hp = hp
 	}
 }
@@ -3439,6 +3456,9 @@ func (c *simCtx) EnemyMoveSpeed(index int) float64 {
 		//: 机制看到的移速与真正推进用的移速必须**逐位**相同，否则
 		//: "机制按 A 减速、主循环按 B 推进"会在末位长期分家。
 		speed := e.spec.MoveSpeed * c.spec.SpeedScale * c.speedFor(index) * e.haste
+		if e.juWound != nil {
+			speed *= e.juWound.speed
+		}
 		if e.clemntSlow != 0 {
 			speed *= 1 + e.clemntSlow
 		}
@@ -3553,6 +3573,9 @@ func advance(e *enemy, dt, speedScale, speedMult float64) {
 	//: Go 算成 `7.5000000`（落格 8、不在范围、只能当溅射受害者），
 	//: 判决因此差出 杀 +1 / 用时 +12.7s。排查全过程见
 	//: `AK-TACTIC-进度.md` §3.12–§3.15。
+	if e.juWound != nil {
+		speedMult *= e.juWound.speed
+	}
 	speed := e.spec.MoveSpeed * speedScale * speedMult * e.haste * e.sluggishFactor() * e.act56MoveSpeedMul() * e.act55MoveSpeedMul()
 	if e.clemntSlow != 0 {
 		speed *= 1 + e.clemntSlow
@@ -3755,7 +3778,7 @@ func updateBlocking(ops []*operator, enemies []*enemy) {
 	}
 	for _, e := range enemies {
 		if e.hp <= 0 || e.leaked || e.offMap || e.blockedBy != nil || e.spec.IsFlying ||
-			e.spec.Unblockable || e.isUnbalanced() || e.isSleepingOrNightmare() {
+			e.juWound != nil || e.spec.Unblockable || e.isUnbalanced() || e.isSleepingOrNightmare() {
 			continue
 		}
 		for _, op := range ops {
@@ -4862,6 +4885,9 @@ func pickTargets(op *operator, enemies []*enemy, n int, t float64) []*enemy {
 		if e.hp <= 0 || e.leaked || e.offMap || e.isNeutralAlly() {
 			continue
 		}
+		if op.spec.CharID == juCharID && e.juWound != nil {
+			continue
+		}
 		if op.spec.CharID == clemntID && (e.spec.IsFlying || e.blockedBy == op) {
 			continue
 		}
@@ -5948,6 +5974,9 @@ func (e *enemy) takeTyped(amount float64, dmgType string, src *operator, ignores
 		amount = dispatchActivityFilterEnemyDamageTyped(e, amount, dmgType, src)
 	}
 	dealt := math.Min(e.hp, math.Max(0, amount))
+	if dealt > 0 && dealt == e.hp && (e.juWound != nil || src != nil && src.spec.CharID == juCharID) {
+		dealt = juLethal(e, src, dealt)
+	}
 	e.hp -= dealt
 	//: 记「最后打中它的是谁」——只给「击杀得费」那一族用（见 `enemy.lastHitBy`）。
 	//: ⚠ 只在 `dealt > 0` 时记：0 伤害（免疫/无敌窗口）不是一次"打中"。

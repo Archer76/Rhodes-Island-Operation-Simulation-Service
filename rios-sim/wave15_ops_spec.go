@@ -20,17 +20,6 @@ func init() {
 			},
 		},
 		{
-			charID: "char_4221_ju", name: "矩", sourceKey: "ju_4221_source",
-			claim: PluginClaimSpec{
-				AllowedModules: map[string]bool{},
-				TalentKeys:     map[string]bool{"interval": true, "move_speed": true, "sp": true},
-				SkillKeys: map[int]map[string]bool{
-					1: map[string]bool{"atk_scale_s1": true},
-					2: map[string]bool{"atk": true, "atk_scale_s2_extra": true, "attack@max_target_s2": true, "hp_ratio": true},
-				},
-			},
-		},
-		{
 			charID: "char_4056_titi", name: "缇缇", sourceKey: "titi_4056_source",
 			claim: PluginClaimSpec{
 				AllowedModules: map[string]bool{},
