@@ -3417,6 +3417,21 @@ func (c *simCtx) EnemyMoveSpeed(index int) float64 {
 		if e.sariaSlow != 0 {
 			speed *= 1 + e.sariaSlow
 		}
+		if e.sim != nil && e.sim.objs != nil {
+			for _, op := range *e.sim.objs {
+				if op != nil && op.alive() {
+					if ms, ok := operatorHandlerFor(op.spec.CharID).(EnemyMoveSpeedModifier); ok {
+						if delta := ms.EnemyMoveSpeedDeltaFor(op, e); delta != 0 {
+							factor := 1.0 + delta
+							if factor < 0.1 {
+								factor = 0.1
+							}
+							speed *= factor
+						}
+					}
+				}
+			}
+		}
 		return speed
 	}
 	return 0
@@ -3555,6 +3570,18 @@ func advance(e *enemy, dt, speedScale, speedMult float64) {
 						factor = 0.1
 					}
 					speed *= factor
+				}
+			}
+			// 通用插件干员敌人移速修正钩子（如旅骨炼金单元减速）
+			if op != nil && op.alive() {
+				if ms, ok := operatorHandlerFor(op.spec.CharID).(EnemyMoveSpeedModifier); ok {
+					if delta := ms.EnemyMoveSpeedDeltaFor(op, e); delta != 0 {
+						factor := 1.0 + delta
+						if factor < 0.1 {
+							factor = 0.1
+						}
+						speed *= factor
+					}
 				}
 			}
 		}
@@ -5332,6 +5359,38 @@ func resolveEnemyAttackHits(
 					})
 				}
 				continue
+			}
+		}
+
+		// 通用插件干员敌人命中率削减钩子（如旅骨天赋「潜水作业」）
+		if e != nil && (dmgType == "PHYSICAL" || dmgType == "MAGIC") {
+			hitRateDelta := 0.0
+			var hitRateProvider *operator
+			for _, other := range ops {
+				if other == nil || !other.alive() {
+					continue
+				}
+				if hm, ok := operatorHandlerFor(other.spec.CharID).(EnemyHitRateModifier); ok {
+					if d := hm.EnemyHitRateDeltaFor(other, e, dmgType); d != 0 {
+						hitRateDelta += d
+						if hitRateProvider == nil {
+							hitRateProvider = other
+						}
+					}
+				}
+			}
+			if hitRateDelta < 0 && hitRateProvider != nil {
+				missProb := -hitRateDelta
+				if missProb > 1.0 {
+					missProb = 1.0
+				}
+				if hitRateProvider.ensureProbRNG().chance(missProb) {
+					if traceOn {
+						trace("ENEMY-MISS t=%.4f enemy=%s target=%s src=%s dmgType=%s missProb=%.3f",
+							t, e.spec.Name, op.spec.Name, hitRateProvider.spec.Name, dmgType, missProb)
+					}
+					continue
+				}
 			}
 		}
 
