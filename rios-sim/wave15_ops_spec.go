@@ -8,18 +8,6 @@ import (
 func init() {
 	for _, d := range []declarativePluginOp{
 		{
-			charID: "char_4229_aphris", name: "谬因", sourceKey: "aphris_4229_source", instantS1: true,
-			claim: PluginClaimSpec{
-				AllowedModules: map[string]bool{},
-				TalentKeys:     map[string]bool{"atk": true, "cnt": true, "magic_resist_penetrate_fixed": true},
-				SkillKeys: map[int]map[string]bool{
-					1: map[string]bool{"atk": true},
-					2: map[string]bool{"atk_scale": true, "interval": true},
-					3: map[string]bool{"atk": true, "attack@atk_scale": true, "attack@extra_atk_scale": true, "attack@extra_sluggish": true, "attack@max_times": true, "attack@origin_sluggish": true, "attack@trigger_time": true, "base_attack_time": true, "charge_time": true, "mode_default": true, "mode_down": true, "token_recharge_cnt": true},
-				},
-			},
-		},
-		{
 			charID: "char_4226_veen", name: "维伊", sourceKey: "veen_4226_source",
 			claim: PluginClaimSpec{
 				AllowedModules: map[string]bool{},

@@ -1601,6 +1601,10 @@ func runSimContext(cancelCtx context.Context, spec *Spec) (*Verdict, error) {
 				continue
 			}
 			// ① 同一干员不能同时在场上（`_can_deploy_again` 2096-2101）
+			if owner := onField[aphrisCharID]; owner != nil && aphrisOccupied(owner, op.spec.Cell, t, verdict) {
+				verdict.DeployRejected = append(verdict.DeployRejected, [3]any{t, op.spec.Name, "中继器占用该格"})
+				continue
+			}
 			if cur, ok := onField[d.CharID]; ok && cur.alive() {
 				verdict.DeployRejected = append(verdict.DeployRejected,
 					[3]any{t, op.spec.Name, "同一干员已在场"})
@@ -1994,6 +1998,9 @@ func runSimContext(cancelCtx context.Context, spec *Spec) (*Verdict, error) {
 			//: 取第一个会取到**第一次那条部署的对象**——它多半已经撤过／死过，于是这条
 			//: 撤退请求会被下面第 797 行判成「已经不在场」而**静默不撤**，真正在场的
 			//: 那一个留在场上。所以**在场的优先**。
+			if r.Operator == "中继器" && aphrisRecall(onField[aphrisCharID], t, verdict) {
+				continue
+			}
 			op := findRetreatTarget(onField, objs, ops, r.Operator)
 			if op == nil {
 				//: 找不到人（名字写错／这一关没这人）**什么也不发生**——
@@ -2339,6 +2346,9 @@ func runSimContext(cancelCtx context.Context, spec *Spec) (*Verdict, error) {
 			op.dozeClock.Reset()
 		}
 		if len(skillStops) > 0 {
+			if owner := onField[aphrisCharID]; owner != nil {
+				skillStops = aphrisFilterStops(owner, skillStops, t)
+			}
 			skillStops = processSkillStops(ops, objs, onField, frameNo, t, verdict, skillStops)
 		}
 
@@ -2555,6 +2565,8 @@ func runSimContext(cancelCtx context.Context, spec *Spec) (*Verdict, error) {
 // 每次现取，不能在第一帧把切片头存下来（否则机制看到的是一个冻结的、越用越旧的
 // 列表——这类错只在"敌人变多的那一刻"才现形）。
 type simCtx struct {
+	aphrisAttackPen float64
+
 	thumpy     *operator
 	countError error
 	spec       *Spec
@@ -3813,6 +3825,10 @@ func operatorsAttackFrame(ops []*operator, enemies []*enemy, t float64, spec *Sp
 	return operatorsAttackMode(ops, enemies, gameLogicDT, t, spec, verdict, true)
 }
 func operatorsAttackMode(ops []*operator, enemies []*enemy, dt, t float64, spec *Spec, verdict *Verdict, frameMode bool) error {
+	aphris, err := aphrisPrepare(ops, enemies, t, verdict)
+	if err != nil {
+		return err
+	}
 	for _, op := range ops {
 		op.actedThisFrame = false
 		if op.spec.CharID == clemntID && op.skillActive {
@@ -3872,6 +3888,9 @@ func operatorsAttackMode(ops []*operator, enemies []*enemy, dt, t float64, spec 
 			op.attackTimer += dt
 			due = op.attackTimer >= interval
 		}
+		if aphris != nil && aphris.owner == op {
+			due = aphris.due(t, due)
+		}
 		if !due {
 			continue
 		}
@@ -3884,6 +3903,11 @@ func operatorsAttackMode(ops []*operator, enemies []*enemy, dt, t float64, spec 
 			continue
 		}
 		if ao, ok := operatorHandlerFor(op.spec.CharID).(AttackActionOverride); ok {
+			if aphris != nil && op.sim != nil {
+				if pen := aphris.penetration(op); pen > 0 {
+					ao = aphrisAllyAttack{ao, pen}
+				}
+			}
 			if ao.PerformAttack(op, ops, enemies, op.atk(), t, verdict) {
 				op.attackTimer = 0
 				op.attackClock.Reset()
@@ -3901,7 +3925,11 @@ func operatorsAttackMode(ops []*operator, enemies []*enemy, dt, t float64, spec 
 			}
 			targetPool = ground
 		}
-		targets := pickTargets(op, targetPool, op.maxTarget(), t)
+		limit := op.maxTarget()
+		if aphris != nil && aphris.owner == op {
+			limit = len(targetPool)
+		}
+		targets := pickTargets(op, targetPool, limit, t)
 		//: ★ 行使指纹：逻各斯技能三「延异视阈」的「同时攻击 max_target 个目标」
 		//: **真的在一次出手里命中 ≥2 个**。判据与「泡普卡同时攻击阻挡的所有
 		//: 敌人」同形：不是"目标数配成 4 了"，而是这一击确实打到两个以上。
@@ -4303,7 +4331,11 @@ func operatorsAttackMode(ops []*operator, enemies []*enemy, dt, t float64, spec 
 			if op.spec.CharID == typhonCharID && op.typhonRuntime != nil {
 				atkBase *= op.typhonRuntime.CheckModX(target)
 			}
-			for i := 0; i < hits; i++ {
+			targetHits := hits
+			if aphris != nil && aphris.owner == op && aphris.active(3) && aphris.redirected(target) {
+				targetHits += aphris.cfg.maxExtras
+			}
+			for i := 0; i < targetHits; i++ {
 				if !target.alive() {
 					break
 				}
@@ -4318,6 +4350,9 @@ func operatorsAttackMode(ops []*operator, enemies []*enemy, dt, t float64, spec 
 					}
 				}
 				hitScale := scale
+				if aphris != nil && i >= hits {
+					hitScale = aphris.cfg.extraScale
+				}
 				if hasFinal && i == hits-1 {
 					hitScale = finalScale
 				}
@@ -4339,6 +4374,11 @@ func operatorsAttackMode(ops []*operator, enemies []*enemy, dt, t float64, spec 
 					targetDEF = op.typhonRuntime.EffectiveDEF(target)
 				}
 				targetRES := target.res()
+				if aphris != nil && targetRES > 0 {
+					if pen := aphris.penetration(op); pen > 0 {
+						targetRES = math.Max(0, targetRES-pen)
+					}
+				}
 				if op.spec.CharID == surtrID {
 					targetRES, hitScale = surtrAttackParams(op, targetRES, hitScale, len(targets))
 				}
@@ -4532,6 +4572,9 @@ func operatorsAttackMode(ops []*operator, enemies []*enemy, dt, t float64, spec 
 			((op.spec.Skill != nil && op.spec.Skill.Ammo > 0) ||
 				(op.spec.CharID == typhonCharID && op.typhonRuntime != nil && op.typhonRuntime.Config.Slot == 3)) {
 			op.ammoLeft--
+			if aphris != nil && aphris.owner == op && op.ammoLeft == 0 {
+				deactivate(op)
+			}
 			if op.typhonRuntime != nil && op.typhonRuntime.Config.Slot == 3 {
 				op.typhonRuntime.S3RemainingAmmo = op.ammoLeft
 			}
@@ -4779,6 +4822,9 @@ func pickHeals(op *operator, ops []*operator, n int) []*operator {
 func pickTargets(op *operator, enemies []*enemy, n int, t float64) []*enemy {
 	out := make([]*enemy, 0, n)
 	for _, e := range op.blocking {
+		if op.spec.CharID == aphrisCharID {
+			break
+		} // tile-based AoE includes the caster's own tile below
 		if e.hp > 0 && !e.leaked {
 			out = append(out, e)
 			if len(out) >= n {
@@ -5774,6 +5820,9 @@ func (e *enemy) res() float64 {
 			base *= math.Max(0.0, 1.0+mulD)
 		}
 	}
+	if base > 0 && e.sim != nil && e.sim.aphrisAttackPen > 0 {
+		return math.Max(0, base-e.sim.aphrisAttackPen)
+	}
 	return base
 }
 
@@ -5832,6 +5881,11 @@ func (e *enemy) takeWithFlags(amount float64, src *operator, ignoresSleep bool) 
 }
 
 func (e *enemy) takeTyped(amount float64, dmgType string, src *operator, ignoresSleep bool) float64 {
+	if ctx := e.sim; ctx != nil && ctx.aphrisAttackPen > 0 {
+		pen := ctx.aphrisAttackPen
+		ctx.aphrisAttackPen = 0
+		defer func() { ctx.aphrisAttackPen = pen }()
+	}
 	if e.invincible || e.clemntCarried {
 		// 监测态的甲：**挨打掉 0 血**，但目标选择照旧把它算进去（原版
 		// `_damage_enemy` 里 `always_invincible` 就是返回 0）。
