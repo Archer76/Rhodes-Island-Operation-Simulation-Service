@@ -8,19 +8,6 @@ import (
 func init() {
 	for _, d := range []declarativePluginOp{
 		{
-			charID: "char_1051_headb2", name: "怒潮凛冬", sourceKey: "headb2_1051_source",
-			claim: PluginClaimSpec{
-				AllowedModules: map[string]bool{},
-				TraitKeys:      map[string]bool{"attack@ability_range_radius": true, "attack@atk_scale_2": true},
-				TalentKeys:     map[string]bool{"atk": true, "attack@sluggish": true, "attack@splash_atk_scale": true, "damage_scale": true, "def": true, "scale_bonus": true},
-				SkillKeys: map[int]map[string]bool{
-					1: map[string]bool{"atk": true, "attack_speed": true},
-					2: map[string]bool{"atk": true, "def": true, "headb2_s_2[second].atk": true, "headb2_s_2[second].def": true, "sp_per_highland": true},
-					3: map[string]bool{"atk_base": true, "atk_scale": true, "atk_step": true, "splash_atk_scale_bonus": true, "unmovable": true},
-				},
-			},
-		},
-		{
 			charID: "char_4037_demetr", name: "贝洛内", sourceKey: "demetr_4037_source",
 			claim: PluginClaimSpec{
 				AllowedModules: map[string]bool{},
