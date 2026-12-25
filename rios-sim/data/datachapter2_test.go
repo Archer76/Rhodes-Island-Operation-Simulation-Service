@@ -35,20 +35,21 @@ func chaptersForTest(t *testing.T) []Chapter {
 	return ch
 }
 
-// TestChapterCountIs93：2026-11-12 的数据源更新口径。
+// TestChapterCountIs94：2026-12-25 的数据源更新口径。
 //
 // 历史：2026-09-27 加回故事集与早期活动后 69 → 91（旧金标 116 与中间态 69
 // 都已过期）；2026-10-24 重取 gamedata + 补齐 activity_table 后新增 1 条活动
-// 章节至 92 条；2026-11-12 更新新增 `act55side` 活动章节，现为 93 条
+// 章节至 92 条；2026-11-12 更新新增 `act55side` 活动章节至 93 条；
+// 2026-12-25 同步 `act56side` 活动章节，现为 94 条
 // （`out/zz_golden.txt` 的 CH 段同步由 `out/acceptance/_regolden_ch.py` 重录，不是手改）。
-func TestChapterCountIs93(t *testing.T) {
+func TestChapterCountIs94(t *testing.T) {
 	ch := chaptersForTest(t)
-	if len(ch) != 93 {
+	if len(ch) != 94 {
 		ids := make([]string, 0, len(ch))
 		for _, c := range ch {
 			ids = append(ids, c.Key)
 		}
-		t.Fatalf("应有 93 条 chapter（2026-10-24 的 92 条 ＋ 数据源更新新增 act55side 活动章节），实得 %d 条：%v", len(ch), ids)
+		t.Fatalf("应有 94 条 chapter（2026-11-12 的 93 条 ＋ 数据源更新新增 act56side 活动章节），实得 %d 条：%v", len(ch), ids)
 	}
 }
 
