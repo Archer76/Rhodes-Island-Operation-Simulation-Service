@@ -4,22 +4,14 @@ import (
 	"rios-sim/core"
 )
 
-// wave13_ops_spec.go 实现 12 名 5-gap 干员（含最新 #11 德·托莱多）的零冲突插件：
-// char_393_toledo (德·托莱多), char_4166_varkis (摆渡人), char_4171_wulfen (钼铅),
+// wave13_ops_spec.go 实现 11 名 5-gap 干员的零冲突插件：
+// char_4166_varkis (摆渡人), char_4171_wulfen (钼铅),
 // char_4142_laios (莱欧斯), char_1036_fang2 (历阵锐枪芬), char_446_aroma (阿罗玛),
 // char_4122_grabds (小满), char_4102_threye (凛视), char_341_sntlla (寒檀),
 // char_498_inside (隐现), char_464_cement (洋灰), char_4063_quartz (石英)
 
 func init() {
 	for _, d := range []declarativePluginOp{
-		{
-			charID: "char_393_toledo", name: "德·托莱多", sourceKey: "toledo_source",
-			claim: PluginClaimSpec{
-				AllowedModules: map[string]bool{},
-				TalentKeys:     map[string]bool{"damage_scale": true},
-				SkillKeys:      map[int]map[string]bool{1: {"atk": true, "attack@atk": true}, 2: {"talent@s2_talent_scale": true, "not_combat": true}},
-			},
-		},
 		{
 			charID: "char_4166_varkis", name: "摆渡人", sourceKey: "varkis_source",
 			claim: PluginClaimSpec{
