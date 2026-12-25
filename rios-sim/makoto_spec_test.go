@@ -46,7 +46,7 @@ func TestMakotoS3DollThanatosOrpheusAndSEESTotalAttack(t *testing.T) {
 	// 2. 首帧 Tick 施加 T1 8 秒停顿；塔纳托斯出手对高防低抗敌走法伤（弱点伤害）
 	e := &enemy{
 		spec: SpawnSpec{Name: "重甲兵", HP: 10000, DEF: 5000, RES: 0},
-		hp: 10000, position: [2]float64{2, 2}, deathTime: -1,
+		hp:   10000, position: [2]float64{2, 2}, deathTime: -1,
 	}
 	v := &Verdict{}
 	(makotoHandler{}).Tick([]*operator{mOp}, []*enemy{e}, 0.5, 0.5, &Spec{}, v)
@@ -76,5 +76,60 @@ func TestMakotoS3DollThanatosOrpheusAndSEESTotalAttack(t *testing.T) {
 	// 700*1.8*4.3 * 2 = 10836 -> 击杀 10000 HP 敌人
 	if e.alive() {
 		t.Fatalf("expected stacked S.E.E.S. Total Attack (2 members * 430%% True) to kill 10000 HP enemy, remaining hp=%.1f", e.hp)
+	}
+}
+
+func TestMakotoModuleLv1To3AndZeroGaps(t *testing.T) {
+	cases := []struct {
+		modLv      int
+		pot        int
+		wantAtk    float64
+		wantMaxHP  float64
+		wantSlugs  float64
+		wantTraitH float64
+	}{
+		{modLv: 1, pot: 1, wantAtk: 0.80, wantMaxHP: 0.35, wantSlugs: 8.0, wantTraitH: 0.20},
+		{modLv: 2, pot: 1, wantAtk: 0.88, wantMaxHP: 0.38, wantSlugs: 9.0, wantTraitH: 0.20},
+		{modLv: 3, pot: 1, wantAtk: 0.95, wantMaxHP: 0.40, wantSlugs: 10.0, wantTraitH: 0.20},
+		{modLv: 3, pot: 5, wantAtk: 1.00, wantMaxHP: 0.40, wantSlugs: 10.0, wantTraitH: 0.20},
+	}
+	for _, tc := range cases {
+		st := &OperatorStats{
+			CharID: makotoCharID, Elite: 2, Level: 90, Potential: tc.pot,
+			Module: makotoModuleID, ModuleLevel: tc.modLv,
+		}
+		src, err := buildPluginSourceSpec(st, DeployRow{Skill: 3}, 10)
+		if err != nil {
+			t.Fatalf("modLv=%d pot=%d buildPluginSourceSpec: %v", tc.modLv, tc.pot, err)
+		}
+		if gaps := pluginAuditGaps(src, "结城理", 0, true, makotoClaimSpec); len(gaps) != 0 {
+			t.Fatalf("modLv=%d pot=%d expected 0 gaps, got %+v", tc.modLv, tc.pot, gaps)
+		}
+		cfg, err := parseMakotoConfig(src)
+		if err != nil {
+			t.Fatalf("modLv=%d pot=%d parseMakotoConfig: %v", tc.modLv, tc.pot, err)
+		}
+		if math.Abs(cfg.T1DollAtkPct-tc.wantAtk) > 1e-6 ||
+			math.Abs(cfg.T1DollMaxHPPct-tc.wantMaxHP) > 1e-6 ||
+			math.Abs(cfg.T1DollSluggishSec-tc.wantSlugs) > 1e-6 ||
+			math.Abs(cfg.TraitDollMaxHPPct-tc.wantTraitH) > 1e-6 {
+			t.Fatalf("modLv=%d pot=%d unexpected cfg: %+v", tc.modLv, tc.pot, cfg)
+		}
+		rawSrc, _ := json.Marshal(src)
+		mOp := &operator{
+			spec: OperatorSpec{
+				Name: "结城理", CharID: makotoCharID, ATK: 700, MaxHP: 2000, BlockCnt: 2,
+				CustomSources: map[string]json.RawMessage{makotoSourceKey: rawSrc},
+			},
+			cell: [2]float64{2, 2}, hp: 2000,
+		}
+		if err := (makotoHandler{}).OnDeploy(mOp, &Spec{}, 0, nil); err != nil {
+			t.Fatalf("modLv=%d OnDeploy: %v", tc.modLv, err)
+		}
+		(makotoHandler{}).OnSkillActivate(mOp, 1.0, false, &Verdict{})
+		wantHP := 2000 * (1.0 + tc.wantMaxHP + tc.wantTraitH)
+		if math.Abs(mOp.hp-wantHP) > 1e-6 {
+			t.Fatalf("modLv=%d expected doll HP=%.1f, got %.1f", tc.modLv, wantHP, mOp.hp)
+		}
 	}
 }

@@ -11,6 +11,7 @@ import (
 const (
 	makotoCharID    = "char_4217_makoto"
 	makotoSourceKey = "makoto_4217_source"
+	makotoModuleID  = "uniequip_002_makoto"
 )
 
 func init() {
@@ -19,9 +20,12 @@ func init() {
 }
 
 var makotoClaimSpec = PluginClaimSpec{
-	AllowedModules: map[string]bool{},
+	AllowedModules: map[string]bool{
+		makotoModuleID: true,
+	},
 	TraitKeys: map[string]bool{
 		"duration": true,
+		"max_hp":   true,
 	},
 	TalentKeys: map[string]bool{
 		"atk":                          true,
@@ -60,11 +64,12 @@ var makotoClaimSpec = PluginClaimSpec{
 }
 
 type MakotoConfig struct {
-	Elite        int
-	Potential    int
-	Slot         int
-	SkillLevel   int
-	DollDuration float64
+	Elite             int
+	Potential         int
+	Slot              int
+	SkillLevel        int
+	DollDuration      float64
+	TraitDollMaxHPPct float64
 
 	T1DollAtkPct      float64
 	T1DollMaxHPPct    float64
@@ -76,10 +81,10 @@ type MakotoConfig struct {
 	S1AtkScale  float64
 	S1HealScale float64
 
-	S2MaxTarget     int
-	S2AtkScale      float64
-	S2KillAtkScale  float64
-	S2FearSec       float64
+	S2MaxTarget    int
+	S2AtkScale     float64
+	S2KillAtkScale float64
+	S2FearSec      float64
 
 	S3MaxTarget     int
 	S3AtkScale      float64
@@ -97,12 +102,12 @@ const (
 )
 
 type MakotoRuntime struct {
-	Config            MakotoConfig
-	Form              int
-	DollLeft          float64
-	PendingSluggish   bool
-	OrpheusHealAccum  float64
-	TotalAttackCount  int
+	Config           MakotoConfig
+	Form             int
+	DollLeft         float64
+	PendingSluggish  bool
+	OrpheusHealAccum float64
+	TotalAttackCount int
 }
 
 func isSEESMember(charID string) bool {
@@ -138,9 +143,21 @@ func parseMakotoConfig(src *PluginSourceSpec) (MakotoConfig, error) {
 		if v, ok := nums["duration"]; ok && v > 0 {
 			cfg.DollDuration = v
 		}
+		if v, ok := nums["max_hp"]; ok && v > 0 {
+			cfg.TraitDollMaxHPPct = v
+		}
 	}
-	for _, tal := range src.Talents {
-		nums, _, _ := extractRawBlackboardMap(tal.Raw)
+	if len(src.ModuleTraitOverride) > 0 {
+		nums, _, _ := extractRawBlackboardMap(src.ModuleTraitOverride)
+		if v, ok := nums["duration"]; ok && v > 0 {
+			cfg.DollDuration = v
+		}
+		if v, ok := nums["max_hp"]; ok && v > 0 {
+			cfg.TraitDollMaxHPPct = v
+		}
+	}
+	applyMakotoTalentBB := func(raw []byte) {
+		nums, _, _ := extractRawBlackboardMap(raw)
 		if v, ok := nums["atk"]; ok && v > 0 {
 			cfg.T1DollAtkPct = v
 		}
@@ -156,6 +173,12 @@ func parseMakotoConfig(src *PluginSourceSpec) (MakotoConfig, error) {
 		if v, ok := nums["atk_scale"]; ok && v > 0 {
 			cfg.T2TotalAtkScale = v
 		}
+	}
+	for _, tal := range src.Talents {
+		applyMakotoTalentBB(tal.Raw)
+	}
+	for _, mTal := range src.ModuleTalentOverrides {
+		applyMakotoTalentBB(mTal)
 	}
 	if src.OperatorSkill != nil && len(src.OperatorSkill.Raw) > 0 {
 		nums, _, _ := extractRawBlackboardMap(src.OperatorSkill.Raw)
@@ -268,7 +291,7 @@ func makotoEnterDoll(op *operator, rt *MakotoRuntime) {
 			// S3：塔纳托斯在场时再次开技或受致命伤，改为召唤俄耳甫斯（沿用剩余替身时长）
 			rt.Form = makotoFormOrpheus
 			rt.OrpheusHealAccum = 0
-			op.hp = op.spec.MaxHP * (1.0 + rt.Config.T1DollMaxHPPct)
+			op.hp = op.spec.MaxHP * (1.0 + rt.Config.T1DollMaxHPPct + rt.Config.TraitDollMaxHPPct)
 			return
 		}
 		rt.Form = makotoFormThanatos
@@ -278,7 +301,7 @@ func makotoEnterDoll(op *operator, rt *MakotoRuntime) {
 	rt.DollLeft = rt.Config.DollDuration
 	rt.PendingSluggish = true
 	rt.OrpheusHealAccum = 0
-	op.hp = op.spec.MaxHP * (1.0 + rt.Config.T1DollMaxHPPct)
+	op.hp = op.spec.MaxHP * (1.0 + rt.Config.T1DollMaxHPPct + rt.Config.TraitDollMaxHPPct)
 }
 
 // 主动技能（dur=0）：立即切换为 <替身> 状态作战（S3 塔纳托斯在场时切俄耳甫斯）。

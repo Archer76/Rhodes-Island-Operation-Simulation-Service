@@ -271,10 +271,10 @@ var gallusClaimSpec = PluginClaimSpec{
 }
 
 type gallusRuntime struct {
-	ActiveUntil  float64
-	BuffDur      float64
-	ResMulDelta  float64
-	DebuffUntil  map[int]float64
+	ActiveUntil float64
+	BuffDur     float64
+	ResMulDelta float64
+	DebuffUntil map[int]float64
 }
 
 type gallusHandler struct{}
@@ -404,11 +404,16 @@ func (gallusHandler) PerformAttack(op *operator, ops []*operator, enemies []*ene
 // 4. char_4218_aigis (埃癸斯, P3R 联动 5★ 巡空者)
 // =========================================================================
 
+const aigisModuleID = "uniequip_002_aigis"
+
 var aigisClaimSpec = PluginClaimSpec{
-	AllowedModules: map[string]bool{},
+	AllowedModules: map[string]bool{
+		aigisModuleID: true,
+	},
 	TalentKeys: map[string]bool{
 		"damage_scale":      true,
 		"damage_resistance": true,
+		"atk_scale":         true,
 	},
 	SkillKeys: map[int]map[string]bool{
 		1: {
@@ -428,6 +433,7 @@ type aigisRuntime struct {
 	Slot           int
 	PhysDmgScale   float64
 	PhysDmgResist  float64
+	GroundAtkScale float64
 	S1StunDur      float64
 	S2Times        int
 	S2AtkScale     float64
@@ -487,15 +493,24 @@ func (aigisHandler) OnDeploy(op *operator, spec *Spec, t float64, verdict *Verdi
 	if err != nil || !ok || src == nil {
 		return fmt.Errorf("aigis: missing source")
 	}
-	rt := &aigisRuntime{Slot: src.Slot, PhysDmgScale: 1.0}
-	for _, tal := range src.Talents {
-		nums, _, _ := extractRawBlackboardMap(tal.Raw)
+	rt := &aigisRuntime{Slot: src.Slot, PhysDmgScale: 1.0, GroundAtkScale: 1.0}
+	applyAigisTalentBB := func(raw []byte) {
+		nums, _, _ := extractRawBlackboardMap(raw)
 		if v, ok := nums["damage_scale"]; ok && v > 0 {
 			rt.PhysDmgScale = v
 		}
 		if v, ok := nums["damage_resistance"]; ok && v > 0 {
 			rt.PhysDmgResist = v
 		}
+		if v, ok := nums["atk_scale"]; ok && v > 0 {
+			rt.GroundAtkScale = v
+		}
+	}
+	for _, tal := range src.Talents {
+		applyAigisTalentBB(tal.Raw)
+	}
+	for _, mTal := range src.ModuleTalentOverrides {
+		applyAigisTalentBB(mTal)
 	}
 	if src.OperatorSkill != nil && len(src.OperatorSkill.Raw) > 0 {
 		nums, _, _ := extractRawBlackboardMap(src.OperatorSkill.Raw)
@@ -528,34 +543,71 @@ func (aigisHandler) ModifyIncomingDamageTyped(op *operator, amount float64, dmgT
 	return amount * math.Max(0, 1.0-rt.PhysDmgResist)
 }
 
+func (aigisHandler) PerformAttack(op *operator, ops []*operator, enemies []*enemy, power float64, t float64, verdict *Verdict) bool {
+	rt, ok := getOperatorState[aigisRuntime](op)
+	if !ok || !op.skillActive || rt.Slot != 1 || rt.GroundAtkScale <= 1.0 {
+		return false
+	}
+	// 模组特性：技能开启时降落，攻击造成群体物理伤害且攻击地面敌人时攻击力提升至 110%
+	targets := pickTargets(op, enemies, 64, t)
+	if len(targets) == 0 {
+		return true
+	}
+	for _, target := range targets {
+		if target == nil || !target.alive() {
+			continue
+		}
+		targetPower := power
+		if !target.spec.IsFlying && !target.isLevitated() {
+			targetPower *= rt.GroundAtkScale
+		}
+		dmg := resolveDamage(targetPower, "PHYSICAL", 1.0, target.def(), target.res(), target.dodgeVs("PHYSICAL")) * rt.PhysDmgScale
+		if dealt := target.takeTyped(dmg, "PHYSICAL", op, false); dealt > 0 && verdict != nil {
+			verdict.DamageDealt += dealt
+		}
+		if !target.alive() && !target.pendingReborn() && target.deathTime < 0 {
+			target.deathTime = t
+			if verdict != nil {
+				verdict.Events = append(verdict.Events, Event{T: t, Kind: "kill", Who: target.spec.Name})
+			}
+		}
+	}
+	return true
+}
+
 func (aigisHandler) OnSkillActivate(op *operator, t float64, passive bool, verdict *Verdict) {
 	rt, ok := getOperatorState[aigisRuntime](op)
 	if !ok || rt.Slot != 2 || op.sim == nil || op.sim.enemies == nil {
 		return
 	}
 	// S2「全弹发射」：对范围内敌人连续造成 times 次 atk_scale 物理伤害 + 终结踢击 kick_atk_scale 物理伤害
+	// 模组特性：技能开启时降落，攻击地面敌人时攻击力提升至 110%
 	power := op.atk()
 	targets := pickTargets(op, *op.sim.enemies, 64, t)
 	for _, target := range targets {
 		if target == nil || !target.alive() {
 			continue
 		}
+		targetPower := power
+		if !target.spec.IsFlying && !target.isLevitated() && rt.GroundAtkScale > 1.0 {
+			targetPower *= rt.GroundAtkScale
+		}
 		for h := 0; h < rt.S2Times; h++ {
 			if !target.alive() {
 				break
 			}
-			dmg := resolveDamage(power, "PHYSICAL", rt.S2AtkScale, target.def(), target.res(), target.dodgeVs("PHYSICAL")) * rt.PhysDmgScale
+			dmg := resolveDamage(targetPower, "PHYSICAL", rt.S2AtkScale, target.def(), target.res(), target.dodgeVs("PHYSICAL")) * rt.PhysDmgScale
 			if dealt := target.takeTyped(dmg, "PHYSICAL", op, false); dealt > 0 && verdict != nil {
 				verdict.DamageDealt += dealt
 			}
 		}
 		if target.alive() && rt.S2KickAtkScale > 0 {
-			dmg := resolveDamage(power, "PHYSICAL", rt.S2KickAtkScale, target.def(), target.res(), target.dodgeVs("PHYSICAL")) * rt.PhysDmgScale
+			dmg := resolveDamage(targetPower, "PHYSICAL", rt.S2KickAtkScale, target.def(), target.res(), target.dodgeVs("PHYSICAL")) * rt.PhysDmgScale
 			if dealt := target.takeTyped(dmg, "PHYSICAL", op, false); dealt > 0 && verdict != nil {
 				verdict.DamageDealt += dealt
 			}
 		}
-		if !target.alive() && !target.pendingReborn() && target.deathTime == 0 {
+		if !target.alive() && !target.pendingReborn() && target.deathTime < 0 {
 			target.deathTime = t
 			if verdict != nil {
 				verdict.Events = append(verdict.Events, Event{T: t, Kind: "kill", Who: target.spec.Name})
