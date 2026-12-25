@@ -5181,7 +5181,7 @@ func enemiesAttackMode(ops []*operator, enemies []*enemy, dt, t float64, spec *S
 			continue
 		}
 		// 战栗 (Tremble)：阻挡该敌人的干员使其无法攻击
-		if isEnemyTrembleBlocked(e, ops) || f12yinTrembleBlocked(e, ops) {
+		if isEnemyTrembleBlocked(e, ops) || f12yinTrembleBlocked(e, ops) || toledoTrembleBlocked(e, ops) {
 			continue
 		}
 		op := enemyTarget(e, ops, spec.RangedEnemies)

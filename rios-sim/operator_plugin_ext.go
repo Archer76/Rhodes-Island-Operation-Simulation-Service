@@ -153,6 +153,12 @@ type AllyBlockCountProvider interface {
 	AllyBlockDeltaFor(provider *operator, target *operator) int
 }
 
+// SPRateModifier 允许在场干员动态修正自身技力自然回复速度（如模组条件性 +0.25/秒）。
+type SPRateModifier interface {
+	OperatorHandler
+	ModifySPRate(op *operator, curRate float64) float64
+}
+
 // ---- CustomSources (OperatorOut <-> JSON <-> OperatorSpec) 通用证据载荷存取 ----
 
 func setOperatorOutCustomSource(out *OperatorOut, key string, val any) error {
@@ -232,32 +238,32 @@ type PluginTalentSource struct {
 }
 
 type PluginSourceSpec struct {
-	CharID                 string                     `json:"char_id"`
-	ConsumerImplemented    bool                       `json:"consumer_implemented"`
-	Elite                  int                        `json:"elite"`
-	Level                  int                        `json:"level"`
-	Potential              int                        `json:"potential"`
-	Slot                   int                        `json:"slot"`
-	SkillID                string                     `json:"skill_id,omitempty"`
-	SkillLevel             int                        `json:"skill_level"`
-	Direction              string                     `json:"direction,omitempty"`
-	Position               [2]int                     `json:"position"`
-	AdjacentHighground     bool                       `json:"adjacent_highground,omitempty"`
-	OperatorSkill          *PluginSourceLevel         `json:"operator_skill,omitempty"`
-	Talents                []PluginTalentSource       `json:"talents,omitempty"`
-	TraitCandidate         json.RawMessage            `json:"trait_candidate,omitempty"`
-	ModuleID               string                     `json:"module_id,omitempty"`
-	ModuleLevel            int                        `json:"module_level,omitempty"`
-	Module                 *PluginSourceLevel         `json:"module,omitempty"`
-	ModuleTraitOverride    json.RawMessage            `json:"module_trait_override,omitempty"`
-	ModuleTalentOverrides  []json.RawMessage          `json:"module_talent_overrides,omitempty"`
-	SkillRangeID           string                     `json:"skill_range_id,omitempty"`
-	SkillRangeAbsCells     [][2]int                   `json:"skill_range_abs_cells,omitempty"`
-	WalkableCells          [][2]int                   `json:"walkable_cells,omitempty"`
-	DeployableMeleeCells   [][2]int                   `json:"deployable_melee_cells,omitempty"`
-	DeployableRangedCells  [][2]int                   `json:"deployable_ranged_cells,omitempty"`
-	DeployableAllCells     [][2]int                   `json:"deployable_all_cells,omitempty"`
-	Evidence               map[string]json.RawMessage `json:"evidence,omitempty"`
+	CharID                string                     `json:"char_id"`
+	ConsumerImplemented   bool                       `json:"consumer_implemented"`
+	Elite                 int                        `json:"elite"`
+	Level                 int                        `json:"level"`
+	Potential             int                        `json:"potential"`
+	Slot                  int                        `json:"slot"`
+	SkillID               string                     `json:"skill_id,omitempty"`
+	SkillLevel            int                        `json:"skill_level"`
+	Direction             string                     `json:"direction,omitempty"`
+	Position              [2]int                     `json:"position"`
+	AdjacentHighground    bool                       `json:"adjacent_highground,omitempty"`
+	OperatorSkill         *PluginSourceLevel         `json:"operator_skill,omitempty"`
+	Talents               []PluginTalentSource       `json:"talents,omitempty"`
+	TraitCandidate        json.RawMessage            `json:"trait_candidate,omitempty"`
+	ModuleID              string                     `json:"module_id,omitempty"`
+	ModuleLevel           int                        `json:"module_level,omitempty"`
+	Module                *PluginSourceLevel         `json:"module,omitempty"`
+	ModuleTraitOverride   json.RawMessage            `json:"module_trait_override,omitempty"`
+	ModuleTalentOverrides []json.RawMessage          `json:"module_talent_overrides,omitempty"`
+	SkillRangeID          string                     `json:"skill_range_id,omitempty"`
+	SkillRangeAbsCells    [][2]int                   `json:"skill_range_abs_cells,omitempty"`
+	WalkableCells         [][2]int                   `json:"walkable_cells,omitempty"`
+	DeployableMeleeCells  [][2]int                   `json:"deployable_melee_cells,omitempty"`
+	DeployableRangedCells [][2]int                   `json:"deployable_ranged_cells,omitempty"`
+	DeployableAllCells    [][2]int                   `json:"deployable_all_cells,omitempty"`
+	Evidence              map[string]json.RawMessage `json:"evidence,omitempty"`
 }
 
 func loadExcelTableCached(tableName string) (map[string]json.RawMessage, error) {
@@ -304,8 +310,8 @@ func buildPluginSourceSpec(st *OperatorStats, row DeployRow, skillLevel int) (*P
 	}
 
 	var charFields struct {
-		Phases  []json.RawMessage `json:"phases"`
-		Skills  []struct {
+		Phases []json.RawMessage `json:"phases"`
+		Skills []struct {
 			SkillID string `json:"skillId"`
 		} `json:"skills"`
 		Talents []struct {

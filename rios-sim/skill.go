@@ -54,6 +54,13 @@ func skillTickFrame(ops []*operator, t float64, spec *Spec, cost *float64, verdi
 	skillTickMode(ops, gameLogicDT, t, spec, cost, verdict, true)
 }
 
+func effectiveSPRate(op *operator, base float64) float64 {
+	if m, ok := operatorHandlerFor(op.spec.CharID).(SPRateModifier); ok {
+		return m.ModifySPRate(op, base)
+	}
+	return base
+}
+
 func skillTickMode(ops []*operator, dt, t float64, spec *Spec, cost *float64, verdict *Verdict, frameMode bool) {
 	for _, op := range ops {
 		if !op.alive() {
@@ -163,11 +170,12 @@ func skillTickMode(ops []*operator, dt, t float64, spec *Spec, cost *float64, ve
 			}
 			// 只有多充能技能在**开启期间**还继续攒技力
 			if sk.MaxCharge > 1 && sk.SPType == spAuto {
+				rate := effectiveSPRate(op, sk.Increment)
 				if frameMode {
-					op.sp = op.spClock.StepRate(op.sp, sk.Increment, sk.SPCost*float64(sk.MaxCharge))
+					op.sp = op.spClock.StepRate(op.sp, rate, sk.SPCost*float64(sk.MaxCharge))
 				} else {
 					op.spClock.Reset()
-					op.sp = math.Min(sk.SPCost*float64(sk.MaxCharge), op.sp+sk.Increment*dt)
+					op.sp = math.Min(sk.SPCost*float64(sk.MaxCharge), op.sp+rate*dt)
 				}
 			}
 			op.skillReq = false
@@ -175,12 +183,13 @@ func skillTickMode(ops []*operator, dt, t float64, spec *Spec, cost *float64, ve
 		}
 		// 未开启：按回复方式攒技力（上限见文件头那两条）
 		if sk.SPType == spAuto {
+			rate := effectiveSPRate(op, sk.Increment)
 			cap := sk.SPCost * math.Max(1, float64(sk.MaxCharge))
 			if frameMode {
-				op.sp = op.spClock.StepRate(op.sp, sk.Increment, cap)
+				op.sp = op.spClock.StepRate(op.sp, rate, cap)
 			} else {
 				op.spClock.Reset()
-				op.sp = math.Min(cap, op.sp+sk.Increment*dt)
+				op.sp = math.Min(cap, op.sp+rate*dt)
 			}
 		}
 		ready := op.sp >= sk.SPCost
