@@ -34,7 +34,7 @@ func TestSelectDiverseBeamV5_PreservesVanguardAndSurvival(t *testing.T) {
 		mk("调香师", 8, 0, 55), // 低阵亡且长存
 		mk("桃金娘", 2, 0, 40), // 先锋开局
 	}
-	got := selectDiverseBeamV5(uniq, 4, roles)
+	got := selectDiverseBeamV5(uniq, 4, roles, nil)
 	if len(got) != 4 {
 		t.Fatalf("want 4 beam states, got %d", len(got))
 	}
@@ -380,5 +380,58 @@ func TestExpandDepthStatesV5_EarlyLeakFrontInsertAndOneOptIntercept(t *testing.T
 	}
 	if !foundOneOpt {
 		t.Fatalf("expected 1-opt leak intercept for 逻各斯 -> [3,3]Down, got %+v", oneOpt)
+	}
+}
+
+func TestComputeEnemyThreatAndAntiLeakSlot(t *testing.T) {
+	f64 := func(v float64) *float64 { return &v }
+	normal := &EnemyStats{LevelType: "NORMAL", MaxHP: f64(1500), Atk: f64(200), LifePointReduce: f64(1)}
+	elite := &EnemyStats{LevelType: "ELITE", MaxHP: f64(12000), Atk: f64(900), LifePointReduce: f64(1), ApplyWay: "RANGED"}
+	boss := &EnemyStats{LevelType: "BOSS", MaxHP: f64(80000), Atk: f64(1200), LifePointReduce: f64(2), RebornCount: 1}
+	tNorm, tElite, tBoss := computeEnemyThreat(normal), computeEnemyThreat(elite), computeEnemyThreat(boss)
+	if !(tBoss > tElite && tElite > tNorm) {
+		t.Fatalf("expected boss(%.2f) > elite(%.2f) > normal(%.2f)", tBoss, tElite, tNorm)
+	}
+
+	idx := &leakRouteIndex{
+		threatByName: map[string]float64{
+			"狂暴宿主投掷手": tElite,
+			"普通源石虫":   tNorm,
+		},
+	}
+	roles := map[string]opRoleInfo{
+		"逻各斯": {Profession: "CASTER"},
+		"泥岩":  {Profession: "TANK"},
+		"星熊":  {Profession: "TANK"},
+	}
+	// 前 4 个全堆下路刷 17 杀，但 28.1s 就漏高威胁投掷手；第 5 个分兵守上路，首漏推迟到 88.6s
+	mk := func(pos int, kills int, firstLeak float64) scoredState {
+		v := &Verdict{
+			Won: false, Life: 0, Leaks: 3, Kills: kills, Elapsed: 120,
+			LeakEvents: [][3]any{{firstLeak, "狂暴宿主投掷手", 1}},
+		}
+		return scoredState{
+			key:   rankOf(v),
+			state: []CandidateRow{{Operator: "逻各斯", Position: [2]int{pos, 4}, Direction: "Left", Skill: 3}},
+			v:     v,
+		}
+	}
+	uniq := []scoredState{
+		mk(1, 17, 28.1),
+		mk(2, 16, 28.1),
+		mk(3, 16, 28.1),
+		mk(4, 15, 28.1),
+		mk(5, 13, 88.6), // 分兵拦截，首漏推迟 60s
+	}
+	got := selectDiverseBeamV5(uniq, 4, roles, idx)
+	keptAntiLeak := false
+	for _, s := range got {
+		if ft, _ := firstLeakInfo(s.v); ft >= 80.0 {
+			keptAntiLeak = true
+			break
+		}
+	}
+	if !keptAntiLeak {
+		t.Fatalf("expected anti-leak slot to preserve branch delaying first leak to 88.6s")
 	}
 }

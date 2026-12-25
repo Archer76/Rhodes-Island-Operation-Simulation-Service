@@ -27,8 +27,11 @@ import (
 //        - 邻域 C：事件驱动手动技能轴对齐（将大招对齐到首漏 / 首亡前高压窗口）
 //        - 邻域 D：保留 v3 条件撤退与再部署拦截
 
-// selectDiverseBeamV5 在 selectSurvivalDiverseBeam 基础上增加浅层独立先锋开局槽与长存稳健槽。
-func selectDiverseBeamV5(uniq []scoredState, beam int, roles map[string]opRoleInfo) []scoredState {
+// selectDiverseBeamV5 在 selectSurvivalDiverseBeam 基础上增加：
+//  1. 浅层（depth <= 2）独立先锋开局槽；
+//  2. 首漏推迟 / 低漏怪威胁槽（专治多路图「全堆小怪路刷击杀、放任漏怪路扣光生命」的短视骗分）；
+//  3. 低阵亡长存槽（在高压全崩时保留撑得久且少漏高威胁敌人的分支）。
+func selectDiverseBeamV5(uniq []scoredState, beam int, roles map[string]opRoleInfo, leakIdx *leakRouteIndex) []scoredState {
 	selected := selectSurvivalDiverseBeam(uniq, beam, roles)
 	if len(selected) == 0 || len(uniq) <= len(selected) || beam < 3 {
 		return selected
@@ -40,6 +43,7 @@ func selectDiverseBeamV5(uniq []scoredState, beam int, roles map[string]opRoleIn
 
 	// 1) 浅层（depth <= 2）独立先锋开局保护：若候选里有先锋但 Beam 里无先锋开局，保留最佳先锋开局
 	depth := len(selected[0].state)
+	vanguardSlot := -1
 	if depth <= 2 && beam >= 4 {
 		hasVanguardHead := false
 		for _, s := range selected {
@@ -60,6 +64,7 @@ func selectDiverseBeamV5(uniq []scoredState, beam int, roles map[string]opRoleIn
 						if !inSelected[k] {
 							selected[slotIdx] = cand
 							inSelected[k] = true
+							vanguardSlot = slotIdx
 							break
 						}
 					}
@@ -68,9 +73,10 @@ func selectDiverseBeamV5(uniq []scoredState, beam int, roles map[string]opRoleIn
 		}
 	}
 
-	// 2) 长存稳健槽：当头部全部 0 星且生命归零并伴有阵亡时，保留一个「阵亡更少且撑得更久」的分支
+	// 2) 当头部全部 0 星且生命归零时，开启残局多样性保护（首漏推迟/低漏怪威胁槽 + 低阵亡长存槽）
 	allCollapsed := true
 	bestElapsed := 0.0
+	bestFirstLeak := 0.0
 	minDeaths := math.MaxInt32
 	for _, s := range selected {
 		if s.v == nil || starsOf(s.v) > 0 || s.v.Life > 0 {
@@ -83,25 +89,74 @@ func selectDiverseBeamV5(uniq []scoredState, beam int, roles map[string]opRoleIn
 		if s.v.OperatorDeaths < minDeaths {
 			minDeaths = s.v.OperatorDeaths
 		}
+		ft, _ := firstLeakInfo(s.v)
+		if s.v.Leaks == 0 {
+			ft = s.v.Elapsed + 999.0
+		}
+		if ft > bestFirstLeak {
+			bestFirstLeak = ft
+		}
 	}
-	if allCollapsed && minDeaths > 0 && beam >= 4 {
-		bestIdx := -1
-		bestSurvScore := -1.0
+	if allCollapsed && beam >= 4 {
+		// 2a) 首漏推迟 / 高威胁防漏槽：优先保护把漏怪时间显著推后（或少漏高威胁敌人）的分支
+		antiLeakSlot := beam - 1
+		if antiLeakSlot == vanguardSlot {
+			antiLeakSlot = beam - 2
+		}
+		bestLeakIdx := -1
+		bestLeakScore := -1e9
 		for i := beam; i < len(uniq); i++ {
 			cand := uniq[i]
 			if cand.v == nil || inSelected[stateOrderAwareDedupeKey(cand.state)] {
 				continue
 			}
-			if cand.v.OperatorDeaths < minDeaths && cand.v.Elapsed >= bestElapsed*0.85 {
-				score := cand.v.Elapsed - float64(cand.v.OperatorDeaths)*15.0 + float64(cand.v.Kills)*1.5
-				if score > bestSurvScore {
-					bestSurvScore = score
-					bestIdx = i
-				}
+			ft, _ := firstLeakInfo(cand.v)
+			if cand.v.Leaks == 0 {
+				ft = cand.v.Elapsed + 999.0
+			}
+			// 仅当首漏时间明显推迟（>= +6s）或漏怪威胁显著更低时才值得保留
+			if ft < bestFirstLeak+6.0 {
+				continue
+			}
+			leakedThreat := leakIdx.verdictLeakedThreat(cand.v)
+			score := ft*2.0 - leakedThreat*12.0 + float64(cand.v.Kills)*1.5 - float64(cand.v.OperatorDeaths)*10.0
+			if score > bestLeakScore {
+				bestLeakScore = score
+				bestLeakIdx = i
 			}
 		}
-		if bestIdx >= 0 && starsOf(selected[beam-2].v) < 3 {
-			selected[beam-2] = uniq[bestIdx]
+		if bestLeakIdx >= 0 && starsOf(selected[antiLeakSlot].v) < 3 {
+			selected[antiLeakSlot] = uniq[bestLeakIdx]
+			inSelected[stateOrderAwareDedupeKey(uniq[bestLeakIdx].state)] = true
+		}
+
+		// 2b) 低阵亡长存槽（选不与 vanguardSlot / antiLeakSlot 冲突的槽位，至少保留 selected[0] 不动）
+		if minDeaths > 0 {
+			survSlot := beam - 2
+			if survSlot == antiLeakSlot || survSlot == vanguardSlot {
+				survSlot = beam - 3
+			}
+			if survSlot >= 1 && starsOf(selected[survSlot].v) < 3 {
+				bestIdx := -1
+				bestSurvScore := -1e9
+				for i := beam; i < len(uniq); i++ {
+					cand := uniq[i]
+					if cand.v == nil || inSelected[stateOrderAwareDedupeKey(cand.state)] {
+						continue
+					}
+					if cand.v.OperatorDeaths < minDeaths && cand.v.Elapsed >= bestElapsed*0.85 {
+						leakedThreat := leakIdx.verdictLeakedThreat(cand.v)
+						score := cand.v.Elapsed - float64(cand.v.OperatorDeaths)*15.0 - leakedThreat*4.0 + float64(cand.v.Kills)*1.5
+						if score > bestSurvScore {
+							bestSurvScore = score
+							bestIdx = i
+						}
+					}
+				}
+				if bestIdx >= 0 {
+					selected[survSlot] = uniq[bestIdx]
+				}
+			}
 		}
 	}
 
@@ -125,7 +180,7 @@ func firstDeathOpIndex(seed scoredState) int {
 	return earliestIdx
 }
 
-// leakEnemyRoute 记录单次出怪的真实路径格与到达时间，供漏怪反查定向拦截使用。
+// leakEnemyRoute 记录单次出怪的真实路径格、到达时间与客观威胁度，供漏怪反查与高威胁拦截使用。
 type leakEnemyRoute struct {
 	enemyName  string
 	enemyID    string
@@ -133,6 +188,7 @@ type leakEnemyRoute struct {
 	isFlying   bool
 	spawnTime  float64
 	arriveTime float64
+	threat     float64
 	cellDwell  map[[2]int]float64
 }
 
@@ -146,13 +202,108 @@ type opLeakCoverEntry struct {
 	deployCost int
 }
 
-// leakRouteIndex 聚合全关出怪路径与全干员覆盖池，用于突破静态全局 dwell Top-3 的视野盲区。
+// leakRouteIndex 聚合全关出怪路径、客观敌人威胁度与全干员覆盖池，用于突破静态全局 dwell Top-3 的视野盲区。
 type leakRouteIndex struct {
 	byName           map[string][]leakEnemyRoute
 	byID             map[string][]leakEnemyRoute
+	threatByName     map[string]float64
+	threatByID       map[string]float64
 	entries          []opLeakCoverEntry
 	initialCost      float64
 	costIncreaseTime float64
+}
+
+// computeEnemyThreat 基于敌人官方真实属性计算客观威胁度（不硬编码具体敌人名）。
+// 维度：目标生命扣减 × 阶级倍率（BOSS/ELITE/NORMAL）× 面板与机制压力（HP/ATK/远程/飞行/重生）。
+func computeEnemyThreat(es *EnemyStats) float64 {
+	if es == nil {
+		return 1.0
+	}
+	lifeReduce := 1.0
+	if es.LifePointReduce != nil {
+		if *es.LifePointReduce <= 0 {
+			lifeReduce = 0.2
+		} else {
+			lifeReduce = *es.LifePointReduce
+		}
+	}
+	levelMult := 1.0
+	switch v := es.LevelType.(type) {
+	case string:
+		u := strings.ToUpper(strings.TrimSpace(v))
+		if u == "BOSS" || u == "2" {
+			levelMult = 3.5
+		} else if u == "ELITE" || u == "1" {
+			levelMult = 2.0
+		}
+	case float64:
+		if v >= 2 {
+			levelMult = 3.5
+		} else if v >= 1 {
+			levelMult = 2.0
+		}
+	case int:
+		if v >= 2 {
+			levelMult = 3.5
+		} else if v >= 1 {
+			levelMult = 2.0
+		}
+	}
+	hp := 0.0
+	if es.MaxHP != nil && *es.MaxHP > 0 {
+		hp = *es.MaxHP
+	}
+	atk := 0.0
+	if es.Atk != nil && *es.Atk > 0 {
+		atk = *es.Atk
+	}
+	statFactor := 1.0 + math.Log10(math.Max(100.0, hp)/100.0)*0.45 + math.Min(3.0, atk/1000.0)
+	if es.ApplyWay == "RANGED" || es.ApplyWay == "ALL" {
+		statFactor += 0.3
+	}
+	if es.IsFlying {
+		statFactor += 0.25
+	}
+	if es.RebornCount > 0 {
+		statFactor += 0.4
+	}
+	return lifeReduce * levelMult * statFactor
+}
+
+// threatOf 返回指定敌人名或 ID 的客观威胁度（缺省 1.0）。
+func (idx *leakRouteIndex) threatOf(name string) float64 {
+	if idx == nil || name == "" {
+		return 1.0
+	}
+	if t, ok := idx.threatByName[name]; ok && t > 0 {
+		return t
+	}
+	if t, ok := idx.threatByID[name]; ok && t > 0 {
+		return t
+	}
+	return 1.0
+}
+
+// verdictLeakedThreat 统计判决中所有漏怪的威胁总和（用于残局筛选时优先惩罚漏掉高威胁精英/Boss）。
+func (idx *leakRouteIndex) verdictLeakedThreat(v *Verdict) float64 {
+	if v == nil || len(v.LeakEvents) == 0 {
+		return 0
+	}
+	total := 0.0
+	for _, lk := range v.LeakEvents {
+		if len(lk) < 2 {
+			continue
+		}
+		name := strings.TrimSpace(fmt.Sprint(lk[1]))
+		th := idx.threatOf(name)
+		if len(lk) >= 3 {
+			if lc, ok := numOf(lk[2]); ok && lc <= 0 {
+				th *= 0.2
+			}
+		}
+		total += th
+	}
+	return total
 }
 
 // firstLeakInfo 从判决的 LeakEvents 中提取最早一次漏怪的 (时刻, 敌人名)。
@@ -220,6 +371,8 @@ func buildLeakRouteIndex(
 	idx := &leakRouteIndex{
 		byName:           make(map[string][]leakEnemyRoute, 32),
 		byID:             make(map[string][]leakEnemyRoute, 32),
+		threatByName:     make(map[string]float64, 32),
+		threatByID:       make(map[string]float64, 32),
 		initialCost:      st.Options.InitialCost,
 		costIncreaseTime: st.Options.CostIncreaseTime,
 	}
@@ -234,10 +387,28 @@ func buildLeakRouteIndex(
 		}
 	}
 
+	type threatCacheKey struct {
+		id    string
+		level int
+	}
+	threatCache := make(map[threatCacheKey]struct {
+		threat float64
+		flying bool
+	}, 32)
 	allRouteCells := make(map[[2]int]bool, 64)
 	for _, arr := range arrivals {
 		if len(arr.Visits) == 0 {
 			continue
+		}
+		tk := threatCacheKey{id: arr.EnemyID, level: arr.Level}
+		tc, ok := threatCache[tk]
+		if !ok {
+			tc.threat = 1.0
+			if es, serr := StatsForSpawn(lib, st, arr.EnemyID, arr.Level); serr == nil && es != nil {
+				tc.threat = computeEnemyThreat(es)
+				tc.flying = es.IsFlying
+			}
+			threatCache[tk] = tc
 		}
 		cd := make(map[[2]int]float64, len(arr.Visits))
 		for _, vis := range arr.Visits {
@@ -252,16 +423,23 @@ func buildLeakRouteIndex(
 			enemyName:  strings.TrimSpace(arr.Name),
 			enemyID:    strings.TrimSpace(arr.EnemyID),
 			route:      arr.Route,
-			isFlying:   routeFlying[arr.Route],
+			isFlying:   routeFlying[arr.Route] || tc.flying,
 			spawnTime:  arr.Spawn,
 			arriveTime: arr.ArrivesAt,
+			threat:     tc.threat,
 			cellDwell:  cd,
 		}
 		if rec.enemyName != "" {
 			idx.byName[rec.enemyName] = append(idx.byName[rec.enemyName], rec)
+			if rec.threat > idx.threatByName[rec.enemyName] {
+				idx.threatByName[rec.enemyName] = rec.threat
+			}
 		}
 		if rec.enemyID != "" {
 			idx.byID[rec.enemyID] = append(idx.byID[rec.enemyID], rec)
+			if rec.threat > idx.threatByID[rec.enemyID] {
+				idx.threatByID[rec.enemyID] = rec.threat
+			}
 		}
 	}
 	if len(allRouteCells) == 0 {
@@ -509,6 +687,30 @@ func (idx *leakRouteIndex) findInterceptCandidates(
 	if len(routeCells) == 0 {
 		return nil
 	}
+	// 同时检查是否存在更高威胁的漏怪（主路线保底 + 高威胁敌人优先击杀）
+	primaryThreat := idx.threatOf(enemyName)
+	var hiCells map[[2]int]float64
+	hiThreat := 0.0
+	for _, lk := range seed.v.LeakEvents {
+		if len(lk) < 2 {
+			continue
+		}
+		lt, ok := numOf(lk[0])
+		if !ok || lt <= 0 {
+			continue
+		}
+		ln := strings.TrimSpace(fmt.Sprint(lk[1]))
+		if ln == "" || ln == enemyName {
+			continue
+		}
+		th := idx.threatOf(ln)
+		if th > primaryThreat*1.25 && th > hiThreat {
+			if cMap, _ := idx.lookupLeakRoute(lt, ln); len(cMap) > 0 {
+				hiThreat = th
+				hiCells = cMap
+			}
+		}
+	}
 	if maxPerOp <= 0 {
 		maxPerOp = 2
 	}
@@ -537,6 +739,7 @@ func (idx *leakRouteIndex) findInterceptCandidates(
 		directBlock bool
 		score       float64
 	}
+	threatScale := math.Min(2.5, math.Max(1.0, primaryThreat/2.0))
 	hits := make([]scoredIntercept, 0, 32)
 	for _, e := range idx.entries {
 		if allowOp != "" {
@@ -558,10 +761,19 @@ func (idx *leakRouteIndex) findInterceptCandidates(
 				coveredDwell += dw
 			}
 		}
-		if !directBlock && coveredCells == 0 {
+		hiCovered := 0
+		for c := range hiCells {
+			if e.coverSet[c] {
+				hiCovered++
+			}
+		}
+		if !directBlock && coveredCells == 0 && hiCovered == 0 {
 			continue
 		}
-		score := coveredDwell*25.0 + float64(coveredCells)*12.0
+		score := (coveredDwell*25.0 + float64(coveredCells)*12.0) * threatScale
+		if hiCovered > 0 {
+			score += float64(hiCovered) * 14.0 * math.Min(2.5, hiThreat/2.0)
+		}
 		if directBlock {
 			score += 500.0
 		}

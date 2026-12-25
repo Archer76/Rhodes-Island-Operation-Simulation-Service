@@ -683,9 +683,19 @@ func SolveWithProgress(level, path string, q SolveQuery, notify func(progress.Sn
 	var stats SolveStats
 	var beamStates []scoredState
 	var overall *scoredState
+	slowStage := false
+	const beamWallBudget = 38 * time.Second
 	for depth := 1; depth <= maxOps; depth++ {
+		if depth > 1 && time.Since(started) >= beamWallBudget {
+			emit("filtering", fmt.Sprintf("第 %d 层触发慢关墙钟预算（%.1fs），提前转入精修", depth, time.Since(started).Seconds()))
+			break
+		}
+		layerStarted := time.Now()
 		stats.Depths++
 		states, tried := expandDepthStatesV5(beamStates, baseCands, fallbackCands, roles, altSkills, allyPool, leakIdx)
+		if slowStage && len(states) > 28 {
+			states = states[:28]
+		}
 		stats.StatesBuilt += len(states)
 		//: ★★ 2026-09-28 博士裁：「多线程要做，出三星直接给结果」——见 `evalDepthParallel`
 		//: 的注释（并行 ＋ 出三星即收工 ＋ 先串行热一次表缓存）。
@@ -746,7 +756,10 @@ func SolveWithProgress(level, path string, q SolveQuery, notify func(progress.Sn
 			seen[k] = true
 			uniq = append(uniq, it)
 		}
-		uniq = selectDiverseBeamV5(uniq, beam, roles)
+		if sub.Evaluated > 0 && time.Since(layerStarted)/time.Duration(sub.Evaluated) >= 150*time.Millisecond {
+			slowStage = true
+		}
+		uniq = selectDiverseBeamV5(uniq, beam, roles, leakIdx)
 		beamStates = uniq
 		snap.Kept = len(uniq)
 		best := uniq[0]
