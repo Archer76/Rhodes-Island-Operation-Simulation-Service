@@ -697,6 +697,7 @@ func (mainVictoriaBattleHook) OnEnemyInit(e *enemy) {
 	// ---- Ch 12 ----
 	case strings.HasPrefix(id, "enemy_1313_wdfmr"):
 		e.spec.LifeCost = 0
+		e.friendlyNeutral = true
 		setEnemyActState(e, mainVictoriaID, &victoriaEnemyState{
 			Kind: "wdfmr",
 		})

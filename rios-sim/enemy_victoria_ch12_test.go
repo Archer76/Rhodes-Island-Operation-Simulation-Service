@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"math"
 	"testing"
 )
@@ -512,4 +513,52 @@ func TestVictoriaCh12_WdbshdSelfLossHPAndElementImmunity(t *testing.T) {
 			t.Fatalf("expected operator element injury preserved at 200, got %v", got)
 		}
 	})
+}
+
+func TestMainlineCivilians_FriendlyNeutralNoLeak(t *testing.T) {
+	// 1. Ch.12 诺伯特平民（enemy_1313_wdfmr）：必须为 friendlyNeutral，走入蓝门不计漏怪，并触发护送 +2 CostMax
+	spec12 := &Spec{
+		Stage: "hard_12-04", FPS: 30, MaxTime: 30, Life: 3,
+		CostInit: 10, CostMax: 20, CostTime: 1.0, SpeedScale: 1.0,
+		Mechanisms: []string{mainVictoriaID},
+		MechConfig: map[string]json.RawMessage{
+			mainVictoriaID: json.RawMessage(`{"enabled":true,"chapter":12}`),
+		},
+		Spawns: []SpawnSpec{{
+			Time: 0, Name: "诺伯特平民", EnemyID: "enemy_1313_wdfmr",
+			HP: 3000, MoveSpeed: 1.0, LifeCost: 0,
+			Legs: []LegSpec{{Kind: "walk", Points: [][2]float64{{0, 1}, {3, 1}}, Length: 3}},
+		}},
+	}
+	v12, err := runSim(spec12)
+	if err != nil {
+		t.Fatalf("runSim Ch.12 civilian failed: %v", err)
+	}
+	if !v12.Won || v12.Leaks != 0 || len(v12.LeakEvents) != 0 || v12.Life != 3 {
+		t.Fatalf("expected Ch.12 civilian escort win with 0 leaks, got won=%v leaks=%d leakEvents=%v life=%d",
+			v12.Won, v12.Leaks, v12.LeakEvents, v12.Life)
+	}
+
+	// 2. Ch.08 乌萨斯平民（enemy_1114_ursciv）：必须为 friendlyNeutral，走入蓝门不计漏怪
+	spec08 := &Spec{
+		Stage: "hard_08-04", FPS: 30, MaxTime: 30, Life: 3,
+		CostInit: 10, CostMax: 99, CostTime: 1.0, SpeedScale: 1.0,
+		Mechanisms: []string{mainReunionID},
+		MechConfig: map[string]json.RawMessage{
+			mainReunionID: json.RawMessage(`{"enabled":true}`),
+		},
+		Spawns: []SpawnSpec{{
+			Time: 0, Name: "乌萨斯平民", EnemyID: "enemy_1114_ursciv",
+			HP: 3000, MoveSpeed: 1.0, LifeCost: 0,
+			Legs: []LegSpec{{Kind: "walk", Points: [][2]float64{{0, 1}, {3, 1}}, Length: 3}},
+		}},
+	}
+	v08, err := runSim(spec08)
+	if err != nil {
+		t.Fatalf("runSim Ch.08 civilian failed: %v", err)
+	}
+	if !v08.Won || v08.Leaks != 0 || len(v08.LeakEvents) != 0 || v08.Life != 3 {
+		t.Fatalf("expected Ch.08 civilian escort win with 0 leaks, got won=%v leaks=%d leakEvents=%v life=%d",
+			v08.Won, v08.Leaks, v08.LeakEvents, v08.Life)
+	}
 }

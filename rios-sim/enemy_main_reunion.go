@@ -604,6 +604,10 @@ func (mainReunionBattleHook) OnEnemyInit(e *enemy) {
 	if !ok || !cs.Enabled {
 		return
 	}
+	if strings.HasPrefix(e.spec.EnemyID, "enemy_1114_ursciv") {
+		e.friendlyNeutral = true
+		e.spec.LifeCost = 0
+	}
 	bossKind, isFrstar2S := mainReunionNormalizeBossKind(e.spec.EnemyID)
 	st := &mainReunionEnemyState{
 		BossKind:        bossKind,
