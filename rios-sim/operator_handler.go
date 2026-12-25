@@ -164,9 +164,11 @@ type ExitHook interface {
 }
 
 var (
-	operatorHandlers       = map[string]OperatorHandler{}
-	operatorTickers        []Ticker
-	operatorCostGenerators []OperatorCostGenerator
+	operatorHandlers           = map[string]OperatorHandler{}
+	operatorTickers            []Ticker
+	operatorCostGenerators     []OperatorCostGenerator
+	operatorAllyTauntProviders []AllyTauntLevelProvider
+	operatorEnemyDamagedHooks  []EnemyDamagedHook
 )
 
 func registerOperatorHandler(h OperatorHandler) {
@@ -179,6 +181,12 @@ func registerOperatorHandler(h OperatorHandler) {
 	}
 	if cg, ok := h.(OperatorCostGenerator); ok {
 		operatorCostGenerators = append(operatorCostGenerators, cg)
+	}
+	if tp, ok := h.(AllyTauntLevelProvider); ok {
+		operatorAllyTauntProviders = append(operatorAllyTauntProviders, tp)
+	}
+	if dh, ok := h.(EnemyDamagedHook); ok {
+		operatorEnemyDamagedHooks = append(operatorEnemyDamagedHooks, dh)
 	}
 }
 
