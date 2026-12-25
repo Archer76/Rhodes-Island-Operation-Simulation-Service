@@ -158,6 +158,16 @@ type verdictTimelineFacts struct {
 	hasCostDenied        bool
 }
 
+func eventOperatorName(who string) string {
+	if i := strings.Index(who, "（"); i >= 0 {
+		who = who[:i]
+	}
+	if i := strings.IndexByte(who, '('); i >= 0 {
+		who = who[:i]
+	}
+	return strings.TrimSpace(who)
+}
+
 func extractVerdictFacts(v *Verdict) verdictTimelineFacts {
 	f := verdictTimelineFacts{
 		deployTime: map[string]float64{},
@@ -167,14 +177,18 @@ func extractVerdictFacts(v *Verdict) verdictTimelineFacts {
 		return f
 	}
 	for _, ev := range v.Events {
+		name := eventOperatorName(ev.Who)
+		if name == "" {
+			continue
+		}
 		switch ev.Kind {
 		case "deploy":
-			if _, ok := f.deployTime[ev.Who]; !ok {
-				f.deployTime[ev.Who] = ev.T
+			if _, ok := f.deployTime[name]; !ok {
+				f.deployTime[name] = ev.T
 			}
 		case "death":
-			if _, ok := f.deathTime[ev.Who]; !ok {
-				f.deathTime[ev.Who] = ev.T
+			if _, ok := f.deathTime[name]; !ok {
+				f.deathTime[name] = ev.T
 			}
 		}
 	}

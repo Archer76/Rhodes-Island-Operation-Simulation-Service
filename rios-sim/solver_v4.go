@@ -270,7 +270,7 @@ func expandDeathDrivenHealers(
 	dyingPositions := map[[2]int]bool{}
 	for _, ev := range seed.v.Events {
 		if ev.Kind == "death" {
-			if p, ok := posByOp[ev.Who]; ok {
+			if p, ok := posByOp[eventOperatorName(ev.Who)]; ok {
 				dyingPositions[p] = true
 			}
 		}
@@ -673,4 +673,3 @@ func expandDepthStatesWithHealers(
 	}
 	return states, tried
 }
-

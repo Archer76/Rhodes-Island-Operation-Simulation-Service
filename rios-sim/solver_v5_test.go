@@ -104,6 +104,20 @@ func TestExpandDepthStatesV5_FrontInsertsHealerBeforeDeath(t *testing.T) {
 	}
 }
 
+func TestEventOperatorNameStripsDamageSuffix(t *testing.T) {
+	if got := eventOperatorName("桃金娘（承受 2284 伤害）"); got != "桃金娘" {
+		t.Fatalf("want 桃金娘, got %q", got)
+	}
+	if got := eventOperatorName("星熊(承受 3513 伤害)"); got != "星熊" {
+		t.Fatalf("want 星熊, got %q", got)
+	}
+	v := &Verdict{Events: []Event{{T: 22.8, Kind: "death", Who: "桃金娘（承受 2284 伤害）"}}}
+	facts := extractVerdictFacts(v)
+	if facts.deathTime["桃金娘"] != 22.8 {
+		t.Fatalf("expected deathTime[桃金娘]=22.8, got %+v", facts.deathTime)
+	}
+}
+
 func TestBuildOrderSwapCandidates_MovesVanguardAndHealer(t *testing.T) {
 	st := &Stage{LevelID: "test_stage"}
 	roles := map[string]opRoleInfo{
