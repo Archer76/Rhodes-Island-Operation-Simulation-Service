@@ -238,7 +238,7 @@ func buildDeployRowsWithInputs(plan PlayPlan, roster RosterRead, stage *Stage, i
 		var deployableRanged [][2]int
 		var nonDeployGround [][2]int
 		var mapKnown bool
-		if e.CharID == sbell2CharID || e.CharID == chen3CharID || e.CharID == ulpiaCharID || e.CharID == mcnistCharID {
+		if e.CharID == clemntID || e.CharID == sbell2CharID || e.CharID == chen3CharID || e.CharID == ulpiaCharID || e.CharID == mcnistCharID {
 			walkable = stageWalkableCells(stage)
 		}
 		if (e.CharID == chen3CharID || e.CharID == ulpiaCharID || e.CharID == mcnistCharID || e.CharID == radianCharID || e.CharID == wangCharID) && stage != nil && stage.Map.Tiles != nil {

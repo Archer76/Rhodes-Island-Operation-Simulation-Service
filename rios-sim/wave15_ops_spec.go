@@ -19,18 +19,6 @@ func init() {
 			},
 		},
 		{
-			charID: "char_4231_clemnt", name: "克莱门莎", sourceKey: "clemnt_4231_source",
-			claim: PluginClaimSpec{
-				AllowedModules: map[string]bool{},
-				TalentKeys: map[string]bool{"damage_resistance_normal": true, "damage_resistance_seamonster": true, "prob_normal": true, "prob_special": true, "t1_atk_scale": true, "tag": true},
-				SkillKeys: map[int]map[string]bool{
-					1: map[string]bool{"atk_scale": true, "ep_damage_ratio": true},
-					2: map[string]bool{"attack@aoe_atk_scale": true, "attack@max_passenger_cnt": true, "attack@max_passenger_mass": true, "attack@max_target": true, "attack@move_speed": true, "attack@physical_atk_scale": true, "attack@water_element": true, "attack_speed": true},
-					3: map[string]bool{"attack@atk_scale": true, "attack@ep_break_duration": true, "attack@ep_damage_ratio": true, "attack@max_target": true, "audio_trigger_cnt": true, "ep_break_duration": true, "ep_damage_scale": true, "projectile_life_time": true, "s3_atk_scale": true, "trigger_time": true},
-				},
-			},
-		},
-		{
 			charID: "char_4232_hbound", name: "旅骨", sourceKey: "hbound_4232_source", instantS1: true, instantS2: true,
 			claim: PluginClaimSpec{
 				AllowedModules: map[string]bool{},

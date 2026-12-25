@@ -199,8 +199,10 @@ type enemy struct {
 	//: （`attack@sluggish`，0.5 秒）与技能里的 `sluggish` 走的是同一个计时器。
 	sluggishTimer float64
 	// Run-local independent Wang slow layers. Nil preserves legacy movement.
-	wangSlows *wangSlowEffects
-	sariaSlow float64
+	wangSlows     *wangSlowEffects
+	sariaSlow     float64
+	clemntSlow    float64
+	clemntCarried bool
 	//: 逻各斯技能二「提喻」叠出来的**移速乘区**（`attack@move_speed` × 层数）。
 	//: 0 表示没有，`logosMoveScale()` 此时恒返回精确的 1.0 —— 于是没被她盯上的
 	//: 敌人在这次接线前后**逐位相同**（与 `sluggishFactor` 同一套理由）。
@@ -247,9 +249,9 @@ type enemy struct {
 	nightmareThreshold   float64
 	nightmareOwner       *operator
 	nightmareAtkSnap     float64
-	element     *elementState
-	elemBursts  [numElements + 1]elemBurstRuntime
-	elemDefDown float64
+	element              *elementState
+	elemBursts           [numElements + 1]elemBurstRuntime
+	elemDefDown          float64
 
 	//: ---- 状态效果与控制内核（fragile / palsy / refraction / resist / stealth / control）----
 	fragile            fragileState
@@ -702,7 +704,7 @@ type operator struct {
 	hasRelocateOrigin bool
 	rangeOffset       [2]int
 	blocking          []*enemy
-	attackTimer float64
+	attackTimer       float64
 	//: 【冻结】剩余秒数（原版 `OperatorUnit.freeze_timer`，`unit.py` 的
 	//: `Combatant` 字段）。干员侧的冻结 = **缴械**：`_operators_attack` 开头
 	//: 有一道 `if op.freeze_timer > 0: continue`（`sim.py:3978`），
@@ -713,21 +715,21 @@ type operator struct {
 	//: `spec.BlessingSelfFreeze`，但没有任何地方读它——"没有消费点的字段
 	//: 就是假完成"，判决上只表现为"某一门干员比原版多出手几次"。
 	//: 来源：`hurt`（圣山祝福的自冻结）；递减：`skillTick`。
-	freezeTimer        float64
-	dozeTimer          float64
-	stunTimer          float64
-	stunClock          timing.Accumulator
-	actedThisFrame     bool
-	trenchTauntDelta   float64
-	trenchAspdBonus    float64
-	infectionAtkPct    float64
-	infectionAspd      float64
-	kingdomAspdDelta   float64
-	act55IgniteDebuff  bool
-	element            *elementState
-	elemBursts         [numElements + 1]elemBurstRuntime
-	elemResDown        float64
-	elemDefDown        float64
+	freezeTimer       float64
+	dozeTimer         float64
+	stunTimer         float64
+	stunClock         timing.Accumulator
+	actedThisFrame    bool
+	trenchTauntDelta  float64
+	trenchAspdBonus   float64
+	infectionAtkPct   float64
+	infectionAspd     float64
+	kingdomAspdDelta  float64
+	act55IgniteDebuff bool
+	element           *elementState
+	elemBursts        [numElements + 1]elemBurstRuntime
+	elemResDown       float64
+	elemDefDown       float64
 	//: 【增益治疗】（天赋「医者丰碑」）剩余秒数。**从吃到那一刻起算**，
 	//: 与光环主人是否还活着**无关**——原版把这句话写在 `RegenAura.tick` 里：
 	//: 「增益已经挂在身上了，就算光环本人倒掉也照样跳完」（`talents.py:689`；
@@ -1795,10 +1797,6 @@ func runSimContext(cancelCtx context.Context, spec *Spec) (*Verdict, error) {
 				op.summonPool, op.formState = pool, form
 			}
 
-
-
-
-
 			// 圣聆初雪（char_1046_sbell2）部署初始化
 			if op.spec.CharID == sbell2CharID {
 				if op.spec.Sbell2Source == nil {
@@ -2117,7 +2115,9 @@ func runSimContext(cancelCtx context.Context, spec *Spec) (*Verdict, error) {
 			// ——症状是"敌人莫名停住"，且只在挂过雪的那一局里出现。
 			e.frozenSnow = false
 			// 通用位移引擎（帧序 3 分支）：失衡推拉、持续诱导/恐惧与横向位移后重接优先级高于常规推进。
-			if stepEnemyMotion(e, dt, t, spec, ctx, verdict) {
+			if e.clemntCarried {
+				// The pod owns the passenger position until release.
+			} else if stepEnemyMotion(e, dt, t, spec, ctx, verdict) {
 				// 位移已在本帧执行（含失衡、诱导、坑洞即死与重接平滑移动），跳过常规 advance()
 				// 注意：不可用 !e.offMap 门控 advance()；vanish 段由 advance() 置位 e.offMap 并递减 Seconds，
 				// 若此处拦住 !e.offMap 会导致进入 vanish 的敌人永久卡死在场外直至 max_time。
@@ -3410,6 +3410,9 @@ func (c *simCtx) EnemyMoveSpeed(index int) float64 {
 		//: 机制看到的移速与真正推进用的移速必须**逐位**相同，否则
 		//: "机制按 A 减速、主循环按 B 推进"会在末位长期分家。
 		speed := e.spec.MoveSpeed * c.spec.SpeedScale * c.speedFor(index) * e.haste
+		if e.clemntSlow != 0 {
+			speed *= 1 + e.clemntSlow
+		}
 		if e.sariaSlow != 0 {
 			speed *= 1 + e.sariaSlow
 		}
@@ -3507,6 +3510,9 @@ func advance(e *enemy, dt, speedScale, speedMult float64) {
 	//: 判决因此差出 杀 +1 / 用时 +12.7s。排查全过程见
 	//: `AK-TACTIC-进度.md` §3.12–§3.15。
 	speed := e.spec.MoveSpeed * speedScale * speedMult * e.haste * e.sluggishFactor() * e.act56MoveSpeedMul() * e.act55MoveSpeedMul()
+	if e.clemntSlow != 0 {
+		speed *= 1 + e.clemntSlow
+	}
 	if e.sariaSlow != 0 {
 		speed *= 1 + e.sariaSlow
 	}
@@ -3781,6 +3787,11 @@ func operatorsAttackFrame(ops []*operator, enemies []*enemy, t float64, spec *Sp
 func operatorsAttackMode(ops []*operator, enemies []*enemy, dt, t float64, spec *Spec, verdict *Verdict, frameMode bool) error {
 	for _, op := range ops {
 		op.actedThisFrame = false
+		if op.spec.CharID == clemntID && op.skillActive {
+			if r, ok := getOperatorState[clemntRuntime](op); ok && r.moving {
+				continue
+			}
+		}
 		if !op.alive() {
 			continue
 		}
@@ -4750,6 +4761,9 @@ func pickTargets(op *operator, enemies []*enemy, n int, t float64) []*enemy {
 	inRange := make([]*enemy, 0, 8)
 	for _, e := range enemies {
 		if e.hp <= 0 || e.leaked || e.offMap || e.isNeutralAlly() {
+			continue
+		}
+		if op.spec.CharID == clemntID && (e.spec.IsFlying || e.blockedBy == op) {
 			continue
 		}
 		if op.spec.CharID == wisdelCharID && e.spec.IsFlying {
@@ -5750,7 +5764,7 @@ func (e *enemy) takeWithFlags(amount float64, src *operator, ignoresSleep bool) 
 }
 
 func (e *enemy) takeTyped(amount float64, dmgType string, src *operator, ignoresSleep bool) float64 {
-	if e.invincible {
+	if e.invincible || e.clemntCarried {
 		// 监测态的甲：**挨打掉 0 血**，但目标选择照旧把它算进去（原版
 		// `_damage_enemy` 里 `always_invincible` 就是返回 0）。
 		return 0
