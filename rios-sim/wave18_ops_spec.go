@@ -310,19 +310,6 @@ func init() {
 			},
 		},
 		{
-			charID: "char_293_thorns", name: "棘刺", sourceKey: "thorns_293_source",
-			claim: PluginClaimSpec{
-				AllowedModules: map[string]bool{},
-				TraitKeys: map[string]bool{"atk_scale": true},
-				TalentKeys: map[string]bool{"damage[normal]": true, "damage[ranged]": true, "delay": true, "duration": true, "hp_recovery_per_sec_by_max_hp_ratio": true},
-				SkillKeys: map[int]map[string]bool{
-					1: map[string]bool{"atk": true},
-					2: map[string]bool{"atk": true, "cooldown": true, "def": true, "max_target": true},
-					3: map[string]bool{"atk": true, "attack_speed": true, "thorns_s_3[b].atk": true, "thorns_s_3[b].attack_speed": true, "thorns_s_3[b].duration": true},
-				},
-			},
-		},
-		{
 			charID: "char_272_strong", name: "孑", sourceKey: "strong_272_source", instantS1: true, instantS2: true,
 			claim: PluginClaimSpec{
 				AllowedModules: map[string]bool{},

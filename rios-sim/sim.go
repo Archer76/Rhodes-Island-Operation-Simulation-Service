@@ -69,6 +69,7 @@ const coldASPDDown = 30.0
 const frozenResDown = 15.0
 
 type enemy struct {
+	thornsPoison         *thornsPoison
 	countWasBlocked      bool
 	countHiddenRestoreAt float64
 	countClock           float64
@@ -2103,6 +2104,9 @@ func runSimContext(cancelCtx context.Context, spec *Spec) (*Verdict, error) {
 			// 现读的，所以它们"先减再判"才是对的（见下面那段注释）。别把三者一起改。
 			tickEnemyStatusTimers(e, dt)
 			e.tickSleepAndNightmare(dt, t, verdict)
+			if e.thornsPoison != nil {
+				e.thornsPoison.tick(e, t, verdict)
+			}
 			e.tickElementBurst(dt, t)
 			// 积雪写的那一半冻结**每帧在这里重置**（原版 `sim.py:1139`
 			// `e.frozen = e.freeze_timer > 0`，写在推进那一段里）。本帧稍后的
@@ -4226,6 +4230,9 @@ func operatorsAttackMode(ops []*operator, enemies []*enemy, dt, t float64, spec 
 			rangedScale := op.rangedScaleFor(target)
 			if op.spec.CharID == svrashID {
 				rangedScale = svrashScale(op, target, rangedScale)
+			}
+			if op.spec.CharID == thornsID {
+				rangedScale = thornsSwingScale(op, t, rangedScale)
 			}
 			if target.blockedBy != op && op.skillActive && op.spec.RangedAtkScale > 0 && op.spec.RangedAtkScale != 1 && validSkillRangedExemption(op.spec.CharID, op.spec.SkillRangedExemption) {
 				verdict.SkillRangedExemptions++
