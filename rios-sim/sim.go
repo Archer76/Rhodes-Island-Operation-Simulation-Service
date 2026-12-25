@@ -2328,7 +2328,7 @@ func runSimContext(cancelCtx context.Context, spec *Spec) (*Verdict, error) {
 				}
 			}
 		}
-		skillTickFrame(ops, t, spec, &cost, verdict)
+		catap2SkillTickFrame(ops, t, spec, &cost, verdict)
 		// End after the skill tick so the off-switch frame cannot charge twice.
 		for _, op := range mountainOff {
 			deactivate(op)
@@ -4514,7 +4514,7 @@ func operatorsAttackMode(ops []*operator, enemies []*enemy, dt, t float64, spec 
 		if entelechiaS1Swing {
 			op.entelechiaRuntime.S1EmpoweredSwing = false
 		} else {
-			spOnAttack(op)
+			catap2SPOnAttack(op)
 		}
 		if op.spec.CharID == f12yinID && op.skillActive {
 			f12yinFinish(op, targets)
@@ -4794,7 +4794,7 @@ func pickTargets(op *operator, enemies []*enemy, n int, t float64) []*enemy {
 		if op.spec.CharID == clemntID && (e.spec.IsFlying || e.blockedBy == op) {
 			continue
 		}
-		if op.spec.CharID == wisdelCharID && e.spec.IsFlying {
+		if (op.spec.CharID == wisdelCharID || op.spec.CharID == catap2CharID) && e.spec.IsFlying {
 			continue
 		}
 		if !enemySelectableByOperator(e, selAbility) {

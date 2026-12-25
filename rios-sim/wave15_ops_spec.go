@@ -20,17 +20,6 @@ func init() {
 			},
 		},
 		{
-			charID: "char_1049_catap2", name: "雷狼龙S空爆", sourceKey: "catap2_1049_source",
-			claim: PluginClaimSpec{
-				AllowedModules: map[string]bool{},
-				TalentKeys:     map[string]bool{"catap2_s[atk_equip].atk": true, "extend_duration_ratio_each": true, "s2_damage_resistance": true},
-				SkillKeys: map[int]map[string]bool{
-					1: map[string]bool{"atk_magic": true, "attack@atk_magic": true, "base_attack_time": true, "cost": true},
-					2: map[string]bool{"atk": true, "attack@atk": true, "attack@def": true, "attack@extra_magic_atk_scale": true, "attack@extra_physic_atk_scale": true, "cost": true, "def": true, "retrigger_cost": true},
-				},
-			},
-		},
-		{
 			charID: "char_4226_veen", name: "维伊", sourceKey: "veen_4226_source",
 			claim: PluginClaimSpec{
 				AllowedModules: map[string]bool{},
