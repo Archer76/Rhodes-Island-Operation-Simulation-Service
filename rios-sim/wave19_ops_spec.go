@@ -4,7 +4,7 @@ import (
 	"rios-sim/core"
 )
 
-// wave19_ops_spec.go: 53 newest-to-oldest operators registered with exact gamedata blackboard claims.
+// wave19_ops_spec.go: Operators registered with exact gamedata blackboard claims.
 func init() {
 	for _, d := range []declarativePluginOp{
 		{
@@ -94,18 +94,6 @@ func init() {
 				SkillKeys: map[int]map[string]bool{
 					1: map[string]bool{"atk_scale": true},
 					2: map[string]bool{"atk_scale": true, "max_target": true},
-				},
-			},
-		},
-		{
-			charID: "char_202_demkni", name: "塞雷娅", sourceKey: "demkni_202_source",
-			claim: PluginClaimSpec{
-				AllowedModules: map[string]bool{},
-				TalentKeys: map[string]bool{"atk": true, "def": true, "interval": true, "max_stack_cnt": true, "sp": true},
-				SkillKeys: map[int]map[string]bool{
-					1: map[string]bool{"ct": true, "heal_scale": true},
-					2: map[string]bool{"heal_scale": true},
-					3: map[string]bool{"attack@heal_scale": true, "demkni_s_3.damage_scale": true, "demkni_s_3.move_speed": true, "fake.b": true},
 				},
 			},
 		},

@@ -199,6 +199,7 @@ type enemy struct {
 	sluggishTimer float64
 	// Run-local independent Wang slow layers. Nil preserves legacy movement.
 	wangSlows *wangSlowEffects
+	sariaSlow float64
 	//: 逻各斯技能二「提喻」叠出来的**移速乘区**（`attack@move_speed` × 层数）。
 	//: 0 表示没有，`logosMoveScale()` 此时恒返回精确的 1.0 —— 于是没被她盯上的
 	//: 敌人在这次接线前后**逐位相同**（与 `sluggishFactor` 同一套理由）。
@@ -2298,6 +2299,9 @@ func runSimContext(cancelCtx context.Context, spec *Spec) (*Verdict, error) {
 		// 位置是定的：刚攒满技力的那一帧就得算数，晚一帧会让每次开技都慢一个 dt。
 		var stunMasked []*operator
 		for _, op := range ops {
+			if op != nil && op.spec.CharID == sariaID && op.skillReq && sariaAutomatic(op) {
+				op.skillReq = false
+			}
 			if op != nil && op.stunTimer > 0 {
 				op.stunTimer = op.stunClock.StepTime(op.stunTimer, -1)
 				if op.stunClock.TimeAtMost(0) {
@@ -3382,7 +3386,11 @@ func (c *simCtx) EnemyMoveSpeed(index int) float64 {
 		//: 与 `advance` 同一口径、同一顺序（原版六项连乘，见那里的注释）：
 		//: 机制看到的移速与真正推进用的移速必须**逐位**相同，否则
 		//: "机制按 A 减速、主循环按 B 推进"会在末位长期分家。
-		return e.spec.MoveSpeed * c.spec.SpeedScale * c.speedFor(index) * e.haste
+		speed := e.spec.MoveSpeed * c.spec.SpeedScale * c.speedFor(index) * e.haste
+		if e.sariaSlow != 0 {
+			speed *= 1 + e.sariaSlow
+		}
+		return speed
 	}
 	return 0
 }
@@ -3476,6 +3484,9 @@ func advance(e *enemy, dt, speedScale, speedMult float64) {
 	//: 判决因此差出 杀 +1 / 用时 +12.7s。排查全过程见
 	//: `AK-TACTIC-进度.md` §3.12–§3.15。
 	speed := e.spec.MoveSpeed * speedScale * speedMult * e.haste * e.sluggishFactor() * e.act56MoveSpeedMul() * e.act55MoveSpeedMul()
+	if e.sariaSlow != 0 {
+		speed *= 1 + e.sariaSlow
+	}
 	if actMul := dispatchActivityEnemyMoveSpeedMul(e); actMul != 1.0 {
 		speed *= actMul
 	}
@@ -3782,6 +3793,9 @@ func operatorsAttackMode(ops []*operator, enemies []*enemy, dt, t float64, spec 
 			continue
 		}
 		if op.skillActive {
+			if op.spec.CharID == sariaID {
+				interval = sariaInterval(op, interval)
+			}
 			interval, err = quantizedSkillInterval(interval)
 			if err != nil {
 				return err
