@@ -6,7 +6,7 @@
 
 | Track | Total | Completed | Remaining | Progress |
 | --- | ---: | ---: | ---: | ---: |
-| Obtainable Operators (Strict 3-Layer Zero-Gap Audit) | 443 | 95 (`registeredZeroGap=93`, `zeroGapUnregistered=2`, verified 2026-12-25) | 348 | 21.44% |
+| Obtainable Operators (Strict 3-Layer Zero-Gap Audit) | 443 | 100 (`registeredZeroGap=98`, `zeroGapUnregistered=2`, verified 2026-12-25) | 343 | 22.57% |
 | Obtainable Operators (Wave Declarative + Engine Guard) | 443 | 437 (`talent_dodge` deterministic RNG landed; +Spot/Hoshiguma) | 6 | 98.65% |
 | Official Activities (Stage Packs + Mechs) | 79 | 79 / 79 (100% packed + plugin registered; 7 deep-audited + 72 boss/reborn framework) | 0 | 100.00% |
 | Official Activity Stage Entries (JSON Ready) | 2143 | 2143 / 2143 packed & loadable | 0 | 100.00% |
