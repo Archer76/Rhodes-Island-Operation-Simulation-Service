@@ -92,6 +92,8 @@ func TestHdbellAuditAndNegativeSource(t *testing.T) {
 	cases := []struct {
 		elite, level, pot, slot, skillLv int
 	}{
+		{0, 45, 1, 1, 1},
+		{0, 45, 1, 1, 3},
 		{0, 45, 1, 1, 4},
 		{1, 60, 1, 1, 7},
 		{1, 60, 5, 2, 7},

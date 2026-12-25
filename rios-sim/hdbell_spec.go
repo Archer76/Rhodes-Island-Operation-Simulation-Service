@@ -127,7 +127,7 @@ func hdbellDecode(s *PluginSourceSpec) (*hdbellRuntime, error) {
 		r.s1AtkScale = b["atk_scale"]
 		r.s1Force = b["force"]
 		r.projRange = b["projectile_range"]
-		if r.s1AtkScale <= 0 || r.s1Force <= 0 || r.projRange <= 0 {
+		if r.s1AtkScale <= 0 || r.s1Force < 0 || r.projRange <= 0 {
 			return nil, bad
 		}
 	case 2:
