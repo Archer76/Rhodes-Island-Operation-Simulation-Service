@@ -137,8 +137,18 @@ func BuildPool(squad []string, mode string, roster *account.RosterData) ([]strin
 	}
 	if roster != nil && want > 0 {
 		seen := map[string]bool{}
+		byName := make(map[string]account.RosterOperator, len(roster.Operators))
+		for _, op := range roster.Operators {
+			byName[op.Name] = op
+		}
+		haveProf := map[string]int{}
 		for _, n := range kept {
 			seen[n] = true
+			if op, ok := byName[n]; ok {
+				if p := normalizeProfession(op.Profession); p != "" {
+					haveProf[p]++
+				}
+			}
 		}
 		ops := make([]account.RosterOperator, 0, len(roster.Operators))
 		for _, op := range roster.Operators {
@@ -147,6 +157,47 @@ func BuildPool(squad []string, mode string, roster *account.RosterData) ([]strin
 			}
 		}
 		account.SortByLevelDesc(ops)
+
+		// 职业均衡保底配额：避免高难图自动选池被满级纯输出占满而缺少医疗/先锋/重装/辅助
+		quotas := []struct {
+			prof string
+			min  int
+		}{
+			{"MEDIC", 4},
+			{"PIONEER", 3},
+			{"TANK", 3},
+			{"SUPPORT", 2},
+			{"WARRIOR", 3},
+			{"SNIPER", 2},
+			{"CASTER", 2},
+			{"SPECIAL", 2},
+		}
+		for _, q := range quotas {
+			if len(extra) >= want {
+				break
+			}
+			need := q.min - haveProf[q.prof]
+			if need <= 0 {
+				continue
+			}
+			for _, op := range ops {
+				if len(extra) >= want || need <= 0 {
+					break
+				}
+				if seen[op.Name] || !inRoster[op.Name] {
+					continue
+				}
+				if normalizeProfession(op.Profession) != q.prof {
+					continue
+				}
+				seen[op.Name] = true
+				extra = append(extra, op.Name)
+				haveProf[q.prof]++
+				need--
+			}
+		}
+
+		// 剩余名额按练度从高到低补齐至 AutoPool
 		for _, op := range ops {
 			if len(extra) >= want {
 				break
@@ -160,12 +211,36 @@ func BuildPool(squad []string, mode string, roster *account.RosterData) ([]strin
 	if len(kept) == 0 && len(extra) == 0 {
 		return nil, "名册是空的，池子里一个人都没有。"
 	}
-	note := fmt.Sprintf("勾的 %d 人 + 名册按练度补 %d 人（共 %d 人）",
+	note := fmt.Sprintf("勾的 %d 人 + 按职业均衡与练度补 %d 人（共 %d 人）",
 		len(kept), len(extra), len(kept)+len(extra))
 	if len(missing) > 0 {
 		note += "　名册里没有：" + strings.Join(firstN(missing, 3), "、")
 	}
 	return append(kept, extra...), note
+}
+
+// normalizeProfession 统一英文职业代码与中文职业名称，便于自动选池按职业做保底配额。
+func normalizeProfession(p string) string {
+	switch strings.ToUpper(strings.TrimSpace(p)) {
+	case "MEDIC", "医疗":
+		return "MEDIC"
+	case "PIONEER", "先锋":
+		return "PIONEER"
+	case "TANK", "重装":
+		return "TANK"
+	case "SUPPORT", "辅助":
+		return "SUPPORT"
+	case "WARRIOR", "近卫":
+		return "WARRIOR"
+	case "SNIPER", "狙击":
+		return "SNIPER"
+	case "CASTER", "术师":
+		return "CASTER"
+	case "SPECIAL", "特种":
+		return "SPECIAL"
+	default:
+		return ""
+	}
 }
 
 func firstN(xs []string, n int) []string {

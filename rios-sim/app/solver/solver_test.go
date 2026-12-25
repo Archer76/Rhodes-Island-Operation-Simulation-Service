@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"testing"
 
+	"rios-sim/app/account"
 	"rios-sim/app/runtimeenv"
 	"rios-sim/mechanisms"
 )
@@ -88,5 +89,52 @@ func TestRunLadderPreservesEarlierCompletePlan(t *testing.T) {
 	}
 	if len(events) < 4 {
 		t.Fatalf("expected round_start/progress/round_done/finished events, got %d", len(events))
+	}
+}
+
+func TestBuildPoolEnsuresBalancedProfessions(t *testing.T) {
+	ops := make([]account.RosterOperator, 0, 40)
+	// 25 名精二 90 级纯输出（术师）
+	for i := 0; i < 25; i++ {
+		ops = append(ops, account.RosterOperator{
+			CharID:     fmt.Sprintf("char_dps_%02d", i),
+			Name:       fmt.Sprintf("输出%02d", i),
+			Profession: "CASTER",
+			Elite:      2,
+			Level:      90,
+		})
+	}
+	// 医疗/先锋/重装/辅助均为精二 60 级，过去会被 SortByLevelDesc 全部挤出 24 人池
+	addGroup := func(prof string, cn string, n int) {
+		for i := 0; i < n; i++ {
+			ops = append(ops, account.RosterOperator{
+				CharID:     fmt.Sprintf("char_%s_%02d", prof, i),
+				Name:       fmt.Sprintf("%s%02d", cn, i),
+				Profession: prof,
+				Elite:      2,
+				Level:      60,
+			})
+		}
+	}
+	addGroup("MEDIC", "医疗", 5)
+	addGroup("PIONEER", "先锋", 4)
+	addGroup("TANK", "重装", 4)
+	addGroup("SUPPORT", "辅助", 3)
+
+	roster := &account.RosterData{Source: "selftest", Operators: ops}
+	pool, _ := BuildPool(nil, "auto", roster)
+	if len(pool) != AutoPool {
+		t.Fatalf("expected pool size %d, got %d", AutoPool, len(pool))
+	}
+	byName := map[string]string{}
+	for _, op := range ops {
+		byName[op.Name] = op.Profession
+	}
+	counts := map[string]int{}
+	for _, n := range pool {
+		counts[byName[n]]++
+	}
+	if counts["MEDIC"] < 4 || counts["PIONEER"] < 3 || counts["TANK"] < 3 || counts["SUPPORT"] < 2 {
+		t.Fatalf("expected balanced utility quotas (MEDIC>=4, PIONEER>=3, TANK>=3, SUPPORT>=2), got %v", counts)
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -15,20 +16,41 @@ import (
 	"rios-sim/data"
 )
 
-// solver_v2.go：求解器 v2 一期增强（故障驱动扩展 + 先锋前置 + 多技能候选 + 多样性 Beam + 3★ 反向删人精简）。
+// solver_v2.go：求解器 v2 一期增强（故障驱动扩展 + 先锋/早漏前置 + 多技能候选 + 多样性 Beam + 3★ 反向删人精简）。
 
 type opRoleInfo struct {
-	Profession string
-	IsVanguard bool
-	IsSupport  bool // 医疗 / 辅助 / 重装等保活/功能位
+	Profession         string
+	IsVanguard         bool
+	IsSupport          bool // 医疗 / 辅助 / 重装等保活/功能位
+	IsMelee            bool // 地面近战位（可用于早漏阻挡前插与浅层多样性保护）
+	DeployCost         int  // 满阶段基础部署费用（来自 character_table.json）
+	IsAutoSkillEnabler bool // 拥有令队友技能变为自动开启的赋能技能（如冻河 S2）
 }
 
 type solverCharMeta struct {
 	Profession string `json:"profession"`
+	Position   string `json:"position"`
 	Rarity     any    `json:"rarity"`
 	Skills     []struct {
 		SkillID string `json:"skillId"`
 	} `json:"skills"`
+	Phases []struct {
+		AttributesKeyFrames []struct {
+			Data struct {
+				Cost int `json:"cost"`
+			} `json:"data"`
+		} `json:"attributesKeyFrames"`
+	} `json:"phases"`
+}
+
+func (m solverCharMeta) maxDeployCost() int {
+	for i := len(m.Phases) - 1; i >= 0; i-- {
+		kfs := m.Phases[i].AttributesKeyFrames
+		if len(kfs) > 0 && kfs[len(kfs)-1].Data.Cost > 0 {
+			return kfs[len(kfs)-1].Data.Cost
+		}
+	}
+	return 0
 }
 
 func isSixStarRarity(v any) bool {
@@ -55,13 +77,15 @@ func loadSolverCharMeta(table map[string]json.RawMessage, charID string) (solver
 	return m, true
 }
 
-// buildOpRoleIndex 从 character_table 读取候选干员的职业角色，用于先锋前置与多样性 Beam。
+// buildOpRoleIndex 从 character_table 读取候选干员的职业角色、地面/高台、部署费用与赋能特征，
+// 用于先锋/早漏前置与多样性 Beam。
 func buildOpRoleIndex(cands []CandidateRow) map[string]opRoleInfo {
 	out := make(map[string]opRoleInfo, len(cands))
 	chars, err := loadCharTable()
 	if err != nil {
 		return out
 	}
+	skillTable, _ := LoadSkillTable()
 	for _, c := range cands {
 		if _, exists := out[c.Operator]; exists {
 			continue
@@ -72,9 +96,12 @@ func buildOpRoleIndex(cands []CandidateRow) map[string]opRoleInfo {
 		}
 		prof := meta.Profession
 		out[c.Operator] = opRoleInfo{
-			Profession: prof,
-			IsVanguard: prof == "PIONEER",
-			IsSupport:  prof == "MEDIC" || prof == "SUPPORT" || prof == "TANK",
+			Profession:         prof,
+			IsVanguard:         prof == "PIONEER",
+			IsSupport:          prof == "MEDIC" || prof == "SUPPORT" || prof == "TANK",
+			IsMelee:            strings.EqualFold(meta.Position, "MELEE"),
+			DeployCost:         meta.maxDeployCost(),
+			IsAutoSkillEnabler: findAutoSkillEnablerSlot(skillTable, meta, 2) > 0,
 		}
 	}
 	return out
@@ -129,7 +156,7 @@ func findAutoSkillEnablerSlot(skillTable map[string]json.RawMessage, meta solver
 	return 0
 }
 
-// skillOffenseScore 根据 skill_table 满级黑板与范围估算技能的输出倾向分，
+// skillOffenseScore 根据 skill_table 满级黑板、持续模式与范围估算技能的输出倾向分，
 // 用于在「冻河 S2 令全员技能自动开启」等协同场景下，优先挑选最高输出技能槽。
 func skillOffenseScore(skillTable map[string]json.RawMessage, skillID string) float64 {
 	if skillID == "" || len(skillTable) == 0 {
@@ -144,49 +171,78 @@ func skillOffenseScore(skillTable map[string]json.RawMessage, skillID string) fl
 		return 0
 	}
 	lv := brief.Levels[len(brief.Levels)-1]
-	atkMul := 1.0
+	desc := mechanismText(lv.Description)
+	atkAdd := 1.0
+	atkScale := 1.0
 	aspdMul := 1.0
 	targetMul := 1.0
 	hitMul := 1.0
+	hasRangeBoost := strings.TrimSpace(lv.RangeID) != ""
+	hasMultiTrigger := false
 	for _, kv := range lv.Blackboard {
 		k := strings.ToLower(kv.Key)
 		if i := strings.LastIndex(k, "@"); i >= 0 {
 			k = k[i+1:]
 		}
 		v := kv.Value
-		switch k {
-		case "atk":
+		switch {
+		case k == "atk":
 			if v > 0 && v < 10 {
-				atkMul += v
+				atkAdd += v
 			}
-		case "atk_scale":
-			if v > atkMul {
-				atkMul = v
+		case k == "atk_scale" || strings.Contains(k, "atk_scale"):
+			if v > atkScale && v < 12 {
+				atkScale = v
 			}
-		case "attack_speed":
+		case k == "attack_speed":
 			if v > 0 {
 				aspdMul += v / 100.0
 			}
-		case "base_attack_time":
-			if v < 0 && v > -0.9 {
-				aspdMul *= 1.0 / (1.0 + v)
+		case k == "base_attack_time":
+			if v < 0 {
+				aspdMul *= 1.0 + math.Min(-v, 1.5)*0.4
 			}
-		case "max_target":
+		case k == "max_target" || strings.Contains(k, "max_target"):
 			if v > 1 {
-				targetMul = 1.0 + (v-1.0)*0.35
+				cand := 1.0 + math.Min(v-1.0, 6.0)*0.35
+				if cand > targetMul {
+					targetMul = cand
+				}
 			}
-		case "times":
+		case k == "times" || strings.Contains(k, "max_hit_num") || strings.Contains(k, "trigger_time"):
 			if v > 1 {
-				hitMul = v
+				hasMultiTrigger = true
+				cand := 1.0 + math.Min(v-1.0, 5.0)*0.25
+				if cand > hitMul {
+					hitMul = cand
+				}
 			}
+		case k == "range_radius" && v > 0:
+			hasRangeBoost = true
 		}
 	}
+	atkMul := math.Max(atkAdd, atkScale)
+	// 若同时具备攻击力提升与倍率（如圣聆初雪 S3），给予协同加权
+	if atkAdd > 1.05 && atkScale > 1.05 {
+		atkMul = atkAdd * (1.0 + (atkScale-1.0)*0.35)
+	}
 	score := atkMul * aspdMul * targetMul * hitMul
-	if strings.TrimSpace(lv.RangeID) != "" {
+	if hasRangeBoost {
 		score *= 1.25
 	}
-	if lv.Duration < 0 {
+	isInfinite := strings.Contains(desc, "持续时间无限")
+	switch {
+	case isInfinite:
+		score *= 1.20
+	case lv.Duration > 0:
 		score *= 1.15
+	case lv.Duration <= 0 && !hasMultiTrigger:
+		// 方舟中单次瞬发/强力击技能（如初雪 S1、阿斯卡纶 S1）duration 也为 -1，不应误判为永续技
+		score *= 0.55
+	}
+	if strings.HasPrefix(skillID, "skcom_") {
+		// 通用低星技能（如迅捷打击/强力击）在六星干员上不应盖过专属 S2/S3
+		score *= 0.35
 	}
 	return score
 }
@@ -358,30 +414,51 @@ func selectPreferredSkillSlots(
 			slot  int
 			score float64
 		}
+		prior, hasPrior := priors[charID]
+		hasPrior = hasPrior && prior.Own >= 200
+		bestPriorSlot, bestPriorRate := 0, 0.0
+		if hasPrior {
+			for s := 1; s <= maxSlot; s++ {
+				if prior.Rates[s] > bestPriorRate {
+					bestPriorRate, bestPriorSlot = prior.Rates[s], s
+				}
+			}
+		}
 		scored := make([]slotScore, 0, maxSlot)
 		for s := 1; s <= maxSlot; s++ {
-			sc := skillOffenseScore(skillTable, meta.Skills[s-1].SkillID)
-			// 同等输出分时，高技能槽（S3 > S2 > S1）与一图流专三率作温和打破平局
-			if prior, ok := priors[charID]; ok && prior.Own >= 200 {
-				sc *= 1.0 + prior.Rates[s]*0.25
+			sid := meta.Skills[s-1].SkillID
+			// 六星干员在输出优先模式下，跳过通用低星 S1（skcom_*）及低专三率非主推 S1，避免强力击类 S1 挤占 S2/S3
+			if s == 1 && maxSlot >= 2 {
+				if strings.HasPrefix(sid, "skcom_") {
+					continue
+				}
+				if hasPrior && prior.Rates[1] < 0.25 && bestPriorSlot != 1 {
+					continue
+				}
+			}
+			sc := skillOffenseScore(skillTable, sid)
+			if s == 3 {
+				sc *= 1.08
+			} else if s == 2 {
+				sc *= 1.04
+			}
+			if hasPrior {
+				sc *= 1.0 + prior.Rates[s]*0.60
 			}
 			scored = append(scored, slotScore{slot: s, score: sc})
+		}
+		if len(scored) == 0 {
+			for s := 1; s <= maxSlot; s++ {
+				scored = append(scored, slotScore{slot: s, score: skillOffenseScore(skillTable, meta.Skills[s-1].SkillID)})
+			}
 		}
 		sort.SliceStable(scored, func(i, j int) bool { return scored[i].score > scored[j].score })
 		addSlot(scored[0].slot)
 		// 仍保留一图流第一主推技作为备选，确保兼顾高泛用挂机/功能技
-		if prior, ok := priors[charID]; ok && prior.Own >= 200 {
-			bestSlot, bestRate := 0, 0.0
-			for s := 1; s <= maxSlot; s++ {
-				if prior.Rates[s] > bestRate {
-					bestRate, bestSlot = prior.Rates[s], s
-				}
-			}
-			if bestSlot > 0 && bestRate >= 0.15 {
-				addSlot(bestSlot)
-			}
+		if hasPrior && bestPriorSlot > 0 && bestPriorRate >= 0.15 {
+			addSlot(bestPriorSlot)
 		}
-		if len(scored) > 1 && scored[1].score >= scored[0].score*0.65 {
+		if len(scored) > 1 && scored[1].score >= scored[0].score*0.60 {
 			addSlot(scored[1].slot)
 		}
 		return out
@@ -804,6 +881,25 @@ func expandDepthStatesV2(
 			}
 		}
 
+		hasLeak := seedWrap.v != nil && len(seedWrap.v.LeakEvents) > 0
+		unDeployed := seedWrap.v != nil && seedWrap.v.Deployed < len(seed)
+		earlyLeak := false
+		if hasLeak {
+			firstLeak := seedWrap.v.Elapsed
+			for _, le := range seedWrap.v.LeakEvents {
+				if t, ok := le[0].(float64); ok && t > 0 && (firstLeak <= 0 || t < firstLeak) {
+					firstLeak = t
+				}
+			}
+			earlyLeak = firstLeak > 0 && firstLeak < 75.0
+		}
+		headCost := 0
+		if len(seed) > 0 {
+			headCost = roles[seed[0].Operator].DeployCost
+		}
+		needFrontInsert := hasLeak && (unDeployed || earlyLeak)
+		frontInsertedOp := map[string]bool{}
+
 		// 1. 常规尾部追加
 		for _, cand := range baseCands {
 			if usedOp[cand.Operator] || usedPos[cand.Position] {
@@ -814,12 +910,52 @@ func expandDepthStatesV2(
 			next = append(next, cand)
 			addState(next)
 
+			candRole := roles[cand.Operator]
 			// 3. 先锋前置插入：让低费回费先锋提前整队费用曲线
-			if !hasVanguard && roles[cand.Operator].IsVanguard {
+			if !hasVanguard && candRole.IsVanguard {
 				prep := make([]CandidateRow, 0, len(seed)+1)
 				prep = append(prep, cand)
 				prep = append(prep, seed...)
 				addState(prep)
+				frontInsertedOp[cand.Operator] = true
+				continue
+			}
+			// 4. 早漏 / 队尾未部署前插：打破高费高台锁死队首导致的卡费与早漏死锁（每干员仅取最优 1 格）
+			if !frontInsertedOp[cand.Operator] {
+				cheaperThanHead := candRole.DeployCost > 0 && headCost > 0 && candRole.DeployCost < headCost
+				if needFrontInsert && (candRole.IsMelee || cheaperThanHead || candRole.IsAutoSkillEnabler) {
+					prep := make([]CandidateRow, 0, len(seed)+1)
+					prep = append(prep, cand)
+					prep = append(prep, seed...)
+					addState(prep)
+					frontInsertedOp[cand.Operator] = true
+				} else if hasLeak && candRole.IsAutoSkillEnabler {
+					// 赋能核心（如冻河 S2）即使在中后期漏怪也不应排到 7~9 位来不及落地，尝试插到靠前位置
+					insertAt := 1
+					if len(seed) < 2 {
+						insertAt = 0
+					}
+					prep := make([]CandidateRow, 0, len(seed)+1)
+					prep = append(prep, seed[:insertAt]...)
+					prep = append(prep, cand)
+					prep = append(prep, seed[insertAt:]...)
+					addState(prep)
+					frontInsertedOp[cand.Operator] = true
+				}
+			}
+		}
+
+		// 5. 若当前队列队尾干员在失败前甚至未能落地（费用/顺序阻塞），尝试把队内更便宜或近战干员提拔到队首
+		if unDeployed && len(seed) >= 2 {
+			for idx := 1; idx < len(seed); idx++ {
+				r := roles[seed[idx].Operator]
+				if r.IsVanguard || r.IsMelee || (r.DeployCost > 0 && headCost > 0 && r.DeployCost < headCost) {
+					reordered := make([]CandidateRow, 0, len(seed))
+					reordered = append(reordered, seed[idx])
+					reordered = append(reordered, seed[:idx]...)
+					reordered = append(reordered, seed[idx+1:]...)
+					addState(reordered)
+				}
 			}
 		}
 

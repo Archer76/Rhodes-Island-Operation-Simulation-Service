@@ -108,9 +108,12 @@ func buildAllyCoveragePool(
 		// 更新 roles（防止此前被 dwell 剪光的医疗干员不在 roles 里）
 		if roles != nil {
 			roles[name] = opRoleInfo{
-				Profession: meta.Profession,
-				IsVanguard: meta.Profession == "PIONEER",
-				IsSupport:  true,
+				Profession:         meta.Profession,
+				IsVanguard:         meta.Profession == "PIONEER",
+				IsSupport:          true,
+				IsMelee:            meta.Position == "MELEE",
+				DeployCost:         meta.maxDeployCost(),
+				IsAutoSkillEnabler: findAutoSkillEnablerSlot(skillTable, meta, entry.Elite) > 0,
 			}
 		}
 
@@ -577,6 +580,36 @@ func selectSurvivalDiverseBeam(uniq []scoredState, beam int, roles map[string]op
 				if hasAnyUtility(cand.state) {
 					selected[beam-1] = cand
 					break
+				}
+			}
+		}
+	}
+	// 浅层（第 1~2 层）近战/低费开局多样性保护：
+	// 当头部全部为高台开局且存在漏怪时，保留 1 个近战/先锋开局分支，避免早期即锁死高费高台队列
+	if beam >= 4 && len(selected) > 0 && len(selected[0].state) <= 2 &&
+		selected[0].v != nil && len(selected[0].v.LeakEvents) > 0 {
+		hasGroundHead := func(st []CandidateRow) bool {
+			if len(st) == 0 {
+				return false
+			}
+			r := roles[st[0].Operator]
+			return r.IsMelee || r.IsVanguard
+		}
+		anyGroundHead := false
+		for _, s := range selected {
+			if hasGroundHead(s.state) {
+				anyGroundHead = true
+				break
+			}
+		}
+		if !anyGroundHead {
+			slotIdx := beam - 2
+			if starsOf(selected[slotIdx].v) < 3 {
+				for _, cand := range uniq[beam:] {
+					if hasGroundHead(cand.state) {
+						selected[slotIdx] = cand
+						break
+					}
 				}
 			}
 		}
