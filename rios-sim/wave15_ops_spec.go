@@ -41,18 +41,6 @@ func init() {
 			},
 		},
 		{
-			charID: "char_4235_thumpy", name: "珊比", sourceKey: "thumpy_4235_source",
-			claim: PluginClaimSpec{
-				AllowedModules: map[string]bool{},
-				TalentKeys: map[string]bool{"atk": true, "def": true, "duration_dec": true, "ep_damage_ratio[trigger]": true, "ep_damage_scale": true, "max_stack_cnt": true, "scale": true, "shield_value": true},
-				SkillKeys: map[int]map[string]bool{
-					1: map[string]bool{"atk": true, "attack@force": true, "def": true},
-					2: map[string]bool{"atk": true, "atk_scale": true, "def": true, "ep_damage_ratio[damage]": true, "ep_damage_ratio[trigger]": true, "interval": true, "max_cnt": true, "sluggish": true},
-					3: map[string]bool{"atk": true, "atk_scale": true, "block_cnt": true, "conveyor_speed": true, "def": true, "ep_damage_ratio[trigger]": true, "interval": true, "mass_level": true, "max_cnt": true, "thumpy[ep_break_water].def": true},
-				},
-			},
-		},
-		{
 			charID: "char_4237_jcinta", name: "嘉辛塔", sourceKey: "jcinta_4237_source",
 			claim: PluginClaimSpec{
 				AllowedModules: map[string]bool{},

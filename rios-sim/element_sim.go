@@ -72,6 +72,9 @@ func (e *enemy) triggerElementBurst(kind elementKind, burst elementBurst, attack
 	}
 	el := e.ensureElement()
 	el.startBurst(kind, burst.Duration)
+	if kind == elemWater && e.sim != nil && e.sim.thumpy != nil {
+		thumpyBurst(e.sim.thumpy, e)
+	}
 	if burst.DefDown != 0 {
 		e.elemDefDown += burst.DefDown
 	}
@@ -306,6 +309,11 @@ func (o *operator) ensureElement() *elementState {
 func (o *operator) applyElementDamage(kind elementKind, amount float64, now float64) bool {
 	if o == nil || !o.alive() || kind < elemSanity || kind > elemAnger || amount <= 0 {
 		return false
+	}
+	if o.spec.CharID == thumpyID {
+		if r, ok := getOperatorState[thumpyRuntime](o); ok && r.t1 != nil {
+			amount *= r.t1["ep_damage_scale"]
+		}
 	}
 	el := o.ensureElement()
 	if el.anyCooling() {

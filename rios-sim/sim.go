@@ -2555,6 +2555,7 @@ func runSimContext(cancelCtx context.Context, spec *Spec) (*Verdict, error) {
 // 每次现取，不能在第一帧把切片头存下来（否则机制看到的是一个冻结的、越用越旧的
 // 列表——这类错只在"敌人变多的那一刻"才现形）。
 type simCtx struct {
+	thumpy     *operator
 	countError error
 	spec       *Spec
 	objs       *[]*operator
@@ -5841,6 +5842,9 @@ func (e *enemy) takeTyped(amount float64, dmgType string, src *operator, ignores
 		// 各个调用点上：普攻、技能、机制伤害都会走到这里，漏一个就是
 		// "某一族效果静默不生效"。
 		e.sim.onEnemyHit(e, src)
+		if e.sim.thumpy != nil && src != nil && dmgType == "PHYSICAL" {
+			thumpyPhysical(e.sim.thumpy, src, e)
+		}
 		if len(registeredActivityBattleHooks) > 0 {
 			var tm float64
 			if e.sim.time != nil {
