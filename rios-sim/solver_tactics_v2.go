@@ -1,0 +1,339 @@
+package main
+
+import (
+	"fmt"
+	"math"
+	"sort"
+
+	"rios-sim/core"
+)
+
+// solver_tactics_v2.go 实现算法项 2 的高难战术精修算子（LNS 阶段）：
+//   1. buildCrisisRetreatSaveCandidates: 阵亡前主动撤退保活（回收费用+提前进冷却）+ 冷却后再部署回原位或奶位；
+//   2. buildLeakRouteFastDropCandidates: 快活/已完成产费的先锋撤退后空降首漏路线拦截格（含鉴谍/切精英）；
+//   3. buildCoordinatedBurstAndHealSkillCandidates: 双核输出齐射爆发技能轴（对齐首漏前 8~12s）+ 医疗/奶盾提前开技保活（对齐首亡前 4~6s）。
+
+func buildV2AdvancedTacticalCandidates(
+	st *Stage,
+	seed scoredState,
+	roles map[string]opRoleInfo,
+	allyPool *allyCoveragePool,
+	leakIdx *leakRouteIndex,
+	respawnByOp map[string]float64,
+	roster *core.RosterRead,
+	maxOut int,
+) []tacticalCandidate {
+	if st == nil || seed.v == nil || len(seed.state) == 0 || maxOut <= 0 {
+		return nil
+	}
+	out := make([]tacticalCandidate, 0, maxOut)
+	seen := make(map[string]bool, maxOut*2)
+	push := func(tc tacticalCandidate) {
+		if len(out) >= maxOut {
+			return
+		}
+		if err := tc.plan.Validate(); err != nil {
+			return
+		}
+		sig := planCacheSignature(tc.plan)
+		if sig == "" || seen[sig] {
+			return
+		}
+		seen[sig] = true
+		out = append(out, tc)
+	}
+
+	// 1) 双核联合爆发技能轴 + 医疗/奶盾提前开技保活
+	qBurst := maxOut / 3
+	if qBurst < 3 {
+		qBurst = 3
+	}
+	for _, tc := range buildCoordinatedBurstAndHealSkillCandidates(st, seed, roles, roster, qBurst) {
+		push(tc)
+	}
+
+	// 2) 危机前主动撤退保活 + 再部署
+	qSave := maxOut / 3
+	if qSave < 2 {
+		qSave = 2
+	}
+	for _, tc := range buildCrisisRetreatSaveCandidates(st, seed, roles, allyPool, respawnByOp, roster, qSave) {
+		push(tc)
+	}
+
+	// 3) 快活 / 先锋漏怪路线空降拦截
+	rem := maxOut - len(out)
+	if rem > 0 {
+		for _, tc := range buildLeakRouteFastDropCandidates(st, seed, roles, leakIdx, respawnByOp, roster, rem) {
+			push(tc)
+		}
+	}
+	return out
+}
+
+// buildCoordinatedBurstAndHealSkillCandidates 针对高压波次生成：
+//   - A) 双核输出同步齐射爆发（对齐首漏前 8s / 12s，专克高血 Boss/精英）；
+//   - B) 医疗/奶盾提前开技保活（对齐首亡前 4s / 6s，专克火雨/群体爆发）。
+func buildCoordinatedBurstAndHealSkillCandidates(
+	st *Stage,
+	seed scoredState,
+	roles map[string]opRoleInfo,
+	roster *core.RosterRead,
+	maxOut int,
+) []tacticalCandidate {
+	if seed.v == nil || len(seed.state) < 2 || maxOut <= 0 {
+		return nil
+	}
+	facts := extractVerdictFacts(seed.v)
+	basePlan := planFromState(st.LevelID, seed.state, roster)
+	var out []tacticalCandidate
+
+	// A) 双核齐射爆发：挑出 2 名在首漏前已上场、带主动技能的核心输出
+	if facts.firstLeakTime > 15.0 {
+		type coreIdx struct {
+			idx   int
+			score float64
+		}
+		var cores []coreIdx
+		for i, c := range seed.state {
+			r := roles[c.Operator]
+			if c.Skill <= 0 || r.IsVanguard || r.Profession == "MEDIC" {
+				continue
+			}
+			depT, ok := facts.deployTime[c.Operator]
+			if !ok || depT > facts.firstLeakTime-6.0 {
+				continue
+			}
+			sc := c.Dwell + float64(r.DeployCost)*0.25
+			if !r.IsSupport {
+				sc += 20.0
+			}
+			cores = append(cores, coreIdx{idx: i, score: sc})
+		}
+		sort.SliceStable(cores, func(i, j int) bool { return cores[i].score > cores[j].score })
+		if len(cores) >= 2 {
+			i1, i2 := cores[0].idx, cores[1].idx
+			c1, c2 := seed.state[i1], seed.state[i2]
+			d1, d2 := facts.deployTime[c1.Operator], facts.deployTime[c2.Operator]
+			for _, lead := range []float64{8.0, 12.0} {
+				if len(out) >= maxOut {
+					break
+				}
+				fireT := math.Round((facts.firstLeakTime-lead)*10) / 10
+				if fireT < math.Max(d1, d2)+4.0 {
+					continue
+				}
+				p := clonePlan(basePlan)
+				p.Deploys[i1].AutoSkill = false
+				p.Deploys[i2].AutoSkill = false
+				p.Skills = append(p.Skills,
+					core.SkillOrder{Operator: c1.Operator, Time: fireT, Slot: c1.Skill},
+					core.SkillOrder{Operator: c2.Operator, Time: fireT, Slot: c2.Skill},
+				)
+				label := fmt.Sprintf("双核齐射 %s+%s@%.1fs", c1.Operator, c2.Operator, fireT)
+				p.Title = fmt.Sprintf("%d 人（%s）", len(seed.state), label)
+				out = append(out, tacticalCandidate{label: label, state: seed.state, plan: p})
+			}
+		}
+	}
+
+	// B) 医疗 / 奶盾提前开技保活：对齐首个干员阵亡前 4s / 6s
+	earliestDeath := math.MaxFloat64
+	for _, dt := range facts.deathTime {
+		if dt > 12.0 && dt < earliestDeath {
+			earliestDeath = dt
+		}
+	}
+	if earliestDeath < math.MaxFloat64 && len(out) < maxOut {
+		for i, c := range seed.state {
+			if len(out) >= maxOut {
+				break
+			}
+			r := roles[c.Operator]
+			if c.Skill <= 0 || (r.Profession != "MEDIC" && r.Profession != "TANK") {
+				continue
+			}
+			depT, ok := facts.deployTime[c.Operator]
+			if !ok || depT > earliestDeath-5.0 {
+				continue
+			}
+			for _, lead := range []float64{4.0, 6.0} {
+				if len(out) >= maxOut {
+					break
+				}
+				fireT := math.Round((earliestDeath-lead)*10) / 10
+				if fireT < depT+3.0 {
+					continue
+				}
+				p := clonePlan(basePlan)
+				p.Deploys[i].AutoSkill = false
+				p.Skills = append(p.Skills, core.SkillOrder{Operator: c.Operator, Time: fireT, Slot: c.Skill})
+				label := fmt.Sprintf("保活技能 %s@%.1fs", c.Operator, fireT)
+				p.Title = fmt.Sprintf("%d 人（%s）", len(seed.state), label)
+				out = append(out, tacticalCandidate{label: label, state: seed.state, plan: p})
+			}
+		}
+	}
+	return out
+}
+
+// buildCrisisRetreatSaveCandidates 对阵亡干员在阵亡前 2.0s 主动撤退保活，并在冷却结束后重新部署。
+func buildCrisisRetreatSaveCandidates(
+	st *Stage,
+	seed scoredState,
+	roles map[string]opRoleInfo,
+	allyPool *allyCoveragePool,
+	respawnByOp map[string]float64,
+	roster *core.RosterRead,
+	maxOut int,
+) []tacticalCandidate {
+	if seed.v == nil || len(seed.state) == 0 || maxOut <= 0 {
+		return nil
+	}
+	facts := extractVerdictFacts(seed.v)
+	if len(facts.deathTime) == 0 {
+		return nil
+	}
+	byName := map[string]core.RosterEntry{}
+	if roster != nil {
+		for _, e := range roster.Entries {
+			byName[e.Name] = e
+		}
+	}
+	basePlan := planFromState(st.LevelID, seed.state, roster)
+	var out []tacticalCandidate
+
+	// 按阵亡时间从早到晚处理
+	type victim struct {
+		idx    int
+		deathT float64
+	}
+	var victims []victim
+	for i, c := range seed.state {
+		if dt, died := facts.deathTime[c.Operator]; died && dt > 6.0 {
+			depT := facts.deployTime[c.Operator]
+			if dt > depT+4.0 {
+				victims = append(victims, victim{idx: i, deathT: dt})
+			}
+		}
+	}
+	sort.SliceStable(victims, func(i, j int) bool { return victims[i].deathT < victims[j].deathT })
+
+	for _, vc := range victims {
+		if len(out) >= maxOut {
+			break
+		}
+		c := seed.state[vc.idx]
+		retreatT := math.Round((vc.deathT-2.0)*10) / 10
+		if retreatT <= facts.deployTime[c.Operator]+1.0 {
+			continue
+		}
+		respawn := respawnByOp[c.Operator]
+		if respawn <= 0 {
+			respawn = 70.0
+		}
+		redeployT := math.Round((retreatT+respawn+1.0)*10) / 10
+
+		// 方案 1：撤退保活 + 冷却后原位再部署
+		p := clonePlan(basePlan)
+		p.Retreats = append(p.Retreats, core.RetreatOrder{Operator: c.Operator, Time: retreatT})
+		tCopy := redeployT
+		p.Deploys = append(p.Deploys, deployOrderFromCand(c, byName, &tCopy))
+		label := fmt.Sprintf("预撤退保活 %s@%.1fs->%.1fs", c.Operator, retreatT, redeployT)
+		p.Title = fmt.Sprintf("%d 人（%s）", len(seed.state), label)
+		out = append(out, tacticalCandidate{label: label, state: seed.state, plan: p})
+	}
+	return out
+}
+
+// buildLeakRouteFastDropCandidates 利用队内快活（再部署 <= 25s）或产费完毕的先锋，
+// 撤退后定向空降至首漏路径拦截格，专克极早期偷家、鉴谍与漏怪补洞。
+func buildLeakRouteFastDropCandidates(
+	st *Stage,
+	seed scoredState,
+	roles map[string]opRoleInfo,
+	leakIdx *leakRouteIndex,
+	respawnByOp map[string]float64,
+	roster *core.RosterRead,
+	maxOut int,
+) []tacticalCandidate {
+	if seed.v == nil || seed.v.Leaks == 0 || leakIdx == nil || len(seed.state) == 0 || maxOut <= 0 {
+		return nil
+	}
+	facts := extractVerdictFacts(seed.v)
+	leakTime, _ := firstLeakInfo(seed.v)
+	if leakTime <= 8.0 {
+		return nil
+	}
+	byName := map[string]core.RosterEntry{}
+	if roster != nil {
+		for _, e := range roster.Entries {
+			byName[e.Name] = e
+		}
+	}
+	usedPos := make(map[[2]int]bool, len(seed.state))
+	for _, c := range seed.state {
+		usedPos[c.Position] = true
+	}
+	basePlan := planFromState(st.LevelID, seed.state, roster)
+	var out []tacticalCandidate
+
+	for _, c := range seed.state {
+		if len(out) >= maxOut {
+			break
+		}
+		respawn := respawnByOp[c.Operator]
+		isFast := respawn > 0 && respawn <= 25.0
+		isVG := roles[c.Operator].IsVanguard
+		if !isFast && !isVG {
+			continue
+		}
+		if respawn <= 0 {
+			respawn = 70.0
+		}
+		depT, ok := facts.deployTime[c.Operator]
+		if !ok {
+			continue
+		}
+		// 仅在撤退 + 冷却后仍来得及赶上首漏前空降时生成
+		retreatT := depT + 8.0
+		if isVG && !isFast {
+			retreatT = depT + 18.0
+		}
+		redeployT := retreatT + respawn + 0.5
+		if redeployT > leakTime-2.0 {
+			continue
+		}
+		// 目标空降时刻贴近首漏前 6s
+		if leakTime-6.0 > redeployT {
+			redeployT = leakTime - 6.0
+		}
+		retreatT = math.Round(retreatT*10) / 10
+		redeployT = math.Round(redeployT*10) / 10
+
+		drops := leakIdx.findInterceptCandidates(seed, roles, nil, usedPos, c.Operator, 2, 2)
+		for _, drop := range drops {
+			if len(out) >= maxOut {
+				break
+			}
+			p := clonePlan(basePlan)
+			p.Retreats = append(p.Retreats, core.RetreatOrder{Operator: c.Operator, Time: retreatT})
+			tCopy := redeployT
+			p.Deploys = append(p.Deploys, deployOrderFromCand(drop, byName, &tCopy))
+			label := fmt.Sprintf("空降拦截 %s@%.1fs->%v", c.Operator, redeployT, drop.Position)
+			p.Title = fmt.Sprintf("%d 人（%s）", len(seed.state), label)
+			out = append(out, tacticalCandidate{label: label, state: seed.state, plan: p})
+		}
+	}
+	return out
+}
+
+func clonePlan(src core.PlayPlan) core.PlayPlan {
+	p := src
+	p.Deploys = append([]core.DeployOrder(nil), src.Deploys...)
+	p.Retreats = append([]core.RetreatOrder(nil), src.Retreats...)
+	p.Skills = append([]core.SkillOrder(nil), src.Skills...)
+	p.EntityDeploys = append([]core.EntityDeployOrder(nil), src.EntityDeploys...)
+	p.SkillStops = append([]core.SkillStopOrder(nil), src.SkillStops...)
+	return p
+}

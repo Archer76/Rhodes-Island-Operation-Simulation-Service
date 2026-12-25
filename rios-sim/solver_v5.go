@@ -1503,8 +1503,8 @@ func refineWithV5LNS(
 	}
 
 	const maxRounds = 3
-	const defaultPerRound = 44
-	const slowPerRound = 16
+	const defaultPerRound = 56
+	const slowPerRound = 22
 	const maxLNSWallTime = 14 * time.Second
 	const slowRoundThreshold = 4 * time.Second
 
@@ -1541,15 +1541,16 @@ func refineWithV5LNS(
 		}
 
 		for idx, sd := range curSeeds {
-			orderQuota, optQuota, skillQuota, tactQuota := 12, 16, 8, 8
+			orderQuota, optQuota, skillQuota, v2TactQuota, tactQuota := 10, 14, 6, 12, 6
 			if idx > 0 {
-				orderQuota, optQuota, skillQuota, tactQuota = 4, 6, 4, 4
+				orderQuota, optQuota, skillQuota, v2TactQuota, tactQuota = 4, 4, 2, 6, 2
 			}
 			if maxPerRound < defaultPerRound {
-				orderQuota, optQuota, skillQuota, tactQuota = 5, 6, 3, 2
+				orderQuota, optQuota, skillQuota, v2TactQuota, tactQuota = 4, 5, 2, 6, 2
 			}
 			addBatch(buildOrderSwapCandidates(st, sd, roles, roster, orderQuota))
 			addBatch(buildOneOptLNSCandidates(st, sd, baseCands, fallbackCands, roles, altSkills, allyPool, leakIdx, roster, optQuota))
+			addBatch(buildV2AdvancedTacticalCandidates(st, sd, roles, allyPool, leakIdx, respawnByOp, roster, v2TactQuota))
 			addBatch(buildManualSkillTimingCandidates(st, sd, roles, roster, skillQuota))
 			addBatch(buildTacticalRefinements(st, sd, baseCands, fallbackCands, roles, respawnByOp, roster, tactQuota))
 		}
