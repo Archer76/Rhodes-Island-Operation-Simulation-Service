@@ -95,7 +95,11 @@ func (o *operator) healFromCharacter(source *operator, amount float64, v *Verdic
 			source.shuState.sowAround(cellOf(o.cell), source.spec.Name)
 		}
 	}
-	return o.heal(amount)
+	healed := o.heal(amount)
+	if healed > 0 && source != nil && source.spec.TalentDodgeOnHeal > 0 {
+		o.grantTalentDodge(source.spec.TalentDodgeOnHeal, source.spec.TalentDodgeSeconds)
+	}
+	return healed
 }
 
 // Exact source inventory; no recovery amounts or timings are executed here.

@@ -303,7 +303,9 @@ func talentMechanismGaps(talents []resolvedTalent, charID, name string) []mechan
 					// 都出自同一条链。
 					claim(sampledProcChainKeys()...)
 				}
-				if p > 0 && p < 1 && !sampled {
+				// Bind and debuff talents also carry prob + duration. Only Spot grants dodge on heal.
+				dodge := block || (charID == "char_284_spot" && t.Name == "烟雾加装" && bbValue(bb, "duration", 0) > 0)
+				if p > 0 && p < 1 && !sampled && !dodge {
 					add("talent.probability_event", "unimplemented", "prob", "概率事件当前仅有期望值消费者；精确事件机制待实现")
 				}
 			}
@@ -539,13 +541,8 @@ func specMechanismGaps(spec *Spec) []mechanisms.Gap {
 				}
 			}
 		}
-		for _, f := range []struct {
-			key   string
-			value float64
-		}{{"talent_dodge_on_heal", op.TalentDodgeOnHeal}, {"talent_dodge_phys", op.TalentDodgePhys}, {"talent_dodge_arts", op.TalentDodgeArts}} {
-			if f.value > 0 && f.value < 1 {
-				add(f.key, f.value, "概率事件尚未精确建模，禁止期望值判决")
-			}
+		if op.TalentDodgeOnHeal > 0 && op.TalentDodgeSeconds <= 0 {
+			add("talent_dodge_seconds", op.TalentDodgeSeconds, "治疗闪避缺少有效持续时间")
 		}
 	}
 	return gaps

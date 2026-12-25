@@ -826,16 +826,9 @@ type operator struct {
 	//: （原版 `sim.py:2448` 读 `sp_charges == 0`，位置在它自增**之前**），
 	//: 之后每出一轮扣一层。每次部署都从 0 起——所以它和技能状态一起清。
 	powerAttackLeft float64
-	//: 【天赋·烟雾加装】授出的**限时物理闪避**：剩余秒数与其比例
-	//: （`talenteffects.go` 的 `dodge_on_heal` / `dodge_seconds`，来源＝治疗友方单位）。
-	//:
-	//: ⚠ 与 `spec.TalentDodgePhys` **不是同一族**：那个是**常驻**的（`find_damage_block`），
-	//: 这个只在被治疗后的几秒里有效。两者都进 `dodgeVs`，相加（本仓对同类增益一律相加，
-	//: 见 `regenPerSec` 的 `math.Max` 与光环的相加口径）。
-	//:
-	//: 递减写在 `talentTick`（帧序 5.6），每次部署从 0 起。
+	// Timed on-heal dodge, independent of innate dodge. Reset on deployment.
 	dodgeGrantLeft float64
-	dodgeGrantPhys float64
+	dodgeGrantProb float64
 
 	// ---- 隐德来希（char_4010_etlchi）机制状态
 	entelechiaSteal        *entelechiaStealStore
@@ -968,18 +961,15 @@ func (o *operator) probChance(p float64, kind string, t float64, verdict *Verdic
 			})
 		}
 	}
-	switch kind {
-	case "talent_proc":
-		o.procRolls++
-	default:
-		o.healRolls++
-	}
 	hit := rng.chance(p)
-	if hit {
-		switch kind {
-		case "talent_proc":
+	if kind == "talent_proc" {
+		o.procRolls++
+		if hit {
 			o.procHits++
-		default:
+		}
+	} else if kind != "talent_dodge" {
+		o.healRolls++
+		if hit {
 			o.healHits++
 		}
 	}
@@ -1005,7 +995,7 @@ func (o *operator) heal(amount float64) float64 {
 	return got
 }
 
-// grantTalentDodge 授出/续期一份**限时物理闪避**（天赋「烟雾加装」）。
+// grantTalentDodge 授出/续期一份**限时闪避**（天赋「烟雾加装」）。
 //
 // 两处口径：
 //   - **取 max 续期**，不覆盖：与 `sluggishTimer` / `regenLeft` / `shieldTimer`
@@ -1017,9 +1007,9 @@ func (o *operator) grantTalentDodge(prob, seconds float64) {
 		return
 	}
 	if o.dodgeGrantLeft <= 0 {
-		o.dodgeGrantPhys = 0
+		o.dodgeGrantProb = 0
 	}
-	o.dodgeGrantPhys = math.Max(o.dodgeGrantPhys, prob)
+	o.dodgeGrantProb = math.Max(o.dodgeGrantProb, prob)
 	o.dodgeGrantLeft = math.Max(o.dodgeGrantLeft, seconds)
 }
 
@@ -1028,18 +1018,16 @@ func (o *operator) grantTalentDodge(prob, seconds float64) {
 //
 // 位置的理由：本帧刚授出的那一份，本帧敌方出手（帧序 7）**就该吃得上**——
 // 放到帧末递减会让「刚治完就被打」的那一下就白挂。
-//
-// ⚠ 它**不是**「只是记个数」：`dodgeGrantLeft > 0` 时 `dodgeVs` 才会把那份闪避
-// 算进去（`skill.go`）。递减漏了会让闪避一旦授出就永远不退——症状是后半场
-// 承伤莫名偏低，而看起来「闪避机制是通的」。
 func talentTick(ops []*operator, dt float64) {
 	for _, op := range ops {
 		if op.dodgeGrantLeft <= 0 {
 			continue
 		}
-		op.dodgeGrantLeft = math.Max(0, op.dodgeGrantLeft-dt)
-		if op.dodgeGrantLeft <= 0 {
-			op.dodgeGrantPhys = 0
+		op.dodgeGrantLeft -= dt
+		// Repeated 1/30 s ticks can leave a sub-nanosecond residue at expiry.
+		if op.dodgeGrantLeft <= 1e-9 {
+			op.dodgeGrantLeft = 0
+			op.dodgeGrantProb = 0
 		}
 	}
 }
@@ -1753,7 +1741,7 @@ func runSimContext(cancelCtx context.Context, spec *Spec) (*Verdict, error) {
 			// 上一局的余量带过来会让这一局开场就多打几十轮加成。
 			op.powerAttackLeft = 0
 			op.dodgeGrantLeft = 0
-			op.dodgeGrantPhys = 0
+			op.dodgeGrantProb = 0
 			if sk := op.spec.Skill; sk != nil && !sk.Passive {
 				op.sp = sk.InitSP
 			}
@@ -4177,16 +4165,6 @@ func operatorsAttackMode(ops []*operator, enemies []*enemy, dt, t float64, spec 
 					trace("%8.4f %s 治疗 %s +%.0f（%.0f/%.0f）",
 						t, op.spec.Name, ally.spec.Name, got, ally.hp, ally.spec.MaxHP)
 				}
-				//: 天赋「烟雾加装」（斑点）：治疗友方单位后，**为它**挂一份限时物理闪避。
-				if op.spec.TalentDodgeOnHeal > 0 {
-					ally.grantTalentDodge(op.spec.TalentDodgeOnHeal,
-						op.spec.TalentDodgeSeconds)
-					if traceOn {
-						trace("TALDODGE t=%.4f op=%s target=%s prob=%.6f sec=%.4f",
-							t, op.spec.Name, ally.spec.Name,
-							op.spec.TalentDodgeOnHeal, op.spec.TalentDodgeSeconds)
-					}
-				}
 			}
 			//: 额外那一名：**精确事件**（V-2 裁定后）。抽中了就按**整份治疗量**
 			//: 治一名（不是 `p × 治疗量`），没抽中就没有这一笔。
@@ -4203,10 +4181,6 @@ func operatorsAttackMode(ops []*operator, enemies []*enemy, dt, t float64, spec 
 						T: t, Kind: "talent_extra_heal",
 						Who: op.spec.Name + " → " + extraHeal.spec.Name,
 					})
-				}
-				if op.spec.TalentDodgeOnHeal > 0 {
-					extraHeal.grantTalentDodge(op.spec.TalentDodgeOnHeal,
-						op.spec.TalentDodgeSeconds)
 				}
 			}
 			// 出手回报照算（原版把这一句放在出手之后、与打伤害同路）。
@@ -5395,7 +5369,7 @@ func resolveEnemyAttackHits(
 	// (10×充能层数)%的无途径法术普通伤害」（原版 3447-3465）。
 	//
 	// 「无途径」= 不受攻击方式/途径影响，所以这里独立结算：攻击力 × 比例
-	// × 层数，**按法术算**（吃目标法抗），并同样吃闪避期望。
+	// × 层数，**按法术算**（吃目标法抗），独立判定天赋闪避。
 	// ⚠ 它是**附加**在普攻上的，不是替代——上面那次已经结算完了。
 	if rebornBonus > 0.0 && op.alive() {
 		extra := resolveDamage(rebornBonus, "MAGIC", 1.0, op.defense(), op.res(),
@@ -6137,11 +6111,49 @@ func (o *operator) take(amount float64) float64 {
 	return o.takeWithMeta(amount, "", nil, 0)
 }
 
+// Roll once per eligible hit. Independent sources multiply the chances of taking damage.
+func (o *operator) rollTalentDodge(dmgType string) bool {
+	var p float64
+	switch dmgType {
+	case "PHYSICAL":
+		p = o.spec.TalentDodgePhys
+	case "MAGIC", "ARTS":
+		p = o.spec.TalentDodgeArts
+	default:
+		return false
+	}
+	if o.dodgeGrantLeft > 0 {
+		p = math.Max(0, p)
+		p += (1 - p) * o.dodgeGrantProb
+	}
+	if p <= 0 {
+		return false
+	}
+	var t float64
+	var v *Verdict
+	if o.sim != nil {
+		v = o.sim.verdict
+		if o.sim.time != nil {
+			t = *o.sim.time
+		}
+	}
+	if !o.probChance(p, "talent_dodge", t, v) {
+		return false
+	}
+	if v != nil {
+		v.Events = append(v.Events, Event{T: t, Kind: "talent_dodge", Who: o.spec.Name})
+	}
+	return true
+}
+
 func (o *operator) takeWithMeta(amount float64, dmgType string, srcOp *operator, fromSkillSlot int) float64 {
 	if o.dozeTimer > 0 {
 		return 0
 	}
 	amount = math.Max(0, amount)
+	if amount > 0 && o.rollTalentDodge(dmgType) {
+		return 0
+	}
 	// 隐德来希（char_4010_etlchi）充盈天赋：触发后获得物理伤害减免
 	if o.spec.CharID == "char_4010_etlchi" && o.entelechiaLowHPTrigger {
 		resist := 0.1
@@ -6479,17 +6491,7 @@ func blessingTick(ops []*operator, enemies []*enemy, t float64, verdict *Verdict
 //
 // 物理 `max(atk - def, atk × 5%)`；法术 `max(atk × (1 - res/100), atk × 5%)`，
 // 但 `res >= 100` 是**免疫**，保底不覆盖它；真实伤害就是 `atk`。
-// 闪避在最小版本里没有（会走 `unsupported`）。
-// resolveDamage 是原版 `damage.py::resolve_damage` 的那一路（`sim.py` 到处在用）。
-//
-// 次序照原文：先算防御/法抗，**再**按伤害类型折闪避（真实伤害两类都不吃闪避）。
-// `dodge` 是受击方针对这个伤害类型的闪避比例（0.6 = 削掉 60%）——原版把它当期望值
-// 线性折进去，Go 侧同样不掷骰。
-//
-// ⚠ 早先这个函数**没有闪避参数**，而原版的三条打人路（敌方普攻 3442、敌方技能
-// 3536/3544、我方打敌方 3921）**都**在传闪避。24 例对拍语料里的干员恰好都没有
-// 闪避，所以一直没暴露：那不是"两边一致"，是"这一路上两边都没走到"。
-// 库里目前唯一带常驻闪避的是星熊的「战术装甲」（`DAMAGE_BLOCK_TALENTS` 只有它）。
+// 此处只处理原有的技能与专属处理器闪避。干员天赋在 takeWithMeta 逐段抽样。
 func resolveDamage(atk float64, damageType string, scale, defense, res,
 	dodge float64) float64 {
 	raw := atk * scale
