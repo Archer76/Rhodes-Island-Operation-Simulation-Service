@@ -897,9 +897,18 @@ func SolveWithProgress(level, path string, q SolveQuery, notify func(progress.Sn
 			}
 			seeds = append(seeds, bs)
 		}
+		// Beam 提前完成时将省下的总墙钟预算结转给 LNS（上限 90s），避免 2★ 临门一脚因预算过早截止
+		effectiveLNSBudget := lnsWallBudget
+		totalWallBudget := beamWallBudget + lnsWallBudget
+		if remainingTotal := totalWallBudget - time.Since(started); remainingTotal > effectiveLNSBudget {
+			effectiveLNSBudget = remainingTotal
+			if effectiveLNSBudget > 90*time.Second {
+				effectiveLNSBudget = 90 * time.Second
+			}
+		}
 		emit("refining", "静态挂机未达三星，尝试 v5 递增 LNS（顺序重排/1-opt/手动技能轴/撤退再部署）...")
 		if refined, extraEvals, label := refineWithV5LNSWithBudget(
-			context.Background(), st, seeds, baseCands, fallbackCands, roles, altSkills, allyPool, leakIdx, respawnByOp, roster, minOps, maxOps, lnsWallBudget,
+			context.Background(), st, seeds, baseCands, fallbackCands, roles, altSkills, allyPool, leakIdx, respawnByOp, roster, minOps, maxOps, effectiveLNSBudget,
 			func(ctx context.Context, p core.PlayPlan) (*core.PlayPlan, *Verdict, string, error) {
 				return evalPlanWithInputsContext(ctx, level, path, q, st, p, inputs)
 			},

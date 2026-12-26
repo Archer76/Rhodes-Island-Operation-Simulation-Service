@@ -1185,3 +1185,108 @@ func TestExpandDepthStatesV5_FrontInsertsBeforeUndeployedTail(t *testing.T) {
 		t.Fatalf("expected low-cost candidate front-inserted before undeployed tail, got %d states", len(states))
 	}
 }
+
+func TestBuildLeakIntercept_FullRosterSwapFrontInsert(t *testing.T) {
+	st := &Stage{LevelID: "test_full_swap", Options: StageOptions{MaxLifePoint: 3}}
+	vg := CandidateRow{Operator: "桃金娘", Position: [2]int{1, 1}, Direction: "Left", Skill: 1}
+	earlyDead := CandidateRow{Operator: "早死位", Position: [2]int{3, 4}, Direction: "Left", Skill: 2}
+	lateOp := CandidateRow{Operator: "晚落地", Position: [2]int{8, 4}, Direction: "Right", Skill: 3}
+	blocker := CandidateRow{Operator: "风笛", Position: [2]int{3, 3}, Direction: "Left", Skill: 2}
+	roles := map[string]opRoleInfo{
+		"桃金娘": {IsVanguard: true, IsFlagBearer: true, DeployCost: 10},
+		"早死位": {Profession: "MEDIC", DeployCost: 19},
+		"晚落地": {Profession: "CASTER", DeployCost: 24},
+		"风笛":  {Profession: "PIONEER", IsMelee: true, DeployCost: 13},
+	}
+	idx := &leakRouteIndex{
+		initialCost:      10,
+		initialMaxCost:   20,
+		costIncreaseTime: 1,
+		byName: map[string][]leakEnemyRoute{
+			"寻路密探长": {{
+				enemyName:  "寻路密探长",
+				arriveTime: 57.0,
+				threat:     2.0,
+				cellDwell:  map[[2]int]float64{{3, 3}: 4.0},
+			}},
+		},
+		threatByName: map[string]float64{"寻路密探长": 2.0},
+		entries: []opLeakCoverEntry{
+			{cand: blocker, coverSet: map[[2]int]bool{{3, 3}: true}, isMelee: true, deployCost: 13},
+		},
+	}
+	seed := scoredState{
+		state: []CandidateRow{vg, earlyDead, lateOp},
+		v: &Verdict{
+			Life:       2,
+			Leaks:      1,
+			LeakEvents: [][3]any{{57.0, "寻路密探长", 1}},
+			Events: []Event{
+				{T: 0.0, Kind: "deploy", Who: "桃金娘"},
+				{T: 12.0, Kind: "deploy", Who: "早死位"},
+				{T: 30.0, Kind: "death", Who: "早死位"},
+				{T: 58.0, Kind: "deploy", Who: "晚落地"},
+			},
+		},
+	}
+	cands := buildLeakInterceptAndMedicCandidates(st, seed, roles, nil, idx, nil, 3, 8)
+	found := false
+	for _, c := range cands {
+		if len(c.state) == 3 && c.state[0].Operator == "桃金娘" && c.state[1].Operator == "风笛" && c.state[2].Operator == "晚落地" {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("expected full-roster swap-and-front-insert replacing earlyDead with 风笛, got %d candidates", len(cands))
+	}
+}
+
+func TestBuildLeakRouteFastDrop_BenchFastRedeploy(t *testing.T) {
+	st := &Stage{LevelID: "test_bench_drop", Options: StageOptions{MaxLifePoint: 3}}
+	vg := CandidateRow{Operator: "桃金娘", Position: [2]int{1, 1}, Direction: "Left", Skill: 1}
+	yato := CandidateRow{Operator: "麒麟R夜刀", Position: [2]int{3, 3}, Direction: "Left", Skill: 2}
+	roles := map[string]opRoleInfo{
+		"桃金娘":   {IsVanguard: true, IsFlagBearer: true, DeployCost: 10},
+		"麒麟R夜刀": {Profession: "SPECIAL", IsMelee: true, DeployCost: 10},
+	}
+	idx := &leakRouteIndex{
+		initialCost:      10,
+		initialMaxCost:   20,
+		costIncreaseTime: 1,
+		byName: map[string][]leakEnemyRoute{
+			"寻路密探长": {{
+				enemyName:  "寻路密探长",
+				arriveTime: 57.0,
+				threat:     2.0,
+				cellDwell:  map[[2]int]float64{{3, 3}: 4.0},
+			}},
+		},
+		threatByName: map[string]float64{"寻路密探长": 2.0},
+		entries: []opLeakCoverEntry{
+			{cand: yato, coverSet: map[[2]int]bool{{3, 3}: true}, isMelee: true, deployCost: 10},
+		},
+	}
+	seed := scoredState{
+		state: []CandidateRow{vg},
+		v: &Verdict{
+			Life:       2,
+			Leaks:      1,
+			LeakEvents: [][3]any{{57.0, "寻路密探长", 1}},
+			Events:     []Event{{T: 0.0, Kind: "deploy", Who: "桃金娘"}},
+		},
+	}
+	cands := buildLeakRouteFastDropCandidates(st, seed, roles, idx, map[string]float64{"桃金娘": 70, "麒麟R夜刀": 18}, nil, 4, 8)
+	found := false
+	for _, c := range cands {
+		for _, d := range c.plan.Deploys {
+			if d.Operator == "麒麟R夜刀" && d.Time != nil && *d.Time > 35.0 && *d.Time < 55.0 {
+				found = true
+				break
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("expected timed bench fast-redeploy drop for 麒麟R夜刀, got %d candidates", len(cands))
+	}
+}

@@ -222,6 +222,7 @@ func buildLeakRouteFastDropCandidates(
 	leakIdx *leakRouteIndex,
 	respawnByOp map[string]float64,
 	roster *core.RosterRead,
+	maxOps int,
 	maxOut int,
 ) []tacticalCandidate {
 	if seed.v == nil || seed.v.Leaks == 0 || leakIdx == nil || len(seed.state) == 0 || maxOut <= 0 {
@@ -291,6 +292,46 @@ func buildLeakRouteFastDropCandidates(
 			label := fmt.Sprintf("空降拦截 %s@%.1fs->%v", c.Operator, redeployT, drop.Position)
 			p.Title = fmt.Sprintf("%d 人（%s）", len(seed.state), label)
 			out = append(out, tacticalCandidate{label: label, state: seed.state, plan: p})
+		}
+	}
+	// 2) 若仍有空编且替补席存在未上场快活（再部署 <= 25s），直接生成绕过费用队列卡顿的定时空降拦截候选
+	if len(out) < maxOut && len(seed.state) < maxOps {
+		usedOp := make(map[string]bool, len(seed.state))
+		for _, c := range seed.state {
+			usedOp[c.Operator] = true
+		}
+		for opName, respawn := range respawnByOp {
+			if len(out) >= maxOut {
+				break
+			}
+			if usedOp[opName] || respawn <= 0 || respawn > 25.0 {
+				continue
+			}
+			drops := leakIdx.findInterceptCandidates(seed, roles, nil, usedPos, opName, 2, 2)
+			for _, drop := range drops {
+				if len(out) >= maxOut {
+					break
+				}
+				for _, offset := range []float64{16.0, 9.0} {
+					if len(out) >= maxOut {
+						break
+					}
+					dropT := leakTime - offset
+					if dropT < 4.0 {
+						continue
+					}
+					dropT = math.Round(dropT*10) / 10
+					p := clonePlan(basePlan)
+					tCopy := dropT
+					p.Deploys = append(p.Deploys, deployOrderFromCand(drop, byName, &tCopy))
+					nextState := make([]CandidateRow, 0, len(seed.state)+1)
+					nextState = append(nextState, seed.state...)
+					nextState = append(nextState, drop)
+					label := fmt.Sprintf("替补快活空降 %s@%.1fs->%v", opName, dropT, drop.Position)
+					p.Title = fmt.Sprintf("%d 人（%s）", len(nextState), label)
+					out = append(out, tacticalCandidate{label: label, state: nextState, plan: p})
+				}
+			}
 		}
 	}
 	return out

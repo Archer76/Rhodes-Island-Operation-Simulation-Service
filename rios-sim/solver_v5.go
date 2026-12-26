@@ -2001,6 +2001,29 @@ func buildOpAndSkillSwapCandidates(
 			copy(next, seed.state)
 			next[ti] = bc
 			push(next, fmt.Sprintf("换人 %s->%s@%v", oldOp, bc.Operator, bc.Position))
+			// 若存在漏怪且被替换槽位部署晚于首漏，尝试将替补拦截位同步前移至首漏前
+			if seed.v.Leaks > 0 && len(out) < maxOut {
+				leakTime, _ := firstLeakInfo(seed.v)
+				oldT, oldDep := facts.deployTime[oldOp]
+				if leakTime > 0 && (!oldDep || oldT >= leakTime-10.0) {
+					frontAt := 0
+					if n > 1 && roles[seed.state[0].Operator].IsVanguard {
+						frontAt = 1
+					}
+					if ti > frontAt {
+						frontNext := make([]CandidateRow, 0, n)
+						frontNext = append(frontNext, seed.state[:frontAt]...)
+						frontNext = append(frontNext, bc)
+						for j := frontAt; j < n; j++ {
+							if j == ti {
+								continue
+							}
+							frontNext = append(frontNext, seed.state[j])
+						}
+						push(frontNext, fmt.Sprintf("换人前插 %s->%s@%v", oldOp, bc.Operator, bc.Position))
+					}
+				}
+			}
 		}
 	}
 	return out
@@ -2096,7 +2119,7 @@ func buildLeakInterceptAndMedicCandidates(
 	maxOps int,
 	maxOut int,
 ) []tacticalCandidate {
-	if st == nil || seed.v == nil || seed.v.Leaks == 0 || leakIdx == nil || len(seed.state) >= maxOps {
+	if st == nil || seed.v == nil || seed.v.Leaks == 0 || leakIdx == nil || maxOps <= 0 {
 		return nil
 	}
 	if maxOut <= 0 {
@@ -2209,6 +2232,69 @@ func buildLeakInterceptAndMedicCandidates(
 				push(next, fmt.Sprintf("补位拦截 %s@%v", ic.Operator, ic.Position))
 			}
 		}
+	} else if len(seed.state) >= maxOps && len(seed.state) >= 2 {
+		// 3) 满编时的置换前插（Swap-and-Front-Insert）：
+		//    淘汰 1 名早死废位（落地 <=25s 阵亡）或排在首漏后的最末非先锋位，将拦截位插到首漏前槽位。
+		facts := extractVerdictFacts(seed.v)
+		victimIdxs := make([]int, 0, 2)
+		for i, c := range seed.state {
+			if roles[c.Operator].IsVanguard {
+				continue
+			}
+			if dt, died := facts.deathTime[c.Operator]; died {
+				if depT, ok := facts.deployTime[c.Operator]; ok && dt-depT <= 25.0 {
+					victimIdxs = append(victimIdxs, i)
+					break
+				}
+			}
+		}
+		for i := len(seed.state) - 1; i >= 1; i-- {
+			if roles[seed.state[i].Operator].IsVanguard {
+				continue
+			}
+			dt, dep := facts.deployTime[seed.state[i].Operator]
+			if !dep || leakTime <= 0 || dt >= leakTime-5.0 {
+				dup := false
+				for _, v := range victimIdxs {
+					if v == i {
+						dup = true
+						break
+					}
+				}
+				if !dup {
+					victimIdxs = append(victimIdxs, i)
+					break
+				}
+			}
+		}
+		for _, vi := range victimIdxs {
+			if len(out) >= maxOut {
+				break
+			}
+			reduced := make([]CandidateRow, 0, len(seed.state)-1)
+			reduced = append(reduced, seed.state[:vi]...)
+			reduced = append(reduced, seed.state[vi+1:]...)
+			at := 0
+			if len(insertSlots) > 0 {
+				at = insertSlots[0]
+				if vi < at {
+					at--
+				}
+				if at > len(reduced) {
+					at = len(reduced)
+				}
+			}
+			for _, ic := range interceptors {
+				if len(out) >= maxOut {
+					break
+				}
+				next := make([]CandidateRow, 0, len(seed.state))
+				next = append(next, reduced[:at]...)
+				next = append(next, ic)
+				next = append(next, reduced[at:]...)
+				push(next, fmt.Sprintf("满编置换拦截 -%s +%s@%v", seed.state[vi].Operator, ic.Operator, ic.Position))
+			}
+		}
 	}
 	return out
 }
@@ -2259,14 +2345,14 @@ func (pool *lnsBatch) addSeed(st *Stage, sd scoredState, baseCands, fallbackCand
 	if len(sd.state) < pool.maxOps {
 		pool.add(q.save, buildMedicRescueCandidates(st, sd, allyPool, roles, roster))
 	}
-	if sd.v != nil && sd.v.Leaks > 0 && len(sd.state) < pool.maxOps {
+	if sd.v != nil && sd.v.Leaks > 0 {
 		pool.add(q.intercept, buildLeakInterceptAndMedicCandidates(st, sd, roles, allyPool, leakIdx, roster, pool.maxOps, pool.limit))
 	}
 	pool.add(q.order, buildOrderSwapCandidates(st, sd, roles, roster, pool.limit))
 	pool.add(q.swap, buildOpAndSkillSwapCandidates(st, sd, baseCands, roles, altSkills, allyPool, leakIdx, roster, pool.limit))
 	pool.add(q.opt, buildOneOptLNSCandidates(st, sd, baseCands, fallbackCands, roles, altSkills, allyPool, leakIdx, roster, pool.limit))
 	pool.add(q.burst, buildCoordinatedBurstAndHealSkillCandidates(st, sd, roles, roster, pool.limit))
-	pool.add(q.fastDrop, buildLeakRouteFastDropCandidates(st, sd, roles, leakIdx, respawnByOp, roster, pool.limit))
+	pool.add(q.fastDrop, buildLeakRouteFastDropCandidates(st, sd, roles, leakIdx, respawnByOp, roster, pool.maxOps, pool.limit))
 	pool.add(q.save, buildCrisisRetreatSaveCandidates(st, sd, roles, allyPool, respawnByOp, roster, pool.limit))
 	pool.add(q.skill, buildManualSkillTimingCandidates(st, sd, roles, roster, pool.limit))
 	pool.add(q.tactical, buildTacticalRefinements(st, sd, baseCands, fallbackCands, roles, respawnByOp, roster, pool.limit))
@@ -2474,10 +2560,16 @@ func refineWithV5LNSWithBudget(
 				if starsOf(r.v) == 3 {
 					cancel()
 				}
-			} else if !finishOnly && best.v != nil && best.v.Life == 0 && best.v.Leaks > 0 {
+			} else if !finishOnly && best.v != nil && best.v.Leaks > 0 {
 				candFirstLeak, _ := firstLeakInfo(sc.v)
+				delayThresh := 8.0
+				if best.v.Life > 0 {
+					// 临门一脚（2★/1★ 仅差 1~2 漏）：推迟首漏 >=4s 或降漏（哪怕暂未获胜）也作为跳板种子
+					delayThresh = 4.0
+				}
 				isBreakthrough := sc.v.Leaks < best.v.Leaks ||
-					(sc.v.Leaks <= best.v.Leaks && bestFirstLeak > 0 && candFirstLeak >= bestFirstLeak+8.0)
+					(bestFirstLeak > 0 && candFirstLeak >= bestFirstLeak+delayThresh &&
+						(best.v.Life > 0 || sc.v.Leaks <= best.v.Leaks))
 				if isBreakthrough && !usedBreakthroughSigs[sigOf(sc)] {
 					if !hasBreakthrough ||
 						sc.v.Leaks < bestBreakthrough.v.Leaks ||
@@ -2499,10 +2591,11 @@ func refineWithV5LNSWithBudget(
 			break
 		}
 		if !improved {
-			if hasBreakthrough && breakthroughUsed < maxBreakthroughHops && best.v != nil && best.v.Life == 0 && best.v.Leaks > 0 {
+			if hasBreakthrough && breakthroughUsed < maxBreakthroughHops && best.v != nil && best.v.Leaks > 0 {
 				breakthroughUsed++
 				usedBreakthroughSigs[sigOf(bestBreakthrough)] = true
-				if time.Since(roundStart) >= slowRoundThreshold {
+				nearThreeStar := best.v.Life > 0 && best.v.Leaks <= 2
+				if !nearThreeStar && time.Since(roundStart) >= slowRoundThreshold {
 					maxPerRound = slowPerRound
 				}
 				curSeeds = []scoredState{bestBreakthrough, best}
