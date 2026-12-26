@@ -147,6 +147,50 @@ func TestVictoriaCh12_SpyRevealAndPostRevealBonuses(t *testing.T) {
 	}
 }
 
+func TestVictoriaCh12_UnrevealedSpyImmuneToColdFreezeAndTargeting(t *testing.T) {
+	hook := victoriaCh12BattleHook{}
+	ctx := &simCtx{verdict: &Verdict{}}
+	hook.OnBattleStart(ctx, nil)
+	e := &enemy{
+		spec: SpawnSpec{EnemyID: victoriaCh12Wdnjd2, Name: "寻路密探长", HP: 6500, ATK: 500, MoveSpeed: 0.65},
+		hp:   6500,
+		sim:  ctx,
+	}
+	op := &operator{spec: OperatorSpec{Name: "重装", MaxHP: 4000}, hp: 4000, sim: ctx}
+	enemies := []*enemy{e}
+	ctx.enemies = &enemies
+	hook.OnEnemyInit(e)
+
+	if !e.disguisedNeutral {
+		t.Fatalf("expected unrevealed spy to have disguisedNeutral=true")
+	}
+	if enemySelectableByOperator(e, selAbility) {
+		t.Fatalf("expected unrevealed spy not selectable by operator")
+	}
+	e.applyCold(5.0, true)
+	e.applyFreeze(5.0, true)
+	ctx.SetEnemyFrozen(0, true)
+	if e.coldTimer > 0 || e.freezeTimer > 0 || e.frozenSnow {
+		t.Fatalf("expected unrevealed spy immune to cold/freeze/snow freeze, got cold=%v freeze=%v snow=%v",
+			e.coldTimer, e.freezeTimer, e.frozenSnow)
+	}
+
+	// Reveal via blocking
+	e.blockedBy = op
+	hook.TickEnemies(ctx, 0.1, 1.0)
+	if e.disguisedNeutral {
+		t.Fatalf("expected revealed spy to clear disguisedNeutral")
+	}
+	if !enemySelectableByOperator(e, selAbility) {
+		t.Fatalf("expected revealed blocked spy selectable")
+	}
+	e.applyCold(3.0, true)
+	ctx.SetEnemyFrozen(0, true)
+	if e.coldTimer <= 0 || !e.frozenSnow {
+		t.Fatalf("expected revealed spy susceptible to cold/snow freeze")
+	}
+}
+
 func TestVictoriaCh12_WdexgAmmoAndCostDrain(t *testing.T) {
 	hook := victoriaCh12BattleHook{}
 	for _, tc := range []struct {

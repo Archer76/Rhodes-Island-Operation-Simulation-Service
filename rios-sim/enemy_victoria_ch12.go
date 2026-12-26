@@ -254,6 +254,7 @@ func victoriaCh12RevealSpy(ctx *simCtx, e *enemy, st *victoriaCh12EnemyState, t 
 	st.SpyUnrevealed = false
 	st.SpyRevealed = true
 	e.invincible = false
+	e.disguisedNeutral = false
 	switch {
 	case isVictoriaCh12Wdnjd(e.spec.EnemyID):
 		st.EnhancedAttackReady = true
@@ -493,6 +494,7 @@ func (victoriaCh12BattleHook) OnEnemyInit(e *enemy) {
 	switch {
 	case isVictoriaCh12Spy(id):
 		e.invincible = true
+		e.disguisedNeutral = true
 	case isVictoriaCh12Wdsdw(id):
 		e.spec.Unblockable = true
 		if e.spec.TauntLevel == 0 {

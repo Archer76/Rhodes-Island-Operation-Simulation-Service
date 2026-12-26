@@ -707,6 +707,7 @@ func (mainVictoriaBattleHook) OnEnemyInit(e *enemy) {
 		})
 	case strings.HasPrefix(id, "enemy_1314_") || strings.HasPrefix(id, "enemy_1315_") || strings.HasPrefix(id, "enemy_1316_"):
 		e.invincible = true
+		e.disguisedNeutral = true
 		setEnemyActState(e, mainVictoriaID, &victoriaEnemyState{
 			Kind:       "spy",
 			Unrevealed: true,
@@ -725,6 +726,7 @@ func (mainVictoriaBattleHook) OnEnemyInit(e *enemy) {
 		if cs.Cfg.Chapter == 12 && !isFrag {
 			st.Unrevealed = true
 			e.invincible = true
+			e.disguisedNeutral = true
 		}
 		setEnemyActState(e, mainVictoriaID, st)
 	case strings.HasPrefix(id, "enemy_1540_wdncr") || strings.HasPrefix(id, "enemy_1541_wdslms"):
@@ -1545,10 +1547,11 @@ func (mainVictoriaBattleHook) TickEnemies(ctx *simCtx, dt, t float64) {
 			continue
 		}
 
-		// Ch 12 密探 / 变形者集群：被阻挡后解除隐匿无敌
+		// Ch 12 密探 / 变形者集群：被阻挡后解除伪装中立与隐匿无敌
 		if st.Unrevealed && e.blockedBy != nil {
 			st.Unrevealed = false
 			e.invincible = false
+			e.disguisedNeutral = false
 			if ctx.verdict != nil {
 				ctx.verdict.Events = append(ctx.verdict.Events, Event{T: t, Kind: "victoria_spy_revealed", Who: e.spec.Name})
 			}

@@ -114,6 +114,10 @@ type enemy struct {
 	//: 起步、激活时由机制关掉）。
 	invincible bool
 
+	//: 第 12 章伪装成平民的未显形单位（密探 / 变形者集群）：身份确认前视作中立平民，
+	//: 不可被我方干员索敌，且免疫寒冷/冻结/积雪冻结等控制；但仍可被地面干员阻挡核查以显形。
+	disguisedNeutral bool
+
 	attackTimer float64
 	attackClock timing.Accumulator
 	attackPause float64
@@ -2965,6 +2969,10 @@ func (c *simCtx) IsGoalCell(cell [2]int) bool {
 // `freezeTimer` 是计时器那一半。读的地方一律用 `e.frozen()`（复合）。
 func (c *simCtx) SetEnemyFrozen(index int, on bool) {
 	if e := c.enemyAt(index); e != nil {
+		if on && (e.isNeutralAlly() || e.disguisedNeutral) {
+			e.frozenSnow = false
+			return
+		}
 		e.frozenSnow = on
 	}
 }
@@ -4914,7 +4922,7 @@ func pickTargets(op *operator, enemies []*enemy, n int, t float64) []*enemy {
 	}
 	inRange := make([]*enemy, 0, 8)
 	for _, e := range enemies {
-		if e.hp <= 0 || e.leaked || e.offMap || e.isNeutralAlly() {
+		if e.hp <= 0 || e.leaked || e.offMap || e.isNeutralAlly() || e.disguisedNeutral {
 			continue
 		}
 		if op.spec.CharID == juCharID && e.juWound != nil {
@@ -5085,7 +5093,7 @@ func namesOp(list []*operator) []string {
 func inRangeOf(op *operator, enemies []*enemy) []*enemy {
 	out := make([]*enemy, 0, 8)
 	for _, e := range enemies {
-		if e.hp <= 0 || e.leaked || e.offMap || e.isNeutralAlly() {
+		if e.hp <= 0 || e.leaked || e.offMap || e.isNeutralAlly() || e.disguisedNeutral {
 			continue
 		}
 		cell := [2]int{int(math.RoundToEven(e.position[0])), int(math.RoundToEven(e.position[1]))}
@@ -5974,7 +5982,7 @@ func (e *enemy) friendlyFrozen() bool {
 // 这是一条**假设**，不是查到的定论，已登记进 `docs/uncertainties.md`
 // （键：`寒冷转冻结后的时长`）。要改成别的口径，只改这一处。
 func (e *enemy) applyCold(secs float64, friendly bool) {
-	if secs <= 0 {
+	if secs <= 0 || e.isNeutralAlly() || e.disguisedNeutral {
 		return
 	}
 	if e.coldTimer > 0 {
@@ -5988,7 +5996,7 @@ func (e *enemy) applyCold(secs float64, friendly bool) {
 // applyFreeze 施加【冻结】秒数。取较大值与既有那条来源（圣山的祝福 `blessingTick`）
 // 同款，免得"后到的短冻结把先到的长冻结顶掉"。
 func (e *enemy) applyFreeze(secs float64, friendly bool) {
-	if secs <= 0 {
+	if secs <= 0 || e.isNeutralAlly() || e.disguisedNeutral {
 		return
 	}
 	// 生效的是"剩得更久的那一笔"，所以来源形别也跟着那一笔走：
