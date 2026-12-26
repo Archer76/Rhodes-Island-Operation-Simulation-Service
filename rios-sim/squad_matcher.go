@@ -92,8 +92,9 @@ type matcherCharMeta struct {
 	Phases []struct {
 		AttributesKeyFrames []struct {
 			Data struct {
-				Cost int     `json:"cost"`
-				ATK  float64 `json:"atk"`
+				Cost     int     `json:"cost"`
+				ATK      float64 `json:"atk"`
+				BlockCnt int     `json:"blockCnt"`
 			} `json:"data"`
 		} `json:"attributesKeyFrames"`
 	} `json:"phases"`
@@ -432,11 +433,22 @@ type scoredRosterOp struct {
 	entry           core.RosterEntry
 	meta            matcherCharMeta
 	cost            int
+	block           int
 	stars           int
 	power           float64
 	globalSkillSlot int
 	tags            map[string]bool
 	skillText       string
+}
+
+func (m matcherCharMeta) maxBlock() int {
+	for i := len(m.Phases) - 1; i >= 0; i-- {
+		kfs := m.Phases[i].AttributesKeyFrames
+		if len(kfs) > 0 && kfs[len(kfs)-1].Data.BlockCnt > 0 {
+			return kfs[len(kfs)-1].Data.BlockCnt
+		}
+	}
+	return 0
 }
 
 func buildRosterCandidatesForMatcher(roster *core.RosterRead) []scoredRosterOp {
@@ -461,6 +473,7 @@ func buildRosterCandidatesForMatcher(roster *core.RosterRead) []scoredRosterOp {
 		}
 		stars := meta.rarityStars()
 		cost := meta.maxCost()
+		block := meta.maxBlock()
 		// 跳过明显未练的低星干员
 		if stars < 4 && entry.Elite == 0 && entry.Level < 20 {
 			continue
@@ -604,6 +617,7 @@ func buildRosterCandidatesForMatcher(roster *core.RosterRead) []scoredRosterOp {
 			entry:           entry,
 			meta:            meta,
 			cost:            cost,
+			block:           block,
 			stars:           stars,
 			power:           power,
 			globalSkillSlot: gSlot,
@@ -818,7 +832,11 @@ func MatchSquadForStage(st *Stage, inputs *buildInputs, roster *core.RosterRead,
 				bonus += 40.0
 			}
 			if (prof.HasSpyDisguise || prof.MaxCost <= 35) && c.tags["melee"] && c.tags["vanguard_combat"] {
-				bonus += 45.0
+				if prof.MaxCost > 0 && float64(c.cost) <= prof.MaxCost {
+					bonus += 90.0
+				} else {
+					bonus += 45.0
+				}
 			}
 			return c.power + bonus - float64(c.cost)*1.5, true
 		})
@@ -943,9 +961,67 @@ func MatchSquadForStage(st *Stage, inputs *buildInputs, roster *core.RosterRead,
 			}
 			if prof.MaxCost <= 35 {
 				bonus -= float64(c.cost) * 1.5
+				if prof.MaxCost > 0 && float64(c.cost) > prof.MaxCost {
+					bonus -= 45.0
+				}
 			}
 			return c.power + bonus, true
 		})
+	}
+
+	// 锁费/密探关卡：若当前已选队伍中没有可在初始费用上限内落地的持久地面阻挡位（block>=2），
+	// 补充一名 cost <= prof.MaxCost 的高练度近战阻挡干员，避免开局被费用上限卡死。
+	if (prof.MaxCost > 0 && prof.MaxCost <= 35) || prof.HasSpyDisguise {
+		capCost := int(prof.MaxCost)
+		if capCost <= 0 {
+			capCost = 20
+		}
+		blockByOp := make(map[string]int, len(cands))
+		for _, c := range cands {
+			blockByOp[c.entry.Name] = c.block
+		}
+		hasLowCostBlocker := false
+		for _, pk := range res.Picks {
+			if pk.Cost > capCost || blockByOp[pk.Operator] < 2 {
+				continue
+			}
+			isMelee, isFlag, isFast := false, false, false
+			for _, tg := range pk.Tags {
+				switch tg {
+				case "melee":
+					isMelee = true
+				case "vanguard_dp":
+					isFlag = true
+				case "fast_redeploy":
+					isFast = true
+				}
+			}
+			if isMelee && !isFlag && !isFast {
+				hasLowCostBlocker = true
+				break
+			}
+		}
+		if !hasLowCostBlocker {
+			pickBest("low_cost_blocker", "锁费/鉴谍低费地面阻挡位", func(c scoredRosterOp) (float64, bool) {
+				if !c.tags["melee"] || c.tags["vanguard_dp"] || c.tags["fast_redeploy"] {
+					return 0, false
+				}
+				if c.block < 2 || c.cost > capCost {
+					return 0, false
+				}
+				// 跳过切替身后 0 阻挡的傀儡师，确保稳定拦截鉴谍
+				if strings.EqualFold(c.meta.SubProfessionID, "dollkeeper") {
+					return 0, false
+				}
+				bonus := 0.0
+				if c.tags["tank"] {
+					bonus += 35.0
+				} else if strings.EqualFold(c.meta.Profession, "WARRIOR") {
+					bonus += 20.0
+				}
+				return c.power + bonus - float64(c.cost)*1.0, true
+			})
+		}
 	}
 
 	// ---- 步骤 3：特化对策位（反隐 / 密探快活） ----

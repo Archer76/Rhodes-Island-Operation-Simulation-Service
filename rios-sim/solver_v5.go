@@ -275,7 +275,23 @@ type leakRouteIndex struct {
 	threatByID       map[string]float64
 	entries          []opLeakCoverEntry
 	initialCost      float64
+	initialMaxCost   float64
 	costIncreaseTime float64
+}
+
+func stageInitialCostCap(st *Stage) float64 {
+	if st == nil {
+		return 99
+	}
+	mc := st.Options.MaxCost
+	if mc <= 0 {
+		mc = 99
+	}
+	lid := strings.ToLower(st.LevelID)
+	if (strings.Contains(lid, "main_12") || strings.Contains(lid, "hard_12")) && mc > 35 {
+		mc = 20
+	}
+	return mc
 }
 
 // computeEnemyThreat 基于敌人官方真实属性计算客观威胁度（不硬编码具体敌人名）。
@@ -439,6 +455,7 @@ func buildLeakRouteIndex(
 		threatByName:     make(map[string]float64, 32),
 		threatByID:       make(map[string]float64, 32),
 		initialCost:      st.Options.InitialCost,
+		initialMaxCost:   stageInitialCostCap(st),
 		costIncreaseTime: st.Options.CostIncreaseTime,
 	}
 	if idx.costIncreaseTime <= 0 {
@@ -902,6 +919,13 @@ func (idx *leakRouteIndex) findInterceptCandidates(
 			score += 500.0
 		}
 		if e.deployCost > 0 {
+			if idx.initialMaxCost > 0 && idx.initialMaxCost <= 35 && leakTime < 75.0 {
+				if float64(e.deployCost) <= idx.initialMaxCost {
+					score += 140.0
+				} else {
+					score -= 110.0
+				}
+			}
 			if float64(e.deployCost) <= costBudget+2.0 {
 				score += 120.0
 				// 早期漏怪时更偏爱低费可快速落地的拦截位
@@ -1092,6 +1116,29 @@ func expandDepthStatesV5(
 						first = append(first, seed...)
 						pushState(first)
 					}
+				} else if leakTime >= 50.0 && len(seed) > 0 {
+					// 中后期漏怪：若队列中已有干员实际部署晚于 leakTime-12s 或未落地，
+					// 将拦截位前插至首个晚落地/未落地槽位之前（跳过第 0 位先锋），避免队尾追加来不及拦截。
+					facts := extractVerdictFacts(seedWrap.v)
+					firstLateIdx := -1
+					startIdx := 0
+					if roles[seed[0].Operator].IsVanguard {
+						startIdx = 1
+					}
+					for idxLate := startIdx; idxLate < len(seed); idxLate++ {
+						dt, dep := facts.deployTime[seed[idxLate].Operator]
+						if !dep || dt >= leakTime-12.0 {
+							firstLateIdx = idxLate
+							break
+						}
+					}
+					if firstLateIdx >= 0 && firstLateIdx < len(seed) {
+						front := make([]CandidateRow, 0, len(seed)+1)
+						front = append(front, seed[:firstLateIdx]...)
+						front = append(front, ic)
+						front = append(front, seed[firstLateIdx:]...)
+						pushState(front)
+					}
 				}
 			}
 		}
@@ -1226,6 +1273,41 @@ func buildOrderSwapCandidates(
 					pushPerm(fmt.Sprintf("防漏位 %s 前移至 #%d", opName, targetPos+1), perm)
 				}
 			}
+		}
+	}
+
+	// 2.6) 解除高费队列头阻塞（Head-of-Line Unblocking）：
+	// 若某高费干员因费用上限或卡费延迟部署（比前一位晚 >=20s 或本身未落地），
+	// 将排在其后的低费干员（优先医疗与近战阻挡）提前至其之前，防止整条部署队列被堵死。
+	if seed.v != nil && len(out) < maxOut {
+		facts := extractVerdictFacts(seed.v)
+		costCap := stageInitialCostCap(st)
+		prevT := 0.0
+		for blockIdx := 0; blockIdx < n && len(out) < maxOut; blockIdx++ {
+			bOp := seed.state[blockIdx].Operator
+			bCost := roles[bOp].DeployCost
+			bT, bDep := facts.deployTime[bOp]
+			isBlocker := (!bDep && bCost > 0) || (bDep && bT-prevT >= 20.0 && float64(bCost) > costCap)
+			if bDep {
+				prevT = bT
+			}
+			if !isBlocker {
+				continue
+			}
+			for j := blockIdx + 1; j < n && len(out) < maxOut; j++ {
+				jOp := seed.state[j].Operator
+				jCost := roles[jOp].DeployCost
+				if jCost <= 0 || jCost >= bCost {
+					continue
+				}
+				perm := make([]CandidateRow, 0, n)
+				perm = append(perm, seed.state[:blockIdx]...)
+				perm = append(perm, seed.state[j])
+				perm = append(perm, seed.state[blockIdx:j]...)
+				perm = append(perm, seed.state[j+1:]...)
+				pushPerm(fmt.Sprintf("去卡队 %s(%d费) 前置于 %s(%d费)", jOp, jCost, bOp, bCost), perm)
+			}
+			break
 		}
 	}
 

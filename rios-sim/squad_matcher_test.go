@@ -157,3 +157,30 @@ func TestMatcherLowCostBlockingVanguard(t *testing.T) {
 		t.Fatalf("openers=%v err=%v", got.Operators, err)
 	}
 }
+
+func TestMatcherLowCostBlockerUnderCostCap(t *testing.T) {
+	if _, err := loadCharTable(); err != nil {
+		t.Skip(err)
+	}
+	st := &Stage{LevelID: "hard_12-04", Code: "H12-4", Options: StageOptions{MaxCost: 20, InitialCost: 10, CostIncreaseTime: 1}}
+	roster := &core.RosterRead{Entries: []core.RosterEntry{
+		{Name: "桃金娘", CharID: "char_151_myrtle", Elite: 2, Level: 70},
+		{Name: "风笛", CharID: "char_222_bpipe", Elite: 2, Level: 90},
+		{Name: "星熊", CharID: "char_136_hsguma", Elite: 2, Level: 90},
+		{Name: "怒潮凛冬", CharID: "char_1051_headb2", Elite: 2, Level: 90},
+	}}
+	got, err := MatchSquadForStage(st, nil, roster, SquadMatchQuery{MaxSquad: 4})
+	if err != nil {
+		t.Fatalf("MatchSquadForStage err=%v", err)
+	}
+	found := false
+	for _, pk := range got.Picks {
+		if pk.Operator == "怒潮凛冬" && pk.Role == "low_cost_blocker" {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("expected low_cost_blocker 怒潮凛冬 under MaxCost=20 despite 1-block vanguard 风笛, got picks=%+v", got.Picks)
+	}
+}

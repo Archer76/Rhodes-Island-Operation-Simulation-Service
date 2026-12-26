@@ -875,3 +875,86 @@ func TestSelectDiverseBeamMedicPressure(t *testing.T) {
 		}
 	}
 }
+
+func TestExpandDepthStatesV5_LateLeakFrontInsertBeforeLateSlot(t *testing.T) {
+	vg := CandidateRow{Operator: "桃金娘", Position: [2]int{1, 1}, Direction: "Left", Skill: 1}
+	highCost := CandidateRow{Operator: "圣聆初雪", Position: [2]int{8, 4}, Direction: "Right", Skill: 3}
+	blocker := CandidateRow{Operator: "风笛", Position: [2]int{7, 2}, Direction: "Left", Skill: 3}
+
+	idx := &leakRouteIndex{
+		initialCost:      10,
+		initialMaxCost:   20,
+		costIncreaseTime: 1,
+		byName: map[string][]leakEnemyRoute{
+			"寻路密探长": {{
+				enemyName:  "寻路密探长",
+				arriveTime: 61.0,
+				threat:     2.0,
+				cellDwell:  map[[2]int]float64{{7, 2}: 4.0},
+			}},
+		},
+		threatByName: map[string]float64{"寻路密探长": 2.0},
+		entries: []opLeakCoverEntry{
+			{cand: blocker, coverSet: map[[2]int]bool{{7, 2}: true}, isMelee: true, deployCost: 13},
+		},
+	}
+	roles := map[string]opRoleInfo{
+		"桃金娘":  {IsVanguard: true, IsFlagBearer: true, IsMelee: true, DeployCost: 10},
+		"圣聆初雪": {Profession: "CASTER", DeployCost: 24},
+		"风笛":   {Profession: "PIONEER", IsMelee: true, DeployCost: 13},
+	}
+	seed := scoredState{
+		state: []CandidateRow{vg, highCost},
+		v: &Verdict{
+			Leaks:      1,
+			LeakEvents: [][3]any{{61.0, "寻路密探长", 1}},
+			Events: []Event{
+				{T: 0.0, Kind: "deploy", Who: "桃金娘"},
+				{T: 57.0, Kind: "deploy", Who: "圣聆初雪"},
+			},
+		},
+	}
+	states, _ := expandDepthStatesV5([]scoredState{seed}, nil, nil, roles, nil, nil, idx)
+	foundFront := false
+	for _, st := range states {
+		if len(st) == 3 && st[0].Operator == "桃金娘" && st[1].Operator == "风笛" && st[2].Operator == "圣聆初雪" {
+			foundFront = true
+			break
+		}
+	}
+	if !foundFront {
+		t.Fatalf("expected late-leak interceptor 风笛 front-inserted before late slot 圣聆初雪, got %d states", len(states))
+	}
+}
+
+func TestBuildOrderSwapCandidates_UnblocksHighCostHeadOfLine(t *testing.T) {
+	st := &Stage{LevelID: "hard_12-04", Options: StageOptions{MaxCost: 20, InitialCost: 10, CostIncreaseTime: 1}}
+	s1 := CandidateRow{Operator: "桃金娘", Position: [2]int{1, 1}, Direction: "Left", Skill: 1}
+	s2 := CandidateRow{Operator: "星熊", Position: [2]int{6, 1}, Direction: "Left", Skill: 2}
+	s3 := CandidateRow{Operator: "乌啾", Position: [2]int{8, 2}, Direction: "Left", Skill: 2}
+	roles := map[string]opRoleInfo{
+		"桃金娘": {IsVanguard: true, DeployCost: 10},
+		"星熊":  {Profession: "TANK", IsMelee: true, DeployCost: 23},
+		"乌啾":  {Profession: "MEDIC", DeployCost: 18},
+	}
+	seed := scoredState{
+		state: []CandidateRow{s1, s2, s3},
+		v: &Verdict{
+			Events: []Event{
+				{T: 0.0, Kind: "deploy", Who: "桃金娘"},
+				{T: 56.0, Kind: "deploy", Who: "星熊"},
+			},
+		},
+	}
+	cands := buildOrderSwapCandidates(st, seed, roles, nil, 12)
+	found := false
+	for _, c := range cands {
+		if len(c.state) == 3 && c.state[0].Operator == "桃金娘" && c.state[1].Operator == "乌啾" && c.state[2].Operator == "星熊" {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("expected head-of-line unblock moving 乌啾(18) ahead of 星熊(23), got %d candidates", len(cands))
+	}
+}
