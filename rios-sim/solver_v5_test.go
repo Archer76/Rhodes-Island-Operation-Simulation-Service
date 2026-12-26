@@ -625,3 +625,64 @@ func TestLookupLeakRouteForVerdict_DynamicSummonExactPath(t *testing.T) {
 		t.Fatalf("expected exact route cells [10,7] and [10,4], got %+v", cells)
 	}
 }
+
+func TestPlanFromStatePreservingTactics(t *testing.T) {
+	basePlan := &core.PlayPlan{
+		Stage: "hard_15-04",
+		Deploys: []core.DeployOrder{
+			{Operator: "圣聆初雪", Position: [2]int{8, 6}, Direction: "Right", Skill: 3, AutoSkill: false},
+			{Operator: "望", Position: [2]int{11, 3}, Direction: "Left", Skill: 1, AutoSkill: false},
+			{Operator: "桃金娘", Position: [2]int{10, 6}, Direction: "Up", Skill: 1, AutoSkill: true},
+		},
+		Skills: []core.SkillOrder{
+			{Operator: "圣聆初雪", Time: 28.0, Slot: 3},
+			{Operator: "望", Time: 30.0, Slot: 1},
+		},
+		Retreats: []core.RetreatOrder{
+			{Operator: "桃金娘", Time: 45.0},
+		},
+	}
+	next := []CandidateRow{
+		{Operator: "圣聆初雪", Position: [2]int{8, 6}, Direction: "Right", Skill: 3},
+		{Operator: "望", Position: [2]int{6, 2}, Direction: "Right", Skill: 3},
+	}
+	p := planFromStatePreservingTactics("hard_15-04", next, basePlan, nil)
+	if len(p.Skills) != 1 || p.Skills[0].Operator != "圣聆初雪" || p.Skills[0].Time != 28.0 {
+		t.Fatalf("expected only 圣聆初雪 S3 manual skill preserved, got %+v", p.Skills)
+	}
+	if p.Deploys[0].AutoSkill {
+		t.Fatalf("expected 圣聆初雪 AutoSkill=false when manual skill preserved")
+	}
+	if !p.Deploys[1].AutoSkill {
+		t.Fatalf("expected 望 AutoSkill=true after switching skill slot 1->3")
+	}
+	if len(p.Retreats) != 0 {
+		t.Fatalf("expected removed operator retreat dropped, got %+v", p.Retreats)
+	}
+}
+
+func TestRankOf_TimedOutPrefersFewerRemnants(t *testing.T) {
+	moreRem := rankOf(&Verdict{
+		Won:      false,
+		TimedOut: true,
+		Life:     3,
+		Kills:    124,
+		Remnants: make([][2]any, 12),
+	})
+	fewerRem := rankOf(&Verdict{
+		Won:      false,
+		TimedOut: true,
+		Life:     3,
+		Kills:    100,
+		Remnants: make([][2]any, 6),
+	})
+	if !fewerRem.better(moreRem) {
+		t.Fatalf("expected fewer remnants (6, kills=100) to outrank more remnants (12, kills=124) in timed-out positive-life state")
+	}
+	// 常规 life=0 失败局仍按 kills 排序
+	deadMoreKills := rankOf(&Verdict{Won: false, TimedOut: false, Life: 0, Kills: 66, Remnants: make([][2]any, 15)})
+	deadFewerKills := rankOf(&Verdict{Won: false, TimedOut: false, Life: 0, Kills: 50, Remnants: make([][2]any, 8)})
+	if !deadMoreKills.better(deadFewerKills) {
+		t.Fatalf("expected life=0 non-timed-out states to remain ordered by kills")
+	}
+}

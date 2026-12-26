@@ -139,12 +139,16 @@ type SolveOut struct {
 }
 
 // rankKey 是 `Verdict.rank()` 的 Go 形态（全序键，越大越好）。
+// 在余命超时残局（TimedOut && Life > 0）中，优先比较剩余残兵数（越少越接近清场 3★），
+// 避免无限刷新召唤物导致的高击杀数掩盖真实清场进度。
 type rankKey struct {
-	stars   int
-	life    int
-	kills   int
-	negLost float64 //: 取负的「漏怪扣命」之和
-	damage  float64
+	stars          int
+	life           int
+	timedOutActive bool
+	negRemnants    int //: 仅余命超时残局启用：-len(v.Remnants)，越大（残兵越少）越好
+	kills          int
+	negLost        float64 //: 取负的「漏怪扣命」之和
+	damage         float64
 }
 
 // better 是字典序比较：`a` 比 `b` 好吗。
@@ -154,6 +158,9 @@ func (a rankKey) better(b rankKey) bool {
 	}
 	if a.life != b.life {
 		return a.life > b.life
+	}
+	if a.timedOutActive && b.timedOutActive && a.negRemnants != b.negRemnants {
+		return a.negRemnants > b.negRemnants
 	}
 	if a.kills != b.kills {
 		return a.kills > b.kills
@@ -209,8 +216,20 @@ func rankOf(v *Verdict) rankKey {
 			lost += n
 		}
 	}
-	return rankKey{stars: starsOf(v), life: v.Life, kills: v.Kills,
-		negLost: -lost, damage: v.DamageDealt}
+	toActive := v.TimedOut && v.Life > 0 && len(v.Remnants) > 0
+	negRem := 0
+	if toActive {
+		negRem = -len(v.Remnants)
+	}
+	return rankKey{
+		stars:          starsOf(v),
+		life:           v.Life,
+		timedOutActive: toActive,
+		negRemnants:    negRem,
+		kills:          v.Kills,
+		negLost:        -lost,
+		damage:         v.DamageDealt,
+	}
 }
 
 // verdictLine 复刻 `Verdict.line()`（人读一行）。

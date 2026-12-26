@@ -880,6 +880,16 @@ type LeakPathRecord struct {
 	Cells    [][2]int
 }
 
+// RemnantPosRecord 记录超时残局中仍存活敌人的实时 MAA 坐标与状态，供求解器定向鉴谍/补刀。
+type RemnantPosRecord struct {
+	Name        string
+	EnemyID     string
+	Cell        [2]int
+	Invincible  bool
+	Unblockable bool
+	IsFlying    bool
+}
+
 // Verdict 是一场战斗的结果。字段名与 `BattleResult` 对齐，便于逐项对拍。
 type Verdict struct {
 	Won            bool    `json:"won"`
@@ -906,6 +916,8 @@ type Verdict struct {
 	//: 没有这一项，那种局面在 Go 的判决里**一个字的线索都没有**，
 	//: 只能看到"用时 +80 秒"然后去猜。
 	Remnants [][2]any `json:"remnants,omitempty"`
+	//: 供求解器定向定位残局停滞敌人/未显形密探坐标的内部快照，不参与 JSON 序列化。
+	RemnantPositions []RemnantPosRecord `json:"-"`
 
 	//: 漏怪的逐笔明细 `(时刻, 名字, 扣命)`——与 `BattleResult.leak_events` 同形
 	LeakEvents [][3]any `json:"leak_events"`

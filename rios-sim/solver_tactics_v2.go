@@ -93,7 +93,7 @@ func buildCoordinatedBurstAndHealSkillCandidates(
 		return nil
 	}
 	facts := extractVerdictFacts(seed.v)
-	basePlan := planFromState(st.LevelID, seed.state, roster)
+	basePlan := planFromStatePreservingTactics(st.LevelID, seed.state, seed.plan, roster)
 	var out []tacticalCandidate
 
 	// A) 双核齐射爆发：挑出 2 名在首漏前已上场、带主动技能的核心输出
@@ -208,7 +208,7 @@ func buildCrisisRetreatSaveCandidates(
 			byName[e.Name] = e
 		}
 	}
-	basePlan := planFromState(st.LevelID, seed.state, roster)
+	basePlan := planFromStatePreservingTactics(st.LevelID, seed.state, seed.plan, roster)
 	var out []tacticalCandidate
 
 	// 按阵亡时间从早到晚处理
@@ -283,7 +283,7 @@ func buildLeakRouteFastDropCandidates(
 	for _, c := range seed.state {
 		usedPos[c.Position] = true
 	}
-	basePlan := planFromState(st.LevelID, seed.state, roster)
+	basePlan := planFromStatePreservingTactics(st.LevelID, seed.state, seed.plan, roster)
 	var out []tacticalCandidate
 
 	for _, c := range seed.state {
@@ -387,6 +387,130 @@ func buildRemnantFinisherCandidates(
 	}
 	sort.SliceStable(pool, func(i, j int) bool { return pool[i].score > pool[j].score })
 	var out []tacticalCandidate
+	seenAdd := map[string]bool{}
+	pushAdd := func(cand CandidateRow, label string) {
+		if len(out) >= maxOut {
+			return
+		}
+		k := fmt.Sprintf("%s@%d,%d:%s:s%d", cand.Operator, cand.Position[0], cand.Position[1], cand.Direction, cand.Skill)
+		if seenAdd[k] {
+			return
+		}
+		seenAdd[k] = true
+		next := make([]CandidateRow, 0, len(seed.state)+1)
+		next = append(next, seed.state...)
+		next = append(next, cand)
+		p := planFromStatePreservingTactics(st.LevelID, next, seed.plan, roster)
+		p.Title = fmt.Sprintf("%d 人（%s）", len(next), label)
+		out = append(out, tacticalCandidate{label: label, state: next, plan: p})
+	}
+
+	// 优先处理停滞的无敌可阻挡残兵（如未显形密探）：在残兵停滞格或紧邻上游地面格投放未上场地面阻挡干员
+	var invincCells [][2]int
+	seenInvCell := map[[2]int]bool{}
+	for _, rp := range seed.v.RemnantPositions {
+		if rp.Invincible && !rp.Unblockable && !rp.IsFlying && !seenInvCell[rp.Cell] {
+			seenInvCell[rp.Cell] = true
+			invincCells = append(invincCells, rp.Cell)
+		}
+	}
+	if len(invincCells) > 0 {
+		meleeSpots := st.Map.MeleeSpots()
+		type nearSpot struct {
+			pos  [2]int
+			dist int
+		}
+		var spots []nearSpot
+		seenSpot := map[[2]int]bool{}
+		for _, sp := range meleeSpots {
+			pos := [2]int{sp[0], sp[1]}
+			if usedPos[pos] || seenSpot[pos] {
+				continue
+			}
+			bestDist := 999
+			for _, ic := range invincCells {
+				dx := pos[0] - ic[0]
+				if dx < 0 {
+					dx = -dx
+				}
+				dy := pos[1] - ic[1]
+				if dy < 0 {
+					dy = -dy
+				}
+				if d := dx + dy; d < bestDist {
+					bestDist = d
+				}
+			}
+			if bestDist <= 2 {
+				seenSpot[pos] = true
+				spots = append(spots, nearSpot{pos: pos, dist: bestDist})
+			}
+		}
+		// 优先紧邻上游格（dist==1 避免边界 positionTol=0.35 挡空），其次本格（dist==0）与 2 格内
+		sort.SliceStable(spots, func(i, j int) bool {
+			rank := func(d int) int {
+				if d == 1 {
+					return 0
+				}
+				if d == 0 {
+					return 1
+				}
+				return d
+			}
+			return rank(spots[i].dist) < rank(spots[j].dist)
+		})
+		// 挑选未上场的地面阻挡干员模板（重装 > 近卫 > 非执旗先锋/特种）
+		var blockers []CandidateRow
+		seenBlkOp := map[string]bool{}
+		for _, c := range baseCands {
+			if usedOp[c.Operator] || seenBlkOp[c.Operator] {
+				continue
+			}
+			r := roles[c.Operator]
+			if !r.IsMelee || r.IsFlagBearer {
+				continue
+			}
+			seenBlkOp[c.Operator] = true
+			blockers = append(blockers, c)
+		}
+		sort.SliceStable(blockers, func(i, j int) bool {
+			pri := func(op string) int {
+				switch roles[op].Profession {
+				case "TANK":
+					return 3
+				case "WARRIOR":
+					return 2
+				default:
+					return 1
+				}
+			}
+			return pri(blockers[i].Operator) > pri(blockers[j].Operator)
+		})
+		// 按停滞簇的相邻格均匀遍历（先覆盖所有 dist==1 的紧邻格，避免只试到第一个格就跳过其他方向/簇）
+		maxInvincOut := maxOut - 2
+		if maxInvincOut < 4 {
+			maxInvincOut = maxOut
+		}
+		for _, sp := range spots {
+			if len(out) >= maxInvincOut {
+				break
+			}
+			for bi, blk := range blockers {
+				if len(out) >= maxInvincOut {
+					break
+				}
+				// 每个停滞邻格优先用主力重装（前 2 名）试探，避免单一干员占满所有槽
+				if bi >= 2 {
+					break
+				}
+				cCopy := blk
+				cCopy.Position = sp.pos
+				cCopy.Direction = "Up"
+				pushAdd(cCopy, fmt.Sprintf("残局鉴谍阻挡 +%s@%v", cCopy.Operator, cCopy.Position))
+			}
+		}
+	}
+
 	for _, it := range pool {
 		if len(out) >= maxOut {
 			break
@@ -395,13 +519,7 @@ func buildRemnantFinisherCandidates(
 			continue
 		}
 		perOp[it.cand.Operator]++
-		next := make([]CandidateRow, 0, len(seed.state)+1)
-		next = append(next, seed.state...)
-		next = append(next, it.cand)
-		p := planFromState(st.LevelID, next, roster)
-		label := fmt.Sprintf("残局补刀 +%s@%v%s", it.cand.Operator, it.cand.Position, it.cand.Direction)
-		p.Title = fmt.Sprintf("%d 人（%s）", len(next), label)
-		out = append(out, tacticalCandidate{label: label, state: next, plan: p})
+		pushAdd(it.cand, fmt.Sprintf("残局补刀 +%s@%v%s", it.cand.Operator, it.cand.Position, it.cand.Direction))
 	}
 	return out
 }

@@ -2542,7 +2542,7 @@ func runSimContext(cancelCtx context.Context, spec *Spec) (*Verdict, error) {
 		if cursor >= len(spec.Spawns) && len(deploys) == 0 && t >= 240.0 {
 			aliveOps := 0
 			for _, op := range ops {
-				if op.alive() {
+				if !op.isSummon && op.alive() {
 					aliveOps++
 				}
 			}
@@ -2562,7 +2562,7 @@ func runSimContext(cancelCtx context.Context, spec *Spec) (*Verdict, error) {
 				lastProgAliveOps = aliveOps
 				lastProgAliveEn = aliveEn
 				lastProgressT = t
-			} else if t-lastProgressT >= 120.0 {
+			} else if t-lastProgressT >= 90.0 {
 				won = false
 				break
 			}
@@ -2612,6 +2612,14 @@ func runSimContext(cancelCtx context.Context, spec *Spec) (*Verdict, error) {
 		if e.alive() && !e.leaked {
 			verdict.Remnants = append(verdict.Remnants,
 				[2]any{e.spec.Name, e.cannotClear()})
+			verdict.RemnantPositions = append(verdict.RemnantPositions, RemnantPosRecord{
+				Name:        e.spec.Name,
+				EnemyID:     e.spec.EnemyID,
+				Cell:        [2]int{int(math.Floor(e.position[0] + 0.5)), int(math.Floor(e.position[1] + 0.5))},
+				Invincible:  e.invincible || e.invincibleUntil > t,
+				Unblockable: e.spec.Unblockable,
+				IsFlying:    e.spec.IsFlying,
+			})
 		}
 	}
 	for _, o := range ops {

@@ -165,6 +165,18 @@ func selectDiverseBeamV5WithOpener(uniq []scoredState, beam int, roles map[strin
 				}
 			}
 			if survSlot >= 1 && starsOf(selected[survSlot].v) < 3 {
+				hasMedicInSelected := false
+				for _, s := range selected {
+					for _, c := range s.state {
+						if roles[c.Operator].Profession == "MEDIC" {
+							hasMedicInSelected = true
+							break
+						}
+					}
+					if hasMedicInSelected {
+						break
+					}
+				}
 				bestIdx := -1
 				bestSurvScore := -1e9
 				for i := beam; i < len(uniq); i++ {
@@ -172,9 +184,23 @@ func selectDiverseBeamV5WithOpener(uniq []scoredState, beam int, roles map[strin
 					if cand.v == nil || inSelected[stateOrderAwareDedupeKey(cand.state)] {
 						continue
 					}
-					if cand.v.OperatorDeaths < minDeaths && cand.v.Elapsed >= bestElapsed*0.85 {
+					candHasMedic := false
+					for _, c := range cand.state {
+						if roles[c.Operator].Profession == "MEDIC" {
+							candHasMedic = true
+							break
+						}
+					}
+					minElapsedRatio := 0.85
+					if !hasMedicInSelected && candHasMedic && depth >= 3 && minDeaths >= 2 {
+						minElapsedRatio = 0.65
+					}
+					if cand.v.OperatorDeaths < minDeaths && cand.v.Elapsed >= bestElapsed*minElapsedRatio {
 						leakedThreat := leakIdx.verdictLeakedThreat(cand.v)
 						score := cand.v.Elapsed - float64(cand.v.OperatorDeaths)*15.0 - leakedThreat*4.0 + float64(cand.v.Kills)*1.5
+						if !hasMedicInSelected && candHasMedic {
+							score += 40.0
+						}
 						if score > bestSurvScore {
 							bestSurvScore = score
 							bestIdx = i
@@ -1117,7 +1143,7 @@ func buildOrderSwapCandidates(
 			return
 		}
 		seen[sig] = true
-		p := planFromState(st.LevelID, perm, roster)
+		p := planFromStatePreservingTactics(st.LevelID, perm, seed.plan, roster)
 		p.Title = fmt.Sprintf("%d 人（%s）", len(perm), label)
 		out = append(out, tacticalCandidate{label: label, state: perm, plan: p})
 	}
@@ -1365,7 +1391,7 @@ func buildOneOptLNSCandidates(
 				continue
 			}
 			seenState[k] = true
-			p := planFromState(st.LevelID, next, roster)
+			p := planFromStatePreservingTactics(st.LevelID, next, seed.plan, roster)
 			label := fmt.Sprintf("1-opt %s 切技能 S%d", cur.Operator, alt.Skill)
 			p.Title = fmt.Sprintf("%d 人（%s）", n, label)
 			out = append(out, tacticalCandidate{label: label, state: next, plan: p})
@@ -1429,7 +1455,7 @@ func buildOneOptLNSCandidates(
 					continue
 				}
 				seenState[k] = true
-				p := planFromState(st.LevelID, next, roster)
+				p := planFromStatePreservingTactics(st.LevelID, next, seed.plan, roster)
 				label := fmt.Sprintf("1-opt保活 %s -> %v%s", cur.Operator, cand.Position, cand.Direction)
 				p.Title = fmt.Sprintf("%d 人（%s）", n, label)
 				out = append(out, tacticalCandidate{label: label, state: next, plan: p})
@@ -1453,7 +1479,7 @@ func buildOneOptLNSCandidates(
 					continue
 				}
 				seenState[k] = true
-				p := planFromState(st.LevelID, next, roster)
+				p := planFromStatePreservingTactics(st.LevelID, next, seed.plan, roster)
 				label := fmt.Sprintf("1-opt拦截 %s -> %v%s", cur.Operator, cand.Position, cand.Direction)
 				p.Title = fmt.Sprintf("%d 人（%s）", n, label)
 				out = append(out, tacticalCandidate{label: label, state: next, plan: p})
@@ -1478,7 +1504,7 @@ func buildOneOptLNSCandidates(
 				continue
 			}
 			seenState[k] = true
-			p := planFromState(st.LevelID, next, roster)
+			p := planFromStatePreservingTactics(st.LevelID, next, seed.plan, roster)
 			label := fmt.Sprintf("1-opt %s -> %v%s", cur.Operator, cand.Position, cand.Direction)
 			p.Title = fmt.Sprintf("%d 人（%s）", n, label)
 			out = append(out, tacticalCandidate{label: label, state: next, plan: p})
@@ -1596,8 +1622,42 @@ func planCacheSignature(p core.PlayPlan) string {
 	return string(b)
 }
 
+// planFromStatePreservingTactics 在重建部署序列时保留上一轮 LNS 已验证有效的手动技能轴与撤退轴，
+// 防止多轮 LNS 中后续的换人/删废位/换位/残局补刀丢失前轮找到的手动开技或撤退动作。
+func planFromStatePreservingTactics(stageID string, next []CandidateRow, basePlan *core.PlayPlan, roster *core.RosterRead) core.PlayPlan {
+	p := planFromState(stageID, next, roster)
+	if basePlan == nil || (len(basePlan.Skills) == 0 && len(basePlan.Retreats) == 0) {
+		return p
+	}
+	skillSlotByOp := make(map[string]int, len(p.Deploys))
+	deployIdxByOp := make(map[string]int, len(p.Deploys))
+	for i, d := range p.Deploys {
+		skillSlotByOp[d.Operator] = d.Skill
+		deployIdxByOp[d.Operator] = i
+	}
+	for _, sk := range basePlan.Skills {
+		slot, ok := skillSlotByOp[sk.Operator]
+		if !ok {
+			continue
+		}
+		if sk.Slot > 0 && slot > 0 && sk.Slot != slot {
+			continue
+		}
+		p.Skills = append(p.Skills, sk)
+		if idx, ok := deployIdxByOp[sk.Operator]; ok {
+			p.Deploys[idx].AutoSkill = false
+		}
+	}
+	for _, rt := range basePlan.Retreats {
+		if _, ok := deployIdxByOp[rt.Operator]; ok {
+			p.Retreats = append(p.Retreats, rt)
+		}
+	}
+	return p
+}
+
 // buildOpAndSkillSwapCandidates 补齐 LNS 跨干员与技能槽邻域：
-//  1. 速亡废位删除（Drop Rapid-Death）：移除落地 12s 内暴毙且卡费的干员，解放费用与后续干员落地时机；
+//  1. 速亡废位删除（Drop Rapid-Death）与安全重定位：移除落地 12s 内暴毙且卡费的干员，或换至其更安全的候选位/技能槽；
 //  2. 同位换技能槽（Skill-Slot Swap）：原地将场上核心干员切换至 altSkills 备选高练技能（如 S1 -> S3）；
 //  3. 跨干员替补换人（Bench-In Op-Swap）：将速亡/阵亡干员替换为 12 人队中尚未上场的医疗、重装或核心输出。
 func buildOpAndSkillSwapCandidates(
@@ -1622,7 +1682,7 @@ func buildOpAndSkillSwapCandidates(
 		if len(out) >= maxOut || len(next) == 0 {
 			return
 		}
-		p := planFromState(st.LevelID, next, roster)
+		p := planFromStatePreservingTactics(st.LevelID, next, seed.plan, roster)
 		p.Title = fmt.Sprintf("%d 人（%s）", len(next), label)
 		if err := p.Validate(); err != nil {
 			return
@@ -1635,7 +1695,12 @@ func buildOpAndSkillSwapCandidates(
 		out = append(out, tacticalCandidate{label: label, state: next, plan: p})
 	}
 
-	// 1) 速亡废位直接删除（落地 <= 12s 暴毙，且队内至少还有 4 人）
+	usedPosAll := make(map[[2]int]bool, n)
+	for _, c := range seed.state {
+		usedPosAll[c.Position] = true
+	}
+
+	// 1) 速亡废位直接删除（落地 <= 12s 暴毙，且队内至少还有 4 人）+ 同干员换安全位/换技
 	rapidIdxs := make([]int, 0, 3)
 	for i, c := range seed.state {
 		if dt, died := facts.deathTime[c.Operator]; died {
@@ -1646,6 +1711,21 @@ func buildOpAndSkillSwapCandidates(
 					next = append(next, seed.state[:i]...)
 					next = append(next, seed.state[i+1:]...)
 					push(next, fmt.Sprintf("删速亡废位 -%s", c.Operator))
+				}
+				// 同步尝试把该速亡干员换到 baseCands 中其他安全站位/技能槽（例如 望 [11,3]S1 -> [6,2]S3）
+				relocated := 0
+				for _, bc := range baseCands {
+					if bc.Operator != c.Operator || bc.Position == c.Position || usedPosAll[bc.Position] {
+						continue
+					}
+					next := make([]CandidateRow, n)
+					copy(next, seed.state)
+					next[i] = bc
+					push(next, fmt.Sprintf("速亡换位 %s->%vS%d", c.Operator, bc.Position, bc.Skill))
+					relocated++
+					if relocated >= 2 {
+						break
+					}
 				}
 			}
 		}
@@ -1772,7 +1852,10 @@ func refineWithV5LNS(
 		}
 	}
 
-	const maxRounds = 3
+	maxRounds := 3
+	if best.v != nil && best.v.TimedOut && best.v.Life > 0 {
+		maxRounds = 5
+	}
 	const defaultPerRound = 56
 	const slowPerRound = 22
 	maxLNSWallTime := 14 * time.Second
@@ -1821,9 +1904,13 @@ func refineWithV5LNS(
 			if maxPerRound < defaultPerRound {
 				orderQuota, optQuota, swapQuota, skillQuota, v2TactQuota, tactQuota = 3, 4, 5, 2, 6, 2
 			}
-			// 满血/余命超时残局优先置顶残局补刀，避免被常规换序/换位占满慢关批次配额
+			// 满血/余命超时残局优先置顶残局补刀与鉴谍阻挡，避免被常规换序/换位占满慢关批次配额
 			if sd.v != nil && sd.v.TimedOut && sd.v.Life > 0 && len(sd.v.Remnants) > 0 {
-				addBatch(buildRemnantFinisherCandidates(st, sd, baseCands, roles, roster, 6))
+				remQuota := 8
+				if len(sd.v.RemnantPositions) > 0 {
+					remQuota = 14
+				}
+				addBatch(buildRemnantFinisherCandidates(st, sd, baseCands, roles, roster, remQuota))
 			}
 			addBatch(buildOrderSwapCandidates(st, sd, roles, roster, orderQuota))
 			addBatch(buildOpAndSkillSwapCandidates(st, sd, baseCands, roles, altSkills, allyPool, leakIdx, roster, swapQuota))
