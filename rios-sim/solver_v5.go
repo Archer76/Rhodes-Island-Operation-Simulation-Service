@@ -630,6 +630,39 @@ func buildLeakRouteIndex(
 	return idx
 }
 
+// lookupLeakRouteForVerdict 优先使用仿真期记录的真实漏怪行进格（精确覆盖动态召唤物、分裂怪与变身改线怪），
+// 若无运行期记录则回退至静态 Spawns 路线索引。
+func (idx *leakRouteIndex) lookupLeakRouteForVerdict(v *Verdict, leakTime float64, enemyName string) (map[[2]int]float64, bool) {
+	if v != nil && len(v.LeakPaths) > 0 && enemyName != "" {
+		bestIdx := -1
+		bestDiff := math.MaxFloat64
+		for i, rec := range v.LeakPaths {
+			if rec.Name != enemyName || len(rec.Cells) == 0 {
+				continue
+			}
+			diff := math.Abs(rec.Time - leakTime)
+			if diff < bestDiff {
+				bestDiff = diff
+				bestIdx = i
+			}
+		}
+		if bestIdx >= 0 && bestDiff <= 2.0 {
+			rec := v.LeakPaths[bestIdx]
+			cells := make(map[[2]int]float64, len(rec.Cells))
+			n := float64(len(rec.Cells))
+			for i, c := range rec.Cells {
+				// 路径中后段（更靠近蓝门与干员布防区）权重略高，便于优先选出有效守门格
+				w := 2.0 + 1.5*float64(i+1)/n
+				if w > cells[c] {
+					cells[c] = w
+				}
+			}
+			return cells, rec.IsFlying
+		}
+	}
+	return idx.lookupLeakRoute(leakTime, enemyName)
+}
+
 // lookupLeakRoute 根据首漏敌人名与漏怪时刻反查该敌人的真实行进格与是否飞行。
 func (idx *leakRouteIndex) lookupLeakRoute(leakTime float64, enemyName string) (map[[2]int]float64, bool) {
 	if idx == nil || enemyName == "" {
@@ -751,7 +784,7 @@ func (idx *leakRouteIndex) findInterceptCandidates(
 	if leakTime <= 0 || enemyName == "" {
 		return nil
 	}
-	routeCells, isFlying := idx.lookupLeakRoute(leakTime, enemyName)
+	routeCells, isFlying := idx.lookupLeakRouteForVerdict(seed.v, leakTime, enemyName)
 	if len(routeCells) == 0 {
 		return nil
 	}
@@ -773,7 +806,7 @@ func (idx *leakRouteIndex) findInterceptCandidates(
 		}
 		th := idx.threatOf(ln)
 		if th > primaryThreat*1.25 && th > hiThreat {
-			if cMap, _ := idx.lookupLeakRoute(lt, ln); len(cMap) > 0 {
+			if cMap, _ := idx.lookupLeakRouteForVerdict(seed.v, lt, ln); len(cMap) > 0 {
 				hiThreat = th
 				hiCells = cMap
 			}
@@ -879,20 +912,61 @@ func (idx *leakRouteIndex) findInterceptCandidates(
 	out := make([]CandidateRow, 0, maxTotal)
 	perOp := make(map[string]int)
 	seenPosDir := make(map[string]bool)
-	for _, h := range hits {
-		if perOp[h.cand.Operator] >= maxPerOp {
-			continue
+	tryPush := func(h scoredIntercept, capPerOp int) bool {
+		if len(out) >= maxTotal || perOp[h.cand.Operator] >= capPerOp {
+			return false
 		}
 		pk := fmt.Sprintf("%s@%d,%d:%s", h.cand.Operator, h.cand.Position[0], h.cand.Position[1], h.cand.Direction)
 		if seenPosDir[pk] {
-			continue
+			return false
 		}
 		seenPosDir[pk] = true
 		perOp[h.cand.Operator]++
 		out = append(out, h.cand)
+		return true
+	}
+
+	// 第一轮：优先覆盖更多不同干员（每干员先取 1 个最优拦截位），
+	// 并为持久堵门的重装/近卫预留至少 1 个直挡槽，避免被脆皮快活或高台占满配额。
+	hasDurableBlocker := false
+	durableReserve := 0
+	if !isFlying && allowOp == "" && maxTotal >= 3 {
+		for _, h := range hits {
+			p := roles[h.cand.Operator].Profession
+			if h.directBlock && (p == "TANK" || p == "WARRIOR") {
+				durableReserve = 1
+				break
+			}
+		}
+	}
+	for _, h := range hits {
+		if len(out) >= maxTotal-durableReserve {
+			break
+		}
+		if tryPush(h, 1) {
+			p := roles[h.cand.Operator].Profession
+			if h.directBlock && (p == "TANK" || p == "WARRIOR") {
+				hasDurableBlocker = true
+				durableReserve = 0
+			}
+		}
+	}
+	if durableReserve > 0 && !hasDurableBlocker {
+		for _, h := range hits {
+			p := roles[h.cand.Operator].Profession
+			if h.directBlock && (p == "TANK" || p == "WARRIOR") {
+				if tryPush(h, 1) {
+					break
+				}
+			}
+		}
+	}
+	// 第二轮：仍有剩余配额时，放宽至 maxPerOp 补齐
+	for _, h := range hits {
 		if len(out) >= maxTotal {
 			break
 		}
+		tryPush(h, maxPerOp)
 	}
 	return out
 }
@@ -1522,6 +1596,152 @@ func planCacheSignature(p core.PlayPlan) string {
 	return string(b)
 }
 
+// buildOpAndSkillSwapCandidates 补齐 LNS 跨干员与技能槽邻域：
+//  1. 速亡废位删除（Drop Rapid-Death）：移除落地 12s 内暴毙且卡费的干员，解放费用与后续干员落地时机；
+//  2. 同位换技能槽（Skill-Slot Swap）：原地将场上核心干员切换至 altSkills 备选高练技能（如 S1 -> S3）；
+//  3. 跨干员替补换人（Bench-In Op-Swap）：将速亡/阵亡干员替换为 12 人队中尚未上场的医疗、重装或核心输出。
+func buildOpAndSkillSwapCandidates(
+	st *Stage,
+	seed scoredState,
+	baseCands []CandidateRow,
+	roles map[string]opRoleInfo,
+	altSkills map[string][]altSkillChoice,
+	allyPool *allyCoveragePool,
+	leakIdx *leakRouteIndex,
+	roster *core.RosterRead,
+	maxOut int,
+) []tacticalCandidate {
+	n := len(seed.state)
+	if st == nil || n == 0 || seed.v == nil || maxOut <= 0 {
+		return nil
+	}
+	facts := extractVerdictFacts(seed.v)
+	var out []tacticalCandidate
+	seenSig := map[string]bool{}
+	push := func(next []CandidateRow, label string) {
+		if len(out) >= maxOut || len(next) == 0 {
+			return
+		}
+		p := planFromState(st.LevelID, next, roster)
+		p.Title = fmt.Sprintf("%d 人（%s）", len(next), label)
+		if err := p.Validate(); err != nil {
+			return
+		}
+		sig := planCacheSignature(p)
+		if sig == "" || seenSig[sig] {
+			return
+		}
+		seenSig[sig] = true
+		out = append(out, tacticalCandidate{label: label, state: next, plan: p})
+	}
+
+	// 1) 速亡废位直接删除（落地 <= 12s 暴毙，且队内至少还有 4 人）
+	rapidIdxs := make([]int, 0, 3)
+	for i, c := range seed.state {
+		if dt, died := facts.deathTime[c.Operator]; died {
+			if depT, ok := facts.deployTime[c.Operator]; ok && dt-depT <= 12.0 {
+				rapidIdxs = append(rapidIdxs, i)
+				if n >= 4 {
+					next := make([]CandidateRow, 0, n-1)
+					next = append(next, seed.state[:i]...)
+					next = append(next, seed.state[i+1:]...)
+					push(next, fmt.Sprintf("删速亡废位 -%s", c.Operator))
+				}
+			}
+		}
+	}
+
+	// 2) 同位换技能槽（原地将场上干员切换至 altSkills 备选高练技能）
+	for i, c := range seed.state {
+		if len(out) >= maxOut/2+2 {
+			break
+		}
+		alts := altSkills[c.Operator]
+		for _, alt := range alts {
+			if alt.Skill == c.Skill || alt.Skill <= 0 {
+				continue
+			}
+			next := make([]CandidateRow, n)
+			copy(next, seed.state)
+			next[i].Skill = alt.Skill
+			next[i].Mastery = alt.Mastery
+			next[i].SkillLevel = alt.SkillLevel
+			push(next, fmt.Sprintf("原地换技 %s S%d->S%d", c.Operator, c.Skill, alt.Skill))
+		}
+	}
+
+	// 3) 跨干员替补换人（把速亡/阵亡干员替换为尚未上场的医疗、拦截位或高输出）
+	usedOp := make(map[string]bool, n)
+	usedPos := make(map[[2]int]bool, n)
+	for _, c := range seed.state {
+		usedOp[c.Operator] = true
+		usedPos[c.Position] = true
+	}
+	targetIdxs := append([]int(nil), rapidIdxs...)
+	if len(targetIdxs) == 0 {
+		for i, c := range seed.state {
+			if _, died := facts.deathTime[c.Operator]; died {
+				targetIdxs = append(targetIdxs, i)
+				if len(targetIdxs) >= 2 {
+					break
+				}
+			}
+		}
+	}
+	if len(targetIdxs) == 0 && n > 0 {
+		targetIdxs = []int{n - 1}
+	}
+
+	var benchCands []CandidateRow
+	benchSeen := map[string]bool{}
+	addBench := func(c CandidateRow) {
+		if usedOp[c.Operator] || usedPos[c.Position] {
+			return
+		}
+		k := fmt.Sprintf("%s@%d,%d:%s:s%d", c.Operator, c.Position[0], c.Position[1], c.Direction, c.Skill)
+		if benchSeen[k] {
+			return
+		}
+		benchSeen[k] = true
+		benchCands = append(benchCands, c)
+	}
+	if seed.v.OperatorDeaths >= 2 && allyPool != nil {
+		for _, h := range expandDeathDrivenHealers(seed, allyPool, usedOp, usedPos, 1, 3) {
+			addBench(h)
+		}
+	}
+	if seed.v.Leaks > 0 && leakIdx != nil {
+		for _, ic := range leakIdx.findInterceptCandidates(seed, roles, usedOp, usedPos, "", 1, 4) {
+			addBench(ic)
+		}
+	}
+	for _, c := range baseCands {
+		if len(benchCands) >= 10 {
+			break
+		}
+		if !usedOp[c.Operator] && !roles[c.Operator].IsVanguard {
+			addBench(c)
+		}
+	}
+
+	for _, ti := range targetIdxs {
+		if len(out) >= maxOut {
+			break
+		}
+		oldOp := seed.state[ti].Operator
+		for _, bc := range benchCands {
+			if len(out) >= maxOut {
+				break
+			}
+			next := make([]CandidateRow, n)
+			copy(next, seed.state)
+			next[ti] = bc
+			push(next, fmt.Sprintf("换人 %s->%s@%v", oldOp, bc.Operator, bc.Position))
+		}
+	}
+	return out
+}
+
 // refineWithV5LNS 执行最多 3 轮递增局部邻域搜索（顺序重排 + 1-opt 换位/拦截/换技 + 手动技能轴 + 撤退再部署）。
 // 每轮并行求值并复用去重缓存，首个 3★ 立即早停，无严格提升即提前收敛；
 // 同时内置慢关卡墙钟预算保护（总墙钟上限 14s，单轮超 4s 自动缩批），避免长时限关卡超时。
@@ -1555,7 +1775,10 @@ func refineWithV5LNS(
 	const maxRounds = 3
 	const defaultPerRound = 56
 	const slowPerRound = 22
-	const maxLNSWallTime = 14 * time.Second
+	maxLNSWallTime := 14 * time.Second
+	if len(best.state) >= 6 {
+		maxLNSWallTime = 22 * time.Second
+	}
 	const slowRoundThreshold = 4 * time.Second
 
 	lnsStart := time.Now()
@@ -1591,14 +1814,19 @@ func refineWithV5LNS(
 		}
 
 		for idx, sd := range curSeeds {
-			orderQuota, optQuota, skillQuota, v2TactQuota, tactQuota := 10, 14, 6, 12, 6
+			orderQuota, optQuota, swapQuota, skillQuota, v2TactQuota, tactQuota := 8, 12, 10, 6, 12, 6
 			if idx > 0 {
-				orderQuota, optQuota, skillQuota, v2TactQuota, tactQuota = 4, 4, 2, 6, 2
+				orderQuota, optQuota, swapQuota, skillQuota, v2TactQuota, tactQuota = 3, 4, 4, 2, 5, 2
 			}
 			if maxPerRound < defaultPerRound {
-				orderQuota, optQuota, skillQuota, v2TactQuota, tactQuota = 4, 5, 2, 6, 2
+				orderQuota, optQuota, swapQuota, skillQuota, v2TactQuota, tactQuota = 3, 4, 5, 2, 6, 2
+			}
+			// 满血/余命超时残局优先置顶残局补刀，避免被常规换序/换位占满慢关批次配额
+			if sd.v != nil && sd.v.TimedOut && sd.v.Life > 0 && len(sd.v.Remnants) > 0 {
+				addBatch(buildRemnantFinisherCandidates(st, sd, baseCands, roles, roster, 6))
 			}
 			addBatch(buildOrderSwapCandidates(st, sd, roles, roster, orderQuota))
+			addBatch(buildOpAndSkillSwapCandidates(st, sd, baseCands, roles, altSkills, allyPool, leakIdx, roster, swapQuota))
 			addBatch(buildOneOptLNSCandidates(st, sd, baseCands, fallbackCands, roles, altSkills, allyPool, leakIdx, roster, optQuota))
 			addBatch(buildV2AdvancedTacticalCandidates(st, sd, baseCands, roles, allyPool, leakIdx, respawnByOp, roster, v2TactQuota))
 			addBatch(buildManualSkillTimingCandidates(st, sd, roles, roster, skillQuota))

@@ -792,7 +792,7 @@ func SolveWithProgress(level, path string, q SolveQuery, notify func(progress.Sn
 			seen[k] = true
 			uniq = append(uniq, it)
 		}
-		if sub.Evaluated > 0 && time.Since(layerStarted)/time.Duration(sub.Evaluated) >= 150*time.Millisecond {
+		if sub.Evaluated > 0 && (time.Since(layerStarted)/time.Duration(sub.Evaluated) >= 150*time.Millisecond || time.Since(layerStarted) >= 18*time.Second) {
 			slowStage = true
 		}
 		uniq = selectDiverseBeamV5WithOpener(uniq, beam, roles, leakIdx, openerPolicy)

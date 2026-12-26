@@ -872,6 +872,14 @@ type SpawnSpec struct {
 	Mark   *SpawnSpec `json:"mark,omitempty"`
 }
 
+// LeakPathRecord 记录单次漏怪敌人的真实行进格（MAA 坐标），用于求解器精确反查动态召唤物与分裂怪路线。
+type LeakPathRecord struct {
+	Time     float64
+	Name     string
+	IsFlying bool
+	Cells    [][2]int
+}
+
 // Verdict 是一场战斗的结果。字段名与 `BattleResult` 对齐，便于逐项对拍。
 type Verdict struct {
 	Won            bool    `json:"won"`
@@ -901,6 +909,8 @@ type Verdict struct {
 
 	//: 漏怪的逐笔明细 `(时刻, 名字, 扣命)`——与 `BattleResult.leak_events` 同形
 	LeakEvents [][3]any `json:"leak_events"`
+	//: 供求解器反查动态召唤物/分裂怪真实路线的内部快照，不参与 JSON 序列化。
+	LeakPaths []LeakPathRecord `json:"-"`
 	//: 拒收明细 `(时刻, 名字, 原因)`，与 `BattleResult.deploy_rejected` 同形
 	DeployRejected [][3]any `json:"deploy_rejected"`
 	//: 费用不足明细 `(时刻, 名字, 需要, 当时)`，与 `cost_denied` 同形

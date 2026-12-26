@@ -44,8 +44,8 @@ func buildV2AdvancedTacticalCandidates(
 		out = append(out, tc)
 	}
 
-	// 0) 残局超时补刀（0 漏怪满血但剩站桩/高血 Boss 拖到超时）：追加未上场高输出补刀
-	if seed.v.TimedOut && seed.v.Leaks == 0 && len(seed.v.Remnants) > 0 && len(baseCands) > 0 {
+	// 0) 残局超时补刀/保活（满血或尚有余命但剩站桩/高血 Boss 拖到超时）：追加未上场高输出或医疗补位
+	if seed.v.TimedOut && seed.v.Life > 0 && len(seed.v.Remnants) > 0 && len(baseCands) > 0 {
 		for _, tc := range buildRemnantFinisherCandidates(st, seed, baseCands, roles, roster, 6) {
 			push(tc)
 		}
@@ -361,17 +361,27 @@ func buildRemnantFinisherCandidates(
 	}
 	var pool []scoredAdd
 	perOp := map[string]int{}
+	needHealer := seed.v.OperatorDeaths >= 4
 	for _, c := range baseCands {
 		if usedOp[c.Operator] || usedPos[c.Position] {
 			continue
 		}
 		r := roles[c.Operator]
-		if r.IsVanguard || r.Profession == "MEDIC" {
+		if r.IsVanguard {
+			continue
+		}
+		if r.Profession == "MEDIC" && !needHealer {
 			continue
 		}
 		sc := c.Dwell + float64(r.DeployCost)*0.2
-		if !r.IsSupport {
+		if !r.IsSupport && r.Profession != "MEDIC" {
 			sc += 25.0
+		} else if r.Profession == "MEDIC" {
+			sc += 15.0
+		}
+		// 全图/超远技能核心（如望 S3 安全角落位，虽然普攻 Dwell 为 0）天生是站桩残局 Boss 的最优收尾手
+		if c.Dwell == 0 && c.Skill == 3 && !r.IsVanguard && r.Profession != "MEDIC" {
+			sc += 80.0
 		}
 		pool = append(pool, scoredAdd{cand: c, score: sc})
 	}

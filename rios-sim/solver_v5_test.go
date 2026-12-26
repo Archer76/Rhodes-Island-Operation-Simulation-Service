@@ -586,3 +586,42 @@ func TestLookupLeakRoute_DynamicSummonFallback(t *testing.T) {
 		t.Fatalf("expected compact fallback to top spawner choke cell [10,4], got %+v", cells)
 	}
 }
+
+func TestLookupLeakRouteForVerdict_DynamicSummonExactPath(t *testing.T) {
+	idx := &leakRouteIndex{
+		byName: map[string][]leakEnemyRoute{
+			"站桩无敌怪": {
+				{
+					route:      0,
+					spawnTime:  0.0,
+					arriveTime: 999.0,
+					isFlying:   false,
+					cellDwell:  map[[2]int]float64{{1, 5}: 999.0},
+				},
+			},
+		},
+		byID: map[string][]leakEnemyRoute{},
+	}
+	v := &Verdict{
+		Leaks:      1,
+		LeakEvents: [][3]any{{17.6, "失控的修理小助手", 1}},
+		LeakPaths: []LeakPathRecord{
+			{
+				Time:     17.6,
+				Name:     "失控的修理小助手",
+				IsFlying: false,
+				Cells:    [][2]int{{3, 7}, {8, 7}, {10, 7}, {10, 4}, {11, 4}},
+			},
+		},
+	}
+	cells, isFlying := idx.lookupLeakRouteForVerdict(v, 17.6, "失控的修理小助手")
+	if isFlying {
+		t.Fatalf("expected isFlying=false")
+	}
+	if _, polluted := cells[[2]int{1, 5}]; polluted {
+		t.Fatalf("expected exact LeakPaths to avoid static wait-unit pollution, got %+v", cells)
+	}
+	if cells[[2]int{10, 7}] <= 0 || cells[[2]int{10, 4}] <= 0 {
+		t.Fatalf("expected exact route cells [10,7] and [10,4], got %+v", cells)
+	}
+}

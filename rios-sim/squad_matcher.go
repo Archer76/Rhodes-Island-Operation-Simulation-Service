@@ -527,7 +527,7 @@ func buildRosterCandidatesForMatcher(roster *core.RosterRead) []scoredRosterOp {
 		case "MEDIC":
 			tags["medic"] = true
 			switch sub {
-			case "ringhealer":
+			case "ringhealer", "chainhealer":
 				tags["aoe_medic"] = true
 			case "wandermedic":
 				tags["wandering_medic"] = true
@@ -576,7 +576,7 @@ func buildRosterCandidatesForMatcher(roster *core.RosterRead) []scoredRosterOp {
 
 		if strings.Contains(skillText, "隐匿效果失效") || strings.Contains(skillText, "隐匿失效") ||
 			strings.Contains(skillText, "使隐匿") || strings.Contains(entry.Name, "伊内丝") ||
-			strings.Contains(entry.Name, "银灰") {
+			(strings.Contains(entry.Name, "银灰") && entry.Elite >= 2) {
 			tags["anti_stealth"] = true
 		}
 		gSlot := globalCarrySkillSlot(entry.CharID, meta, skillTable)
@@ -606,6 +606,77 @@ func buildRosterCandidatesForMatcher(roster *core.RosterRead) []scoredRosterOp {
 		})
 	}
 	return out
+}
+
+// rosterOpHasSupportedSkill 懒预检已注册插件干员在当前模组配置下是否至少有一个技能槽
+// 能通过仿真器的 BuildGaps 闸门，避免将装备未认领模组的干员（如调香师 uniequip_002_flower）
+// 误选进自动配队后在仿真期 100% 拒收。
+func rosterOpHasSupportedSkill(entry core.RosterEntry, skillCount int) (supported bool) {
+	defer func() {
+		if recover() != nil {
+			supported = true
+		}
+	}()
+	h := operatorHandlerFor(entry.CharID)
+	if h == nil {
+		return true
+	}
+	sb, okSB := h.(SpecBuilder)
+	bgc, okBGC := h.(BuildGapCollector)
+	if !okSB || !okBGC {
+		return true
+	}
+	maxSlot := skillCount
+	if maxSlot <= 0 {
+		maxSlot = 1
+	}
+	if entry.Elite == 0 && maxSlot > 1 {
+		maxSlot = 1
+	} else if entry.Elite == 1 && maxSlot > 2 {
+		maxSlot = 2
+	}
+	modID := ""
+	if entry.Module != nil {
+		modID = *entry.Module
+	}
+	modLv := entry.ModuleLevel
+	st := &OperatorStats{
+		CharID:      entry.CharID,
+		Name:        entry.Name,
+		Elite:       entry.Elite,
+		Level:       entry.Level,
+		Potential:   entry.Potential,
+		Module:      modID,
+		ModuleLevel: modLv,
+	}
+	le := LoadoutEntry{
+		CharID:      entry.CharID,
+		Elite:       entry.Elite,
+		Level:       entry.Level,
+		Potential:   entry.Potential,
+		Module:      entry.Module,
+		ModuleLevel: &modLv,
+	}
+	for slot := maxSlot; slot >= 1; slot-- {
+		out := OperatorOut{
+			CharID:       entry.CharID,
+			Name:         entry.Name,
+			AttackTiming: &AttackTimingSpec{ASPD: 100},
+		}
+		row := DeployRow{
+			Entry:     le,
+			Skill:     slot,
+			AutoSkill: true,
+		}
+		if err := sb.BuildSource(&out, st, row, 7); err != nil {
+			continue
+		}
+		gaps, handled := bgc.BuildGaps(&out, row, true)
+		if !handled || len(gaps) == 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // MatchSquadForStage 根据关卡画像与博士练度名册自动生成最优配队与开局策略。
@@ -641,6 +712,15 @@ func MatchSquadForStage(st *Stage, inputs *buildInputs, roster *core.RosterRead,
 	}
 
 	picked := map[string]bool{}
+	simReadyCache := map[string]bool{}
+	isSimReady := func(c scoredRosterOp) bool {
+		if ok, cached := simReadyCache[c.entry.CharID]; cached {
+			return ok
+		}
+		ready := rosterOpHasSupportedSkill(c.entry, len(c.meta.Skills))
+		simReadyCache[c.entry.CharID] = ready
+		return ready
+	}
 	addPick := func(c scoredRosterOp, role, reason string) {
 		if picked[c.entry.Name] || len(res.Picks) >= maxSquad {
 			return
@@ -675,6 +755,9 @@ func MatchSquadForStage(st *Stage, inputs *buildInputs, roster *core.RosterRead,
 			}
 			sc, ok := scoreFn(c)
 			if !ok {
+				continue
+			}
+			if !isSimReady(c) {
 				continue
 			}
 			if bestIdx < 0 || sc > bestScore || (sc == bestScore && c.entry.Name < cands[bestIdx].entry.Name) {
@@ -712,6 +795,9 @@ func MatchSquadForStage(st *Stage, inputs *buildInputs, roster *core.RosterRead,
 			}
 			if strings.EqualFold(c.meta.SubProfessionID, "agent") {
 				bonus += 40.0
+			}
+			if (prof.HasSpyDisguise || prof.MaxCost <= 35) && c.tags["melee"] {
+				bonus += 45.0
 			}
 			return c.power + bonus - float64(c.cost)*1.5, true
 		})
@@ -780,7 +866,11 @@ func MatchSquadForStage(st *Stage, inputs *buildInputs, roster *core.RosterRead,
 	case "high":
 		medicTarget, tankTarget = 2, 2
 	case "extreme":
-		medicTarget, tankTarget = 3, 2
+		medicTarget, tankTarget = 2, 2
+		// 元素高压关需同时配置行医 + 群奶 + 强力单奶（如凯尔希）避免单奶核心被行医挤出
+		if prof.HasElementalDamage {
+			medicTarget = 3
+		}
 	}
 	if prof.OpenerPolicy == OpenerTankFirst && tankTarget > 0 {
 		tankTarget--
@@ -853,6 +943,10 @@ func MatchSquadForStage(st *Stage, inputs *buildInputs, roster *core.RosterRead,
 	if (prof.StealthCount > 0 || prof.HasSpyDisguise) && !hasAntiStealth {
 		pickBest("anti_stealth", "隐匿/密探对策：反隐干员", func(c scoredRosterOp) (float64, bool) {
 			if !c.tags["anti_stealth"] {
+				return 0, false
+			}
+			// 高难关卡不启用未精二（如 E0Lv1 伊内丝 / E1 银灰）的低练度反隐干员
+			if (prof.SurvivalPressure == "high" || prof.SurvivalPressure == "extreme") && c.entry.Elite < 2 {
 				return 0, false
 			}
 			return c.power + 20.0, true

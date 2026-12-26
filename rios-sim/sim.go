@@ -1532,6 +1532,13 @@ func runSimContext(cancelCtx context.Context, spec *Spec) (*Verdict, error) {
 	}
 	dispatchActivityBattleStart(ctx, spec)
 	won := false
+	// 僵局早停监控：所有出怪与待部署清空且 t >= 240s 后，若连续 120s 既无伤害/漏怪也无单位增减，
+	// 说明已陷入死循环僵局（如未显形密探被地形无限冻结），提前结束并标记 TimedOut 避免空跑 900s。
+	lastProgressT := 0.0
+	lastProgDmg := -1.0
+	lastProgLeaks := -1
+	lastProgAliveOps := -1
+	lastProgAliveEn := -1
 	for t < spec.MaxTime {
 		if err := cancelCtx.Err(); err != nil {
 			return nil, err
@@ -2531,6 +2538,34 @@ func runSimContext(cancelCtx context.Context, spec *Spec) (*Verdict, error) {
 		if cursor >= len(spec.Spawns) && !anyActive(enemies) {
 			won = true
 			break
+		}
+		if cursor >= len(spec.Spawns) && len(deploys) == 0 && t >= 240.0 {
+			aliveOps := 0
+			for _, op := range ops {
+				if op.alive() {
+					aliveOps++
+				}
+			}
+			aliveEn := 0
+			for _, e := range enemies {
+				if (e.alive() || e.pendingReborn() || e.rebornLeft > 0) && !e.leaked {
+					aliveEn++
+				}
+			}
+			if lastProgDmg < 0 ||
+				math.Abs(verdict.DamageDealt-lastProgDmg) > 1e-6 ||
+				len(verdict.LeakEvents) != lastProgLeaks ||
+				aliveOps != lastProgAliveOps ||
+				aliveEn != lastProgAliveEn {
+				lastProgDmg = verdict.DamageDealt
+				lastProgLeaks = len(verdict.LeakEvents)
+				lastProgAliveOps = aliveOps
+				lastProgAliveEn = aliveEn
+				lastProgressT = t
+			} else if t-lastProgressT >= 120.0 {
+				won = false
+				break
+			}
 		}
 		// ---- 9. 关卡特有机制（`mech` 包）：**帧末、t += dt 之前**
 		//
@@ -5775,10 +5810,54 @@ func resolve(enemies []*enemy, cost *float64, life *int, t float64,
 			*life -= e.spec.LifeCost
 			verdict.LeakEvents = append(verdict.LeakEvents,
 				[3]any{t, e.spec.Name, e.spec.LifeCost})
+			verdict.LeakPaths = append(verdict.LeakPaths, LeakPathRecord{
+				Time:     t,
+				Name:     e.spec.Name,
+				IsFlying: e.spec.IsFlying,
+				Cells:    extractEnemyRouteCells(e),
+			})
 			verdict.Events = append(verdict.Events,
 				Event{T: t, Kind: "leak", Who: e.spec.Name})
 		}
 	}
+}
+
+// extractEnemyRouteCells 从敌人当前的真实路径腿中采样去重保序的经过格（MAA 坐标）。
+func extractEnemyRouteCells(e *enemy) [][2]int {
+	if e == nil || len(e.spec.Legs) == 0 {
+		return nil
+	}
+	seen := make(map[[2]int]bool, 16)
+	cells := make([][2]int, 0, 16)
+	push := func(x, y float64) {
+		c := [2]int{int(math.Round(x)), int(math.Round(y))}
+		if !seen[c] {
+			seen[c] = true
+			cells = append(cells, c)
+		}
+	}
+	for _, leg := range e.spec.Legs {
+		if leg.Kind == "wait" || leg.Kind == "static" || len(leg.Points) == 0 {
+			continue
+		}
+		if len(leg.Points) == 1 {
+			push(leg.Points[0][0], leg.Points[0][1])
+			continue
+		}
+		for i := 0; i+1 < len(leg.Points); i++ {
+			p0, p1 := leg.Points[i], leg.Points[i+1]
+			steps := int(math.Ceil(math.Max(math.Abs(p1[0]-p0[0]), math.Abs(p1[1]-p0[1]))))
+			if steps <= 0 {
+				push(p0[0], p0[1])
+				continue
+			}
+			for s := 0; s <= steps; s++ {
+				u := float64(s) / float64(steps)
+				push(p0[0]+(p1[0]-p0[0])*u, p0[1]+(p1[1]-p0[1])*u)
+			}
+		}
+	}
+	return cells
 }
 
 // anyActive：场上还有"活着的、没漏的、清得掉的"敌人吗（run 1907-1912）。
