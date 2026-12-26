@@ -947,6 +947,12 @@ func MatchSquadForStage(st *Stage, inputs *buildInputs, roster *core.RosterRead,
 		medicTarget--
 	}
 
+	// 锁费多蓝门图由下方 low_cost_blocker 承担双路前置阻挡，主重装缩减为 1 席，
+	// 避免 2 名超费重装 + 2 名低费阻挡合计占 4 席而挤出核心输出位。
+	if prof.MaxCost > 0 && prof.MaxCost <= 35 && prof.GoalCount >= 2 && tankTarget > 1 {
+		tankTarget = 1
+	}
+
 	for t := 0; t < tankTarget; t++ {
 		wantHealTank := t == 0 && (prof.SurvivalPressure == "high" || prof.SurvivalPressure == "extreme" || prof.OpenerPolicy != OpenerTankFirst)
 		pickBest("tank", "地面阻挡与承伤", func(c scoredRosterOp) (float64, bool) {
@@ -969,20 +975,30 @@ func MatchSquadForStage(st *Stage, inputs *buildInputs, roster *core.RosterRead,
 		})
 	}
 
-	// 锁费/密探关卡：若当前已选队伍中没有可在初始费用上限内落地的持久地面阻挡位（block>=2），
-	// 补充一名 cost <= prof.MaxCost 的高练度近战阻挡干员，避免开局被费用上限卡死。
+	// 锁费/密探关卡：确保已选队伍中有可在初始费用上限内落地的持久地面阻挡位（block>=2）；
+	// 单蓝门至少 1 名，多蓝门（GoalCount >= 2）至少 2 名（若无第二名 block>=2 则放宽至 block>=1），
+	// 避免开局多路防线被费用上限卡死。
 	if (prof.MaxCost > 0 && prof.MaxCost <= 35) || prof.HasSpyDisguise {
 		capCost := int(prof.MaxCost)
 		if capCost <= 0 {
 			capCost = 20
 		}
+		needLowCostBlockers := 1
+		if prof.GoalCount >= 2 {
+			needLowCostBlockers = 2
+		}
 		blockByOp := make(map[string]int, len(cands))
+		subProfByOp := make(map[string]string, len(cands))
 		for _, c := range cands {
 			blockByOp[c.entry.Name] = c.block
+			subProfByOp[c.entry.Name] = c.meta.SubProfessionID
 		}
-		hasLowCostBlocker := false
+		lowCostBlockers := 0
 		for _, pk := range res.Picks {
 			if pk.Cost > capCost || blockByOp[pk.Operator] < 2 {
+				continue
+			}
+			if strings.EqualFold(subProfByOp[pk.Operator], "dollkeeper") {
 				continue
 			}
 			isMelee, isFlag, isFast := false, false, false
@@ -997,16 +1013,15 @@ func MatchSquadForStage(st *Stage, inputs *buildInputs, roster *core.RosterRead,
 				}
 			}
 			if isMelee && !isFlag && !isFast {
-				hasLowCostBlocker = true
-				break
+				lowCostBlockers++
 			}
 		}
-		if !hasLowCostBlocker {
-			pickBest("low_cost_blocker", "锁费/鉴谍低费地面阻挡位", func(c scoredRosterOp) (float64, bool) {
+		pickLowCostBlocker := func(minBlock int) bool {
+			return pickBest("low_cost_blocker", "锁费/鉴谍低费地面阻挡位", func(c scoredRosterOp) (float64, bool) {
 				if !c.tags["melee"] || c.tags["vanguard_dp"] || c.tags["fast_redeploy"] {
 					return 0, false
 				}
-				if c.block < 2 || c.cost > capCost {
+				if c.block < minBlock || c.cost > capCost {
 					return 0, false
 				}
 				// 跳过切替身后 0 阻挡的傀儡师，确保稳定拦截鉴谍
@@ -1021,6 +1036,17 @@ func MatchSquadForStage(st *Stage, inputs *buildInputs, roster *core.RosterRead,
 				}
 				return c.power + bonus - float64(c.cost)*1.0, true
 			})
+		}
+		for lowCostBlockers < needLowCostBlockers {
+			if pickLowCostBlocker(2) {
+				lowCostBlockers++
+				continue
+			}
+			if lowCostBlockers >= 1 && pickLowCostBlocker(1) {
+				lowCostBlockers++
+				continue
+			}
+			break
 		}
 	}
 

@@ -155,6 +155,39 @@ func TestBuildOrderSwapCandidates_MovesVanguardAndHealer(t *testing.T) {
 	}
 }
 
+func TestBuildOrderSwapCandidates_PromotesLateVanguardToFront(t *testing.T) {
+	st := &Stage{LevelID: "test_stage"}
+	roles := map[string]opRoleInfo{
+		"op0": {Profession: "WARRIOR", IsMelee: true, DeployCost: 19},
+		"op1": {Profession: "CASTER", DeployCost: 22},
+		"op2": {Profession: "SNIPER", DeployCost: 16},
+		"op3": {Profession: "MEDIC", IsSupport: true, DeployCost: 18},
+		"op4": {Profession: "TANK", IsMelee: true, DeployCost: 23},
+		"vg5": {Profession: "PIONEER", IsVanguard: true, IsFlagBearer: true, IsMelee: true, DeployCost: 10},
+	}
+	seedV := &Verdict{
+		Life:       0,
+		Leaks:      2,
+		LeakEvents: [][3]any{{45.0, "enemy_a", 1}},
+	}
+	seed := scoredState{
+		key: rankOf(seedV),
+		state: []CandidateRow{
+			{Operator: "op0", Position: [2]int{1, 1}, Direction: "Right", Skill: 2},
+			{Operator: "op1", Position: [2]int{2, 2}, Direction: "Right", Skill: 3},
+			{Operator: "op2", Position: [2]int{3, 2}, Direction: "Right", Skill: 3},
+			{Operator: "op3", Position: [2]int{4, 2}, Direction: "Left", Skill: 2},
+			{Operator: "op4", Position: [2]int{5, 1}, Direction: "Left", Skill: 2},
+			{Operator: "vg5", Position: [2]int{6, 1}, Direction: "Left", Skill: 1},
+		},
+		v: seedV,
+	}
+	cands := buildOrderSwapCandidates(st, seed, roles, nil, 10)
+	if len(cands) == 0 || cands[0].state[0].Operator != "vg5" {
+		t.Fatalf("expected late DP vanguard vg5 promoted to index 0 first, got %+v", cands)
+	}
+}
+
 func TestBuildManualSkillTimingCandidates_AlignsCrisisWindow(t *testing.T) {
 	st := &Stage{LevelID: "test_stage"}
 	roles := map[string]opRoleInfo{
@@ -235,6 +268,60 @@ func TestRefineWithV5LNS_MultiRoundImprovementAndEarlyStop(t *testing.T) {
 	}
 	if starsOf(got.v) != 3 {
 		t.Fatalf("expected 3-star via 2-round LNS, got stars=%d label=%q", starsOf(got.v), label)
+	}
+}
+
+func TestRefineWithV5LNS_BreakthroughSeedContinuation(t *testing.T) {
+	st := &Stage{LevelID: "test_stage"}
+	roles := map[string]opRoleInfo{
+		"逻各斯": {Profession: "CASTER", DeployCost: 21},
+		"桃金娘": {Profession: "PIONEER", IsVanguard: true, IsFlagBearer: true, DeployCost: 10},
+		"调香师": {Profession: "MEDIC", IsSupport: true, DeployCost: 16},
+	}
+	initV := &Verdict{
+		Won:            false,
+		Life:           0,
+		Leaks:          3,
+		Kills:          50,
+		OperatorDeaths: 1,
+		Events:         []Event{{T: 22.0, Kind: "death", Who: "逻各斯"}},
+		LeakEvents:     [][3]any{{40.0, "enemy_a", 3}},
+	}
+	initState := []CandidateRow{
+		{Operator: "逻各斯", Position: [2]int{2, 2}, Direction: "Right", Skill: 3},
+		{Operator: "桃金娘", Position: [2]int{1, 1}, Direction: "Right", Skill: 1},
+		{Operator: "调香师", Position: [2]int{3, 2}, Direction: "Left", Skill: 2},
+	}
+	initPlan := planFromState(st.LevelID, initState, nil)
+	seed := scoredState{key: rankOf(initV), state: initState, plan: &initPlan, v: initV}
+
+	// Round 0: [桃金娘, 逻各斯, 调香师] has fewer kills (30 < 50, so does NOT beat best.key),
+	// but reduces leaks (2 < 3) and delays first leak (+10s). LNS must retain it as a
+	// breakthrough seed so round 1 can derive [桃金娘, 调香师, 逻各斯] -> 3-star.
+	eval := func(_ context.Context, p core.PlayPlan) (*core.PlayPlan, *Verdict, string, error) {
+		pCopy := p
+		if len(p.Deploys) == 3 && p.Deploys[0].Operator == "桃金娘" && p.Deploys[1].Operator == "调香师" {
+			return &pCopy, &Verdict{Won: true, Life: 3, Leaks: 0, Kills: 60}, "", nil
+		}
+		if len(p.Deploys) == 3 && p.Deploys[0].Operator == "桃金娘" {
+			return &pCopy, &Verdict{
+				Won: false, Life: 0, Leaks: 2, Kills: 30, OperatorDeaths: 1,
+				Events:     []Event{{T: 30.0, Kind: "death", Who: "逻各斯"}},
+				LeakEvents: [][3]any{{50.0, "enemy_a", 2}},
+			}, "", nil
+		}
+		return &pCopy, &Verdict{
+			Won: false, Life: 0, Leaks: 3, Kills: 40, OperatorDeaths: 1,
+			LeakEvents: [][3]any{{40.0, "enemy_a", 3}},
+		}, "", nil
+	}
+
+	got, evals, label := refineWithV5LNS(context.Background(), st, []scoredState{seed}, nil, nil, roles, nil, nil, nil, nil, nil, 1, 4, eval)
+	if evals == 0 || got == nil {
+		t.Fatalf("expected breakthrough continuation to find improvement, got nil (evals=%d)", evals)
+	}
+	if starsOf(got.v) != 3 {
+		t.Fatalf("expected 3-star via LNS breakthrough continuation, got stars=%d label=%q", starsOf(got.v), label)
 	}
 }
 

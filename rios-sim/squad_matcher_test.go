@@ -184,3 +184,57 @@ func TestMatcherLowCostBlockerUnderCostCap(t *testing.T) {
 		t.Fatalf("expected low_cost_blocker 怒潮凛冬 under MaxCost=20 despite 1-block vanguard 风笛, got picks=%+v", got.Picks)
 	}
 }
+
+func TestMatcherLowCostBlockersMultiGoalUnderCostCap(t *testing.T) {
+	if _, err := loadCharTable(); err != nil {
+		t.Skip(err)
+	}
+	st := &Stage{
+		LevelID: "test_multi_goal_cap",
+		Options: StageOptions{MaxCost: 20, InitialCost: 10, CostIncreaseTime: 1},
+		Map:     StageMap{Tiles: [][]Tile{{{Key: "tile_end"}, {Key: "tile_end"}}}},
+	}
+	roster := &core.RosterRead{Entries: []core.RosterEntry{
+		{Name: "桃金娘", CharID: "char_151_myrtle", Elite: 2, Level: 70},
+		{Name: "风笛", CharID: "char_222_bpipe", Elite: 2, Level: 90},
+		{Name: "星熊", CharID: "char_136_hsguma", Elite: 2, Level: 90},
+		{Name: "怒潮凛冬", CharID: "char_1051_headb2", Elite: 2, Level: 90},
+		{Name: "拉普兰德", CharID: "char_140_whitew", Elite: 2, Level: 80},
+		{Name: "逻各斯", CharID: "char_4133_logos", Elite: 2, Level: 90},
+	}}
+	got, err := MatchSquadForStage(st, nil, roster, SquadMatchQuery{MaxSquad: 5})
+	if err != nil {
+		t.Fatalf("MatchSquadForStage err=%v", err)
+	}
+	blockers := 0
+	for _, pk := range got.Picks {
+		if pk.Role == "low_cost_blocker" {
+			blockers++
+		}
+	}
+	if blockers < 2 {
+		t.Fatalf("expected at least 2 low_cost_blocker picks on multi-goal cost-capped stage, got %d (picks=%+v)", blockers, got.Picks)
+	}
+
+	// Fallback to block>=1 when only one block>=2 low-cost melee is available.
+	rosterFallback := &core.RosterRead{Entries: []core.RosterEntry{
+		{Name: "桃金娘", CharID: "char_151_myrtle", Elite: 2, Level: 70},
+		{Name: "星熊", CharID: "char_136_hsguma", Elite: 2, Level: 90},
+		{Name: "怒潮凛冬", CharID: "char_1051_headb2", Elite: 2, Level: 90},
+		{Name: "山", CharID: "char_264_f12yin", Elite: 2, Level: 90},
+		{Name: "逻各斯", CharID: "char_4133_logos", Elite: 2, Level: 90},
+	}}
+	gotFB, err := MatchSquadForStage(st, nil, rosterFallback, SquadMatchQuery{MaxSquad: 5})
+	if err != nil {
+		t.Fatalf("MatchSquadForStage fallback err=%v", err)
+	}
+	fbBlockers := 0
+	for _, pk := range gotFB.Picks {
+		if pk.Role == "low_cost_blocker" {
+			fbBlockers++
+		}
+	}
+	if fbBlockers < 2 {
+		t.Fatalf("expected block>=1 fallback for 2nd low_cost_blocker, got %d (picks=%+v)", fbBlockers, gotFB.Picks)
+	}
+}

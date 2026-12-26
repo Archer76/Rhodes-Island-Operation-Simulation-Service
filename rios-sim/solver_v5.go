@@ -1202,9 +1202,19 @@ func buildOrderSwapCandidates(
 	}
 	seen[exactOrderSig(seed.state)] = true
 
-	// 1) 将队内先锋前移至第 0 位
-	for i := 1; i < n; i++ {
-		if roles[seed.state[i].Operator].IsVanguard {
+	// 1) 将队内先锋前移至第 0 位（存在漏怪或阵亡时优先把投锋等爆费先锋前置以提速多路展开）
+	for pass := 0; pass < 2; pass++ {
+		for i := 1; i < n; i++ {
+			r := roles[seed.state[i].Operator]
+			if !r.IsVanguard {
+				continue
+			}
+			if pass == 0 && !r.IsFlagBearer {
+				continue
+			}
+			if pass == 1 && r.IsFlagBearer {
+				continue
+			}
 			perm := make([]CandidateRow, 0, n)
 			perm = append(perm, seed.state[i])
 			perm = append(perm, seed.state[:i]...)
@@ -2288,6 +2298,21 @@ func refineWithV5LNSWithBudget(
 		curSeeds = curSeeds[:2]
 	}
 
+	const maxBreakthroughHops = 2
+	breakthroughUsed := 0
+	sigOf := func(sc scoredState) string {
+		if sc.plan != nil {
+			if s := planCacheSignature(*sc.plan); s != "" {
+				return s
+			}
+		}
+		return exactOrderSig(sc.state)
+	}
+	usedBreakthroughSigs := make(map[string]bool, len(seeds)+4)
+	for _, s := range seeds {
+		usedBreakthroughSigs[sigOf(s)] = true
+	}
+
 	finisherPending := false
 	for round := 0; round < maxRounds || finisherPending; round++ {
 		if parent.Err() != nil {
@@ -2377,7 +2402,11 @@ func refineWithV5LNSWithBudget(
 		}()
 
 		wasLeaking := best.v != nil && best.v.Leaks > 0
+		bestFirstLeak, _ := firstLeakInfo(best.v)
 		improved := false
+		hasBreakthrough := false
+		var bestBreakthrough scoredState
+		bestBTFirstLeak := 0.0
 		for r := range outc {
 			if r.err != nil || r.v == nil {
 				continue
@@ -2396,6 +2425,20 @@ func refineWithV5LNSWithBudget(
 				if starsOf(r.v) == 3 {
 					cancel()
 				}
+			} else if !finishOnly && best.v != nil && best.v.Life == 0 && best.v.Leaks > 0 {
+				candFirstLeak, _ := firstLeakInfo(sc.v)
+				isBreakthrough := sc.v.Leaks < best.v.Leaks ||
+					(sc.v.Leaks <= best.v.Leaks && bestFirstLeak > 0 && candFirstLeak >= bestFirstLeak+8.0)
+				if isBreakthrough && !usedBreakthroughSigs[sigOf(sc)] {
+					if !hasBreakthrough ||
+						sc.v.Leaks < bestBreakthrough.v.Leaks ||
+						(sc.v.Leaks == bestBreakthrough.v.Leaks && candFirstLeak > bestBTFirstLeak) ||
+						(sc.v.Leaks == bestBreakthrough.v.Leaks && candFirstLeak == bestBTFirstLeak && sc.key.better(bestBreakthrough.key)) {
+						bestBreakthrough = sc
+						bestBTFirstLeak = candFirstLeak
+						hasBreakthrough = true
+					}
+				}
 			}
 		}
 		cancel()
@@ -2403,7 +2446,19 @@ func refineWithV5LNSWithBudget(
 		if starsOf(best.v) == 3 {
 			return &best, totalEvals, bestLabel
 		}
-		if !improved || finishOnly {
+		if finishOnly {
+			break
+		}
+		if !improved {
+			if hasBreakthrough && breakthroughUsed < maxBreakthroughHops && best.v != nil && best.v.Life == 0 && best.v.Leaks > 0 {
+				breakthroughUsed++
+				usedBreakthroughSigs[sigOf(bestBreakthrough)] = true
+				if time.Since(roundStart) >= slowRoundThreshold {
+					maxPerRound = slowPerRound
+				}
+				curSeeds = []scoredState{bestBreakthrough, best}
+				continue
+			}
 			break
 		}
 		finisherPending = wasLeaking && needsFinisherPass(best, st.Options.MaxLifePoint, maxOps, maxRounds-round-1, maxLNSWallTime-time.Since(lnsStart))
