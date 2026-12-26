@@ -2016,6 +2016,25 @@ func refineWithV5LNS(
 	minOps, maxOps int,
 	evalPlan func(context.Context, core.PlayPlan) (*core.PlayPlan, *Verdict, string, error),
 ) (*scoredState, int, string) {
+	return refineWithV5LNSWithBudget(parent, st, seeds, baseCands, fallbackCands, roles, altSkills, allyPool, leakIdx, respawnByOp, roster, minOps, maxOps, 0, evalPlan)
+}
+
+func refineWithV5LNSWithBudget(
+	parent context.Context,
+	st *Stage,
+	seeds []scoredState,
+	baseCands []CandidateRow,
+	fallbackCands []CandidateRow,
+	roles map[string]opRoleInfo,
+	altSkills map[string][]altSkillChoice,
+	allyPool *allyCoveragePool,
+	leakIdx *leakRouteIndex,
+	respawnByOp map[string]float64,
+	roster *core.RosterRead,
+	minOps, maxOps int,
+	budgetOverride time.Duration,
+	evalPlan func(context.Context, core.PlayPlan) (*core.PlayPlan, *Verdict, string, error),
+) (*scoredState, int, string) {
 	if len(seeds) == 0 {
 		return nil, 0, ""
 	}
@@ -2038,6 +2057,12 @@ func refineWithV5LNS(
 	maxLNSWallTime := 14 * time.Second
 	if len(best.state) >= 6 || best.v != nil && best.v.TimedOut {
 		maxLNSWallTime = 22 * time.Second
+	}
+	if budgetOverride > 0 {
+		maxLNSWallTime = budgetOverride
+		if maxLNSWallTime >= 35*time.Second && maxRounds < 5 {
+			maxRounds = 5
+		}
 	}
 	const slowRoundThreshold = 4 * time.Second
 

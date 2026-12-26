@@ -65,6 +65,7 @@ type SolveQuery struct {
 	AutoMatch    bool              `json:"auto_match,omitempty"`
 	MaxSquad     int               `json:"max_squad,omitempty"`
 	OpenerPolicy string            `json:"opener_policy,omitempty"`
+	MaxWallSec   float64           `json:"max_wall_sec,omitempty"`
 	//: 闸门的两个口径参数。**nil ⇒ 照权威的常量**（`ak_tactic/simgo/verifier.py:85`：
 	//: `GATE_ALLOW_DEVICES=True` / `GATE_ALLOW_SKILLS=False`）。
 	//:
@@ -742,9 +743,22 @@ func SolveWithProgress(level, path string, q SolveQuery, notify func(progress.Sn
 	var beamStates []scoredState
 	var overall *scoredState
 	slowStage := false
-	beamWallBudget := 38 * time.Second
+	beamWallBudget := 90 * time.Second
+	lnsWallBudget := 30 * time.Second
 	if maxOps >= 8 {
-		beamWallBudget = 55 * time.Second
+		beamWallBudget = 135 * time.Second
+		lnsWallBudget = 45 * time.Second
+	}
+	if q.MaxWallSec > 0 {
+		total := time.Duration(q.MaxWallSec * float64(time.Second))
+		beamWallBudget = total * 3 / 4
+		lnsWallBudget = total - beamWallBudget
+		if beamWallBudget < 5*time.Second {
+			beamWallBudget = 5 * time.Second
+		}
+		if lnsWallBudget < 5*time.Second {
+			lnsWallBudget = 5 * time.Second
+		}
 	}
 	for depth := 1; depth <= maxOps; depth++ {
 		if depth > 1 && time.Since(started) >= beamWallBudget {
@@ -879,8 +893,8 @@ func SolveWithProgress(level, path string, q SolveQuery, notify func(progress.Sn
 			seeds = []scoredState{*overall}
 		}
 		emit("refining", "静态挂机未达三星，尝试 v5 递增 LNS（顺序重排/1-opt/手动技能轴/撤退再部署）...")
-		if refined, extraEvals, label := refineWithV5LNS(
-			context.Background(), st, seeds, baseCands, fallbackCands, roles, altSkills, allyPool, leakIdx, respawnByOp, roster, minOps, maxOps,
+		if refined, extraEvals, label := refineWithV5LNSWithBudget(
+			context.Background(), st, seeds, baseCands, fallbackCands, roles, altSkills, allyPool, leakIdx, respawnByOp, roster, minOps, maxOps, lnsWallBudget,
 			func(ctx context.Context, p core.PlayPlan) (*core.PlayPlan, *Verdict, string, error) {
 				return evalPlanWithInputsContext(ctx, level, path, q, st, p, inputs)
 			},
