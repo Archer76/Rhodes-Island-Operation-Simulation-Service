@@ -28,30 +28,37 @@ const (
 )
 
 type StageProfile struct {
-	LevelID            string       `json:"level_id"`
-	Code               string       `json:"code"`
-	InitialCost        float64      `json:"initial_cost"`
-	MaxCost            float64      `json:"max_cost"`
-	CostIncreaseTime   float64      `json:"cost_increase_time"`
-	CharacterLimit     int          `json:"character_limit"`
-	GoalCount          int          `json:"goal_count"`
-	HighlandCount      int          `json:"highland_count"`
-	GroundCount        int          `json:"ground_count"`
-	TotalEnemies       int          `json:"total_enemies"`
-	EarliestThreatSec  float64      `json:"earliest_threat_sec"`
-	EarlyRushCount     int          `json:"early_rush_count"` // 35s 内可能抵达蓝门的敌人数
-	FlyingCount        int          `json:"flying_count"`
-	HighDefCount       int          `json:"high_def_count"`
-	HighResCount       int          `json:"high_res_count"`
-	BossCount          int          `json:"boss_count"`
-	StealthCount       int          `json:"stealth_count"`
-	HasSpyDisguise     bool         `json:"has_spy_disguise"`
-	HasElementalDamage bool         `json:"has_elemental_damage"`
-	HasGlobalHazard    bool         `json:"has_global_hazard"`
-	MaxEnemyATK        float64      `json:"max_enemy_atk"`
-	SurvivalPressure   string       `json:"survival_pressure"` // low | medium | high | extreme
-	OpenerPolicy       OpenerPolicy `json:"opener_policy"`
-	OpenerReason       string       `json:"opener_reason"`
+	LevelID             string       `json:"level_id"`
+	Code                string       `json:"code"`
+	InitialCost         float64      `json:"initial_cost"`
+	MaxCost             float64      `json:"max_cost"`
+	CostIncreaseTime    float64      `json:"cost_increase_time"`
+	CharacterLimit      int          `json:"character_limit"`
+	GoalCount           int          `json:"goal_count"`
+	HighlandCount       int          `json:"highland_count"`
+	GroundCount         int          `json:"ground_count"`
+	TotalEnemies        int          `json:"total_enemies"`
+	EarliestThreatSec   float64      `json:"earliest_threat_sec"`
+	EarlyRushCount      int          `json:"early_rush_count"` // 35s 内可能抵达蓝门的敌人数
+	FlyingCount         int          `json:"flying_count"`
+	HighDefCount        int          `json:"high_def_count"`
+	HighResCount        int          `json:"high_res_count"`
+	DualHighResCount    int          `json:"dual_high_res_count"`
+	HighEpResCount      int          `json:"high_ep_res_count"`
+	StunImmuneCount     int          `json:"stun_immune_count"`
+	FrozenImmuneCount   int          `json:"frozen_immune_count"`
+	SilenceImmuneCount  int          `json:"silence_immune_count"`
+	LevitateImmuneCount int          `json:"levitate_immune_count"`
+	StatusImmuneRatio   float64      `json:"status_immune_ratio"`
+	BossCount           int          `json:"boss_count"`
+	StealthCount        int          `json:"stealth_count"`
+	HasSpyDisguise      bool         `json:"has_spy_disguise"`
+	HasElementalDamage  bool         `json:"has_elemental_damage"`
+	HasGlobalHazard     bool         `json:"has_global_hazard"`
+	MaxEnemyATK         float64      `json:"max_enemy_atk"`
+	SurvivalPressure    string       `json:"survival_pressure"` // low | medium | high | extreme
+	OpenerPolicy        OpenerPolicy `json:"opener_policy"`
+	OpenerReason        string       `json:"opener_reason"`
 }
 
 type SquadMatchQuery struct {
@@ -283,11 +290,33 @@ func analyzeStageProfile(st *Stage, inputs *buildInputs, difficulty string) Stag
 			if es.IsFlying {
 				p.FlyingCount += cnt
 			}
-			if derefFloat(es.Defense) >= 600 {
+			def := derefFloat(es.Defense)
+			res := derefFloat(es.MagicRes)
+			if def >= 600 {
 				p.HighDefCount += cnt
 			}
-			if derefFloat(es.MagicRes) >= 50 {
+			if res >= 50 {
 				p.HighResCount += cnt
+			}
+			if def >= 800 && res >= 40 {
+				p.DualHighResCount += cnt
+			}
+			if derefFloat(es.EpResistance) >= 50 || derefFloat(es.EpDamageResistance) >= 50 {
+				p.HighEpResCount += cnt
+			}
+			if es.Immunities != nil {
+				if es.Immunities["stunImmune"] {
+					p.StunImmuneCount += cnt
+				}
+				if es.Immunities["frozenImmune"] {
+					p.FrozenImmuneCount += cnt
+				}
+				if es.Immunities["silenceImmune"] {
+					p.SilenceImmuneCount += cnt
+				}
+				if es.Immunities["levitateImmune"] {
+					p.LevitateImmuneCount += cnt
+				}
 			}
 			if isEnemyBossLevelType(es.LevelType) {
 				p.BossCount += cnt
@@ -330,6 +359,11 @@ func analyzeStageProfile(st *Stage, inputs *buildInputs, difficulty string) Stag
 				p.EarlyRushCount += cnt
 			}
 		}
+	}
+
+	if p.TotalEnemies > 0 {
+		maxHardCCImm := max(p.StunImmuneCount, max(p.FrozenImmuneCount, p.LevitateImmuneCount))
+		p.StatusImmuneRatio = float64(maxHardCCImm) / float64(p.TotalEnemies)
 	}
 
 	// 4. 生存压力评级
@@ -553,6 +587,9 @@ func buildRosterCandidatesForMatcher(roster *core.RosterRead) []scoredRosterOp {
 			tags["arts_dps"] = true
 			tags["anti_air"] = true
 			tags["dps"] = true
+			if sub == "shaper" {
+				tags["summon_blocker"] = true
+			}
 		case "SNIPER":
 			tags["phys_dps"] = true
 			tags["anti_air"] = true
@@ -606,6 +643,39 @@ func buildRosterCandidatesForMatcher(roster *core.RosterRead) []scoredRosterOp {
 			tags["global_carry"] = true
 			tags["anti_air"] = true
 			tags["dps"] = true
+			tags["range_aoe"] = true
+		}
+		// 伤害类型特征：真实伤害 / 元素与脆弱弱点伤害
+		fullDesc := meta.Description + "\n" + skillText
+		if strings.Contains(fullDesc, "真实伤害") {
+			tags["true_dmg"] = true
+		}
+		if strings.Contains(fullDesc, "元素伤害") || strings.Contains(fullDesc, "凋亡损伤") ||
+			strings.Contains(fullDesc, "灼燃损伤") || strings.Contains(fullDesc, "神经损伤") ||
+			strings.Contains(fullDesc, "脆弱") || strings.Contains(fullDesc, "无视目标") ||
+			strings.Contains(fullDesc, "受到的伤害提高") || strings.Contains(fullDesc, "受到的物理伤害提高") ||
+			strings.Contains(fullDesc, "受到的法术伤害提高") {
+			tags["weakness_dmg"] = true
+		}
+		// 攻击覆盖形态区分：「攻击范围内所有敌人（真群攻）」>「多目标攻击」>「仅攻击所有阻挡的敌人（阻挡群攻）」
+		if strings.Contains(fullDesc, "范围内所有敌人") || strings.Contains(fullDesc, "范围内的所有敌人") ||
+			strings.Contains(fullDesc, "范围内全部敌人") || strings.Contains(fullDesc, "范围内所有目标") {
+			tags["range_aoe"] = true
+		} else if strings.Contains(fullDesc, "同时攻击") || strings.Contains(fullDesc, "数名敌人") ||
+			strings.Contains(fullDesc, "个敌人造成") {
+			tags["multi_target"] = true
+		}
+		if sub == "centurion" || strings.Contains(fullDesc, "阻挡的所有敌人") || strings.Contains(fullDesc, "所有阻挡的敌人") {
+			tags["block_aoe"] = true
+		}
+		// 异常状态控制标签（用于在高异常免疫关卡降权纯控制依赖）
+		if strings.Contains(fullDesc, "眩晕") || strings.Contains(fullDesc, "冻结") ||
+			strings.Contains(fullDesc, "寒冷") || strings.Contains(fullDesc, "浮空") ||
+			strings.Contains(fullDesc, "沉睡") {
+			tags["status_control"] = true
+		}
+		if sub == "summoner" && strings.Contains(fullDesc, "阻挡") {
+			tags["summon_blocker"] = true
 		}
 		if tags["dps"] && stars == 6 && entry.Elite >= 2 {
 			tags["core_carry"] = true
@@ -1083,16 +1153,62 @@ func MatchSquadForStage(st *Stage, inputs *buildInputs, roster *core.RosterRead,
 		})
 	}
 
-	// ---- 步骤 4：按物法抗性与防空需求填满核心超大杯输出 ----
+	// ---- 步骤 4：按物法/元素/异常抗性与输出覆盖形态填满核心超大杯输出 ----
 	needArts := prof.HighDefCount > 0 || prof.HighResCount <= prof.HighDefCount
 	needPhys := prof.HighResCount > 0 || prof.FlyingCount > 0
+	dualHighRes := prof.DualHighResCount > 0 || (prof.HighDefCount > 0 && prof.HighResCount > 0)
+	highEpRes := prof.TotalEnemies > 0 && float64(prof.HighEpResCount)/float64(prof.TotalEnemies) >= 0.4
+	crowdStage := prof.TotalEnemies >= 40 || prof.GoalCount >= 2
+	multiBlockNeed := prof.GoalCount >= 2 || prof.HasSpyDisguise || prof.SurvivalPressure == "extreme"
+
+	dpsMechanismBonus := func(c scoredRosterOp) float64 {
+		b := 0.0
+		if dualHighRes {
+			if c.tags["true_dmg"] {
+				b += 28.0
+			}
+			if c.tags["weakness_dmg"] {
+				if highEpRes && !c.tags["true_dmg"] {
+					b += 8.0
+				} else {
+					b += 20.0
+				}
+			}
+		} else {
+			if c.tags["true_dmg"] {
+				b += 10.0
+			}
+			if c.tags["weakness_dmg"] && !highEpRes {
+				b += 8.0
+			}
+		}
+		// 区分真群攻（攻击范围内所有敌人）> 多目标 > 阻挡群攻（仅打阻挡敌人）
+		if crowdStage {
+			if c.tags["range_aoe"] {
+				b += 10.0
+			} else if c.tags["multi_target"] {
+				b += 6.0
+			} else if c.tags["block_aoe"] {
+				b += 4.0
+			}
+		}
+		// 塑灵术士/召唤阻挡干员在多蓝门/鉴谍/高压图具备额外阻挡价值
+		if multiBlockNeed && c.tags["summon_blocker"] {
+			b += 22.0
+		}
+		// 高硬控免疫关卡：仅对非核心输出的纯控场位降权，避免误伤附带异常效果的高倍率核心输出
+		if prof.StatusImmuneRatio >= 0.5 && c.tags["status_control"] && !c.tags["core_carry"] && !c.tags["true_dmg"] && !c.tags["range_aoe"] {
+			b -= 12.0
+		}
+		return b
+	}
 
 	if needArts {
 		pickBest("core_arts_dps", "破甲/法伤核心输出", func(c scoredRosterOp) (float64, bool) {
-			if !c.tags["arts_dps"] {
+			if !c.tags["arts_dps"] && !c.tags["true_dmg"] {
 				return 0, false
 			}
-			bonus := 0.0
+			bonus := dpsMechanismBonus(c)
 			if c.tags["core_carry"] {
 				bonus += 30.0
 			}
@@ -1101,10 +1217,10 @@ func MatchSquadForStage(st *Stage, inputs *buildInputs, roster *core.RosterRead,
 	}
 	if needPhys {
 		pickBest("core_phys_dps", "高法抗/防空物理核心输出", func(c scoredRosterOp) (float64, bool) {
-			if !c.tags["phys_dps"] {
+			if !c.tags["phys_dps"] && !c.tags["true_dmg"] {
 				return 0, false
 			}
-			bonus := 0.0
+			bonus := dpsMechanismBonus(c)
 			if c.tags["core_carry"] {
 				bonus += 30.0
 			}
@@ -1120,7 +1236,7 @@ func MatchSquadForStage(st *Stage, inputs *buildInputs, roster *core.RosterRead,
 			if !c.tags["dps"] && !c.tags["support"] {
 				return 0, false
 			}
-			bonus := 0.0
+			bonus := dpsMechanismBonus(c)
 			if c.tags["core_carry"] {
 				bonus += 35.0
 			}

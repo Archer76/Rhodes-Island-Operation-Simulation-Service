@@ -247,3 +247,28 @@ func TestMatcherLowCostBlockerExcludesSkywalker(t *testing.T) {
 		t.Fatalf("stable melee subprofessions must not be excluded")
 	}
 }
+
+func TestMatcherProfileResistanceAndImmunityExtraction(t *testing.T) {
+	st := &Stage{
+		LevelID: "test_resist",
+		Code:    "TEST-RES",
+		Options: StageOptions{InitialCost: 10, MaxCost: 99, CostIncreaseTime: 1, CharacterLimit: 8},
+		Map: StageMap{
+			Width: 3, Height: 1,
+			Tiles: [][]Tile{{
+				{Key: "tile_start"},
+				{Key: "tile_road", Buildable: "MELEE", Height: "LOWLAND"},
+				{Key: "tile_end"},
+			}},
+		},
+		Routes: []Route{{Start: [2]int{0, 0}, End: [2]int{2, 0}}},
+		Spawns: []EnemySpawn{{EnemyID: "enemy_1542_wdslm", Level: 1, Count: 2, RouteIndex: 0}},
+	}
+	prof := analyzeStageProfile(st, nil, "NORMAL")
+	if prof.TotalEnemies != 2 {
+		t.Fatalf("expected 2 enemies, got %d", prof.TotalEnemies)
+	}
+	if prof.StatusImmuneRatio <= 0 {
+		t.Fatalf("expected non-zero status immune ratio for boss enemy_1542_wdslm, got %+v", prof)
+	}
+}
