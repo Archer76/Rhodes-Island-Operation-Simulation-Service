@@ -122,6 +122,7 @@ func selectDiverseBeamV5WithOpener(uniq []scoredState, beam int, roles map[strin
 	bestElapsed := 0.0
 	bestFirstLeak := 0.0
 	minDeaths := math.MaxInt32
+	minLeaks := math.MaxInt32
 	for _, s := range selected {
 		if s.v == nil || starsOf(s.v) > 0 || s.v.Life > 0 {
 			allCollapsed = false
@@ -133,6 +134,9 @@ func selectDiverseBeamV5WithOpener(uniq []scoredState, beam int, roles map[strin
 		if s.v.OperatorDeaths < minDeaths {
 			minDeaths = s.v.OperatorDeaths
 		}
+		if s.v.Leaks < minLeaks {
+			minLeaks = s.v.Leaks
+		}
 		ft, _ := firstLeakInfo(s.v)
 		if s.v.Leaks == 0 {
 			ft = s.v.Elapsed + 999.0
@@ -142,7 +146,7 @@ func selectDiverseBeamV5WithOpener(uniq []scoredState, beam int, roles map[strin
 		}
 	}
 	if allCollapsed && beam >= 4 {
-		// 2a) 首漏推迟 / 高威胁防漏槽：优先保护把漏怪时间显著推后（或少漏高威胁敌人）的分支
+		// 2a) 首漏推迟 / 少漏防漏槽：优先保护减少漏怪数或把首漏时间显著推后的分支
 		antiLeakSlot := beam - 1
 		if antiLeakSlot == vanguardSlot {
 			antiLeakSlot = beam - 2
@@ -158,12 +162,13 @@ func selectDiverseBeamV5WithOpener(uniq []scoredState, beam int, roles map[strin
 			if cand.v.Leaks == 0 {
 				ft = cand.v.Elapsed + 999.0
 			}
-			// 仅当首漏时间明显推迟（>= +6s）或漏怪威胁显著更低时才值得保留
-			if ft < bestFirstLeak+6.0 {
+			fewerLeaks := cand.v.Leaks < minLeaks
+			// 仅当漏怪数严格减少或首漏时间明显推迟（>= +6s）时才值得保留
+			if !fewerLeaks && ft < bestFirstLeak+6.0 {
 				continue
 			}
 			leakedThreat := leakIdx.verdictLeakedThreat(cand.v)
-			score := ft*2.0 - leakedThreat*12.0 + float64(cand.v.Kills)*1.5 - float64(cand.v.OperatorDeaths)*10.0
+			score := float64(minLeaks-cand.v.Leaks)*45.0 + ft*2.0 - leakedThreat*12.0 + float64(cand.v.Kills)*1.5 - float64(cand.v.OperatorDeaths)*10.0
 			if score > bestLeakScore {
 				bestLeakScore = score
 				bestLeakIdx = i
@@ -1942,8 +1947,215 @@ func buildOpAndSkillSwapCandidates(
 	return out
 }
 
+// findCoveringHealersForCell 从 allyPool 中筛选覆盖目标格 targetCell 的未上场医疗/奶盾站位。
+// 用于在漏怪路拦截位落地时成对补入覆盖该格的治疗位，跨越「单插阻挡位暴毙、单插医疗无人挡」的适应度低谷。
+func findCoveringHealersForCell(
+	pool *allyCoveragePool,
+	roles map[string]opRoleInfo,
+	targetCell [2]int,
+	existing []CandidateRow,
+	usedOp map[string]bool,
+	usedPos map[[2]int]bool,
+	initialMaxCost float64,
+	maxTotal int,
+) []CandidateRow {
+	if pool == nil || len(pool.entries) == 0 || maxTotal <= 0 {
+		return nil
+	}
+	type scoredHealer struct {
+		cand  CandidateRow
+		score float64
+	}
+	hits := make([]scoredHealer, 0, 16)
+	for _, e := range pool.entries {
+		if !e.isMedic && !e.isTankHeal {
+			continue
+		}
+		if usedOp[e.cand.Operator] || usedPos[e.cand.Position] {
+			continue
+		}
+		if !e.coverSet[targetCell] {
+			continue
+		}
+		score := 0.0
+		if e.isMedic {
+			score += 200.0
+		} else {
+			score += 80.0
+		}
+		coveredAllies := 0
+		for _, ally := range existing {
+			if e.coverSet[ally.Position] {
+				coveredAllies++
+			}
+		}
+		score += float64(coveredAllies)*45.0 + float64(e.allyTiles)*3.0
+		if initialMaxCost > 0 && initialMaxCost <= 35 && roles != nil {
+			if dc := roles[e.cand.Operator].DeployCost; dc > 0 {
+				if float64(dc) <= initialMaxCost {
+					score += 40.0
+				} else {
+					score -= 60.0
+				}
+			}
+		}
+		hits = append(hits, scoredHealer{cand: e.cand, score: score})
+	}
+	if len(hits) == 0 {
+		return nil
+	}
+	sort.SliceStable(hits, func(i, j int) bool {
+		if hits[i].score != hits[j].score {
+			return hits[i].score > hits[j].score
+		}
+		return hits[i].cand.Operator < hits[j].cand.Operator
+	})
+	out := make([]CandidateRow, 0, maxTotal)
+	seenOp := make(map[string]bool, maxTotal)
+	for _, h := range hits {
+		if seenOp[h.cand.Operator] {
+			continue
+		}
+		seenOp[h.cand.Operator] = true
+		out = append(out, h.cand)
+		if len(out) >= maxTotal {
+			break
+		}
+	}
+	return out
+}
+
+// buildLeakInterceptAndMedicCandidates 在残局仍有空位（len(seed.state) < maxOps）且存在漏怪时，
+// 生成「2-op 耦合漏怪拦截位 + 覆盖该格的医疗位」与「1-op 单漏怪拦截位」插入候选。
+func buildLeakInterceptAndMedicCandidates(
+	st *Stage,
+	seed scoredState,
+	roles map[string]opRoleInfo,
+	allyPool *allyCoveragePool,
+	leakIdx *leakRouteIndex,
+	roster *core.RosterRead,
+	maxOps int,
+	maxOut int,
+) []tacticalCandidate {
+	if st == nil || seed.v == nil || seed.v.Leaks == 0 || leakIdx == nil || len(seed.state) >= maxOps {
+		return nil
+	}
+	if maxOut <= 0 {
+		maxOut = 12
+	}
+	usedOp := make(map[string]bool, len(seed.state))
+	usedPos := make(map[[2]int]bool, len(seed.state))
+	for _, c := range seed.state {
+		usedOp[c.Operator] = true
+		usedPos[c.Position] = true
+	}
+
+	interceptors := leakIdx.findInterceptCandidates(seed, roles, usedOp, usedPos, "", 2, 6)
+	if len(interceptors) == 0 {
+		return nil
+	}
+
+	// 计算合理的插入槽位：跳过第 0 位先锋，优先尝试在首个晚于首漏的槽位之前与队尾插入。
+	leakTime, _ := firstLeakInfo(seed.v)
+	insertSlots := make([]int, 0, 2)
+	addSlot := func(idx int) {
+		if idx < 0 || idx > len(seed.state) {
+			return
+		}
+		for _, prev := range insertSlots {
+			if prev == idx {
+				return
+			}
+		}
+		insertSlots = append(insertSlots, idx)
+	}
+	if len(seed.state) > 0 && leakTime > 0 {
+		startIdx := 0
+		if roles[seed.state[0].Operator].IsVanguard {
+			startIdx = 1
+		}
+		if leakTime < 50.0 {
+			addSlot(startIdx)
+		} else {
+			facts := extractVerdictFacts(seed.v)
+			for i := startIdx; i < len(seed.state); i++ {
+				dt, dep := facts.deployTime[seed.state[i].Operator]
+				if !dep || dt >= leakTime-12.0 {
+					addSlot(i)
+					break
+				}
+			}
+		}
+	}
+	addSlot(len(seed.state))
+
+	out := make([]tacticalCandidate, 0, maxOut)
+	seen := make(map[string]bool, maxOut*2)
+	push := func(next []CandidateRow, label string) {
+		if len(out) >= maxOut || len(next) > maxOps {
+			return
+		}
+		k := exactOrderSig(next)
+		if seen[k] {
+			return
+		}
+		seen[k] = true
+		plan := planFromStatePreservingTactics(st.LevelID, next, seed.plan, roster)
+		out = append(out, tacticalCandidate{state: next, plan: plan, label: label})
+	}
+
+	// 1) 优先生成 2-op 耦合「近战拦截位 + 覆盖该格医疗」插入，一步跨越单插阻挡位暴毙的适应度低谷
+	if len(seed.state)+2 <= maxOps && allyPool != nil {
+		for _, ic := range interceptors {
+			if len(out) >= maxOut {
+				break
+			}
+			if !roles[ic.Operator].IsMelee {
+				continue
+			}
+			usedOp2 := make(map[string]bool, len(usedOp)+1)
+			for k, v := range usedOp {
+				usedOp2[k] = v
+			}
+			usedOp2[ic.Operator] = true
+			usedPos2 := make(map[[2]int]bool, len(usedPos)+1)
+			for k, v := range usedPos {
+				usedPos2[k] = v
+			}
+			usedPos2[ic.Position] = true
+			healers := findCoveringHealersForCell(allyPool, roles, ic.Position, seed.state, usedOp2, usedPos2, leakIdx.initialMaxCost, 2)
+			for _, h := range healers {
+				for _, at := range insertSlots {
+					next := make([]CandidateRow, 0, len(seed.state)+2)
+					next = append(next, seed.state[:at]...)
+					next = append(next, ic, h)
+					next = append(next, seed.state[at:]...)
+					push(next, fmt.Sprintf("耦合拦截保活 %s@%v+%s@%v", ic.Operator, ic.Position, h.Operator, h.Position))
+				}
+			}
+		}
+	}
+
+	// 2) 生成 1-op 单漏怪拦截位插入（覆盖高台击杀或自回血单守拦截）
+	if len(seed.state)+1 <= maxOps {
+		for _, ic := range interceptors {
+			if len(out) >= maxOut {
+				break
+			}
+			for _, at := range insertSlots {
+				next := make([]CandidateRow, 0, len(seed.state)+1)
+				next = append(next, seed.state[:at]...)
+				next = append(next, ic)
+				next = append(next, seed.state[at:]...)
+				push(next, fmt.Sprintf("补位拦截 %s@%v", ic.Operator, ic.Position))
+			}
+		}
+	}
+	return out
+}
+
 type lnsQuotas struct {
-	finisher, order, swap, opt, burst, fastDrop, save, skill, tactical int
+	finisher, intercept, order, swap, opt, burst, fastDrop, save, skill, tactical int
 }
 
 type lnsBatch struct {
@@ -1976,9 +2188,9 @@ func (pool *lnsBatch) addSeed(st *Stage, sd scoredState, baseCands, fallbackCand
 	roles map[string]opRoleInfo, altSkills map[string][]altSkillChoice,
 	allyPool *allyCoveragePool, leakIdx *leakRouteIndex, respawnByOp map[string]float64,
 	roster *core.RosterRead, small bool) {
-	q := lnsQuotas{finisher: 8, order: 8, swap: 8, opt: 12, burst: 4, fastDrop: 4, save: 4, skill: 4, tactical: 4}
+	q := lnsQuotas{finisher: 8, intercept: 10, order: 8, swap: 8, opt: 10, burst: 4, fastDrop: 4, save: 4, skill: 4, tactical: 4}
 	if small {
-		q = lnsQuotas{finisher: 3, order: 2, swap: 4, opt: 4, burst: 2, fastDrop: 2, save: 1, skill: 2, tactical: 2}
+		q = lnsQuotas{finisher: 3, intercept: 4, order: 2, swap: 4, opt: 4, burst: 2, fastDrop: 2, save: 1, skill: 2, tactical: 2}
 	}
 	// Generate beyond each allocation so a previously evaluated prefix
 	// doesn't spend the quota. Only validated, novel plans consume slots.
@@ -1987,6 +2199,9 @@ func (pool *lnsBatch) addSeed(st *Stage, sd scoredState, baseCands, fallbackCand
 	}
 	if len(sd.state) < pool.maxOps {
 		pool.add(q.save, buildMedicRescueCandidates(st, sd, allyPool, roles, roster))
+	}
+	if sd.v != nil && sd.v.Leaks > 0 && len(sd.state) < pool.maxOps {
+		pool.add(q.intercept, buildLeakInterceptAndMedicCandidates(st, sd, roles, allyPool, leakIdx, roster, pool.maxOps, pool.limit))
 	}
 	pool.add(q.order, buildOrderSwapCandidates(st, sd, roles, roster, pool.limit))
 	pool.add(q.swap, buildOpAndSkillSwapCandidates(st, sd, baseCands, roles, altSkills, allyPool, leakIdx, roster, pool.limit))

@@ -958,3 +958,111 @@ func TestBuildOrderSwapCandidates_UnblocksHighCostHeadOfLine(t *testing.T) {
 		t.Fatalf("expected head-of-line unblock moving 乌啾(18) ahead of 星熊(23), got %d candidates", len(cands))
 	}
 }
+
+func TestSelectDiverseBeamV5_PreservesFewerLeaksBranchWhenAllCollapsed(t *testing.T) {
+	roles := map[string]opRoleInfo{
+		"a": {Profession: "CASTER"},
+		"b": {Profession: "CASTER"},
+		"c": {Profession: "CASTER"},
+		"d": {Profession: "CASTER"},
+		"e": {Profession: "GUARD", IsMelee: true},
+	}
+	makeState := func(op string, kills, leaks int, firstLeak float64) scoredState {
+		v := &Verdict{
+			Kills:      kills,
+			Leaks:      leaks,
+			Life:       0,
+			Elapsed:    100,
+			LeakEvents: [][3]any{{firstLeak, "enemy", 1}},
+		}
+		return scoredState{
+			state: []CandidateRow{{Operator: op, Position: [2]int{1, 1}, Direction: "Left", Skill: 1}},
+			v:     v,
+			key:   rankOf(v),
+		}
+	}
+	// All top 4 have 3 leaks (first leak 57s), while candidate "e" has 2 leaks (first leak 58s: < +6s) and lower kills.
+	uniq := []scoredState{
+		makeState("a", 70, 3, 57.0),
+		makeState("b", 69, 3, 57.0),
+		makeState("c", 68, 3, 57.0),
+		makeState("d", 67, 3, 57.0),
+		makeState("e", 55, 2, 58.0),
+	}
+	got := selectDiverseBeamV5WithOpener(uniq, 4, roles, nil, OpenerDPSBlitz)
+	preserved := false
+	for _, s := range got {
+		if len(s.state) > 0 && s.state[0].Operator == "e" {
+			preserved = true
+			break
+		}
+	}
+	if !preserved {
+		t.Fatalf("expected fewer-leaks candidate e to be preserved in antiLeakSlot, got %+v", got)
+	}
+}
+
+func TestBuildLeakInterceptAndMedicCandidates_CouplesBlockerAndCoveringMedic(t *testing.T) {
+	st := &Stage{LevelID: "hard_12-04", Options: StageOptions{MaxCost: 20, InitialCost: 10, CostIncreaseTime: 1}}
+	s1 := CandidateRow{Operator: "桃金娘", Position: [2]int{1, 1}, Direction: "Left", Skill: 1}
+	s2 := CandidateRow{Operator: "圣聆初雪", Position: [2]int{8, 4}, Direction: "Right", Skill: 3}
+	blocker := CandidateRow{Operator: "怒潮凛冬", Position: [2]int{6, 1}, Direction: "Left", Skill: 2}
+	medicCover := CandidateRow{Operator: "乌啾", Position: [2]int{8, 2}, Direction: "Left", Skill: 2}
+	medicFar := CandidateRow{Operator: "闪灵", Position: [2]int{1, 5}, Direction: "Right", Skill: 2}
+
+	roles := map[string]opRoleInfo{
+		"桃金娘":  {IsVanguard: true, IsFlagBearer: true, IsMelee: true, DeployCost: 10},
+		"圣聆初雪": {Profession: "CASTER", DeployCost: 24},
+		"怒潮凛冬": {Profession: "GUARD", IsMelee: true, DeployCost: 20},
+		"乌啾":   {Profession: "MEDIC", DeployCost: 18},
+		"闪灵":   {Profession: "MEDIC", DeployCost: 20},
+	}
+	leakIdx := &leakRouteIndex{
+		initialCost:      10,
+		initialMaxCost:   20,
+		costIncreaseTime: 1,
+		byName: map[string][]leakEnemyRoute{
+			"寻路密探长": {{
+				enemyName:  "寻路密探长",
+				arriveTime: 57.4,
+				threat:     2.0,
+				cellDwell:  map[[2]int]float64{{6, 1}: 5.0},
+			}},
+		},
+		threatByName: map[string]float64{"寻路密探长": 2.0},
+		entries: []opLeakCoverEntry{
+			{cand: blocker, coverSet: map[[2]int]bool{{6, 1}: true}, isMelee: true, deployCost: 20},
+		},
+	}
+	allyPool := &allyCoveragePool{
+		entries: []allyCoverageEntry{
+			{cand: medicCover, coverSet: map[[2]int]bool{{6, 1}: true, {8, 4}: true}, allyTiles: 12, isMedic: true},
+			{cand: medicFar, coverSet: map[[2]int]bool{{2, 5}: true}, allyTiles: 10, isMedic: true},
+		},
+	}
+	seed := scoredState{
+		state: []CandidateRow{s1, s2},
+		v: &Verdict{
+			Leaks:      1,
+			LeakEvents: [][3]any{{57.4, "寻路密探长", 1}},
+			Events: []Event{
+				{T: 0.0, Kind: "deploy", Who: "桃金娘"},
+				{T: 55.0, Kind: "deploy", Who: "圣聆初雪"},
+			},
+		},
+	}
+	cands := buildLeakInterceptAndMedicCandidates(st, seed, roles, allyPool, leakIdx, nil, 6, 12)
+	foundCoupled := false
+	for _, c := range cands {
+		if err := c.plan.Validate(); err != nil {
+			t.Fatalf("invalid plan for %s: %v", c.label, err)
+		}
+		if len(c.state) == 4 && c.state[0].Operator == "桃金娘" && c.state[1].Operator == "怒潮凛冬" && c.state[2].Operator == "乌啾" && c.state[3].Operator == "圣聆初雪" {
+			foundCoupled = true
+			break
+		}
+	}
+	if !foundCoupled {
+		t.Fatalf("expected coupled blocker+covering medic candidate [桃金娘, 怒潮凛冬, 乌啾, 圣聆初雪], got %d candidates", len(cands))
+	}
+}

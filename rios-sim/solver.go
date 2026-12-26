@@ -888,9 +888,14 @@ func SolveWithProgress(level, path string, q SolveQuery, notify func(progress.Sn
 		}
 	}
 	if overall != nil && starsOf(overall.v) < 3 {
-		seeds := beamStates
-		if len(seeds) == 0 {
-			seeds = []scoredState{*overall}
+		seeds := make([]scoredState, 0, len(beamStates)+1)
+		overallKey := stateOrderAwareDedupeKey(overall.state)
+		seeds = append(seeds, *overall)
+		for _, bs := range beamStates {
+			if stateOrderAwareDedupeKey(bs.state) == overallKey {
+				continue
+			}
+			seeds = append(seeds, bs)
 		}
 		emit("refining", "静态挂机未达三星，尝试 v5 递增 LNS（顺序重排/1-opt/手动技能轴/撤退再部署）...")
 		if refined, extraEvals, label := refineWithV5LNSWithBudget(
