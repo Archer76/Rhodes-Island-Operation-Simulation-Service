@@ -574,8 +574,12 @@ func buildRosterCandidatesForMatcher(roster *core.RosterRead) []scoredRosterOp {
 			}
 		}
 
-		if strings.Contains(skillText, "隐匿效果失效") || strings.Contains(skillText, "隐匿失效") ||
-			strings.Contains(skillText, "使隐匿") || strings.Contains(entry.Name, "伊内丝") ||
+		if entry.CharID == "char_4087_ines" {
+			if entry.Elite >= 2 {
+				tags["anti_stealth"] = true
+			}
+		} else if strings.Contains(skillText, "隐匿效果失效") || strings.Contains(skillText, "隐匿失效") ||
+			strings.Contains(skillText, "使隐匿") ||
 			(strings.Contains(entry.Name, "银灰") && entry.Elite >= 2) {
 			tags["anti_stealth"] = true
 		}
@@ -639,6 +643,10 @@ func rosterOpHasSupportedSkill(entry core.RosterEntry, skillCount int) (supporte
 	if entry.Module != nil {
 		modID = *entry.Module
 	}
+	// Omitted potential means the base operator. Plugin evidence requires 1..6.
+	if entry.Potential == 0 {
+		entry.Potential = 1
+	}
 	modLv := entry.ModuleLevel
 	st := &OperatorStats{
 		CharID:      entry.CharID,
@@ -664,12 +672,15 @@ func rosterOpHasSupportedSkill(entry core.RosterEntry, skillCount int) (supporte
 			AttackTiming: &AttackTimingSpec{ASPD: 100},
 		}
 		row := DeployRow{
+			Operator:  entry.Name,
+			Direction: "Right",
+			Position:  [2]int{0, 0},
 			Entry:     le,
 			Skill:     slot,
 			AutoSkill: true,
 		}
 		if err := sb.BuildSource(&out, st, row, 7); err != nil {
-			continue
+			return true // An incomplete probe cannot establish an unsupported loadout.
 		}
 		gaps, handled := bgc.BuildGaps(&out, row, true)
 		if !handled || len(gaps) == 0 {
@@ -712,13 +723,21 @@ func MatchSquadForStage(st *Stage, inputs *buildInputs, roster *core.RosterRead,
 	}
 
 	picked := map[string]bool{}
-	simReadyCache := map[string]bool{}
+	type probeKey struct {
+		charID, module     string
+		elite, moduleLevel int
+	}
+	simReadyCache := map[probeKey]bool{}
 	isSimReady := func(c scoredRosterOp) bool {
-		if ok, cached := simReadyCache[c.entry.CharID]; cached {
+		key := probeKey{charID: c.entry.CharID, elite: c.entry.Elite, moduleLevel: c.entry.ModuleLevel}
+		if c.entry.Module != nil {
+			key.module = *c.entry.Module
+		}
+		if ok, cached := simReadyCache[key]; cached {
 			return ok
 		}
 		ready := rosterOpHasSupportedSkill(c.entry, len(c.meta.Skills))
-		simReadyCache[c.entry.CharID] = ready
+		simReadyCache[key] = ready
 		return ready
 	}
 	addPick := func(c scoredRosterOp, role, reason string) {
@@ -796,7 +815,7 @@ func MatchSquadForStage(st *Stage, inputs *buildInputs, roster *core.RosterRead,
 			if strings.EqualFold(c.meta.SubProfessionID, "agent") {
 				bonus += 40.0
 			}
-			if (prof.HasSpyDisguise || prof.MaxCost <= 35) && c.tags["melee"] {
+			if (prof.HasSpyDisguise || prof.MaxCost <= 35) && c.tags["melee"] && c.tags["vanguard_combat"] {
 				bonus += 45.0
 			}
 			return c.power + bonus - float64(c.cost)*1.5, true

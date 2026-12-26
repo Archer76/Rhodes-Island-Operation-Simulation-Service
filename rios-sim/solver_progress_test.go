@@ -157,7 +157,9 @@ func TestSolveProgressRealLayerSnapshot(t *testing.T) {
 	}
 	last := events[len(events)-1]
 	if !partial || !filtered || last.Phase != "completed" || last.Evaluated != out.Evaluated ||
-		last.Total != 2 || last.Completed < 1 || last.Candidates != 2 || last.BestLine == "" || last.BestStars != out.Stars {
+		len(out.Steps) != 1 || last.Total != out.Steps[0].States || last.Completed != last.Total ||
+		// PerOp limits geometric picks. Early interception may add one more for this operator.
+		last.Candidates < 2 || last.Candidates > 3 || last.Candidates != last.Total || last.BestLine == "" || last.BestStars != out.Stars {
 		t.Fatalf("real layer snapshots: %+v output: %+v", events, out)
 	}
 }

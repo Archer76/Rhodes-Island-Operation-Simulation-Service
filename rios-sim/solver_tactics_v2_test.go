@@ -53,6 +53,12 @@ func TestCoordinatedBurstAndHealSkills(t *testing.T) {
 
 func TestCrisisRetreatSaveCandidates(t *testing.T) {
 	st := &Stage{LevelID: "hard_08-04"}
+	st.Map = StageMap{Width: 7, Height: 4, Tiles: make([][]Tile, 4)}
+	st.Map.Tiles[3] = make([]Tile, 7)
+	for _, x := range []int{0, 5, 6} {
+		st.Map.Tiles[3][x].Buildable = "MELEE"
+	}
+	st.Map.Tiles[3][4].Buildable = "RANGED"
 	roles := map[string]opRoleInfo{
 		"星熊": {Profession: "TANK", IsMelee: true, DeployCost: 23},
 	}
@@ -73,6 +79,12 @@ func TestCrisisRetreatSaveCandidates(t *testing.T) {
 		t.Fatalf("expected pre-death retreat save candidate")
 	}
 	p := cands[0].plan
+	if err := p.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if len(p.Deploys) != 2 || p.Deploys[1].Position != [2]int{6, 3} {
+		t.Fatalf("expected nearest unoccupied melee tile: %v", p.Deploys)
+	}
 	if len(p.Retreats) != 1 || p.Retreats[0].Time != 40.0 {
 		t.Fatalf("expected retreat at 40.0s (2s before 42.0s death), got %+v", p.Retreats)
 	}

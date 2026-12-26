@@ -329,7 +329,7 @@ func buildTacticalRefinements(
 		out = append(out, tc)
 	}
 
-	basePlan := planFromState(st.LevelID, seed.state, roster)
+	basePlan := planFromStatePreservingTactics(st.LevelID, seed.state, seed.plan, roster)
 	charLimit := st.Options.CharacterLimit
 
 	// ---- 策略 A：先锋撤退（腾部署位 / 回收费用）----

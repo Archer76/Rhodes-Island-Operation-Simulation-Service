@@ -915,7 +915,8 @@ type Verdict struct {
 	//: 症状是**杀、漏、伤害全对，只有用时等于时间上限**。
 	//: 没有这一项，那种局面在 Go 的判决里**一个字的线索都没有**，
 	//: 只能看到"用时 +80 秒"然后去猜。
-	Remnants [][2]any `json:"remnants,omitempty"`
+	Remnants        [][2]any `json:"remnants,omitempty"`
+	pendingRebirths int      // Downed enemies awaiting revival are absent from the live snapshot.
 	//: 供求解器定向定位残局停滞敌人/未显形密探坐标的内部快照，不参与 JSON 序列化。
 	RemnantPositions []RemnantPosRecord `json:"-"`
 

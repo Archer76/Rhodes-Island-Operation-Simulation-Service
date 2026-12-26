@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"rios-sim/core"
@@ -228,7 +229,7 @@ func TestRefineWithV5LNS_MultiRoundImprovementAndEarlyStop(t *testing.T) {
 		return &pCopy, &Verdict{Won: false, Life: 0, Leaks: 2, Kills: 10, OperatorDeaths: 1}, "", nil
 	}
 
-	got, evals, label := refineWithV5LNS(context.Background(), st, []scoredState{seed}, nil, nil, roles, nil, nil, nil, nil, nil, eval)
+	got, evals, label := refineWithV5LNS(context.Background(), st, []scoredState{seed}, nil, nil, roles, nil, nil, nil, nil, nil, 1, 4, eval)
 	if evals == 0 || got == nil {
 		t.Fatalf("expected refinement result, got nil (evals=%d)", evals)
 	}
@@ -684,5 +685,193 @@ func TestRankOf_TimedOutPrefersFewerRemnants(t *testing.T) {
 	deadFewerKills := rankOf(&Verdict{Won: false, TimedOut: false, Life: 0, Kills: 50, Remnants: make([][2]any, 8)})
 	if !deadMoreKills.better(deadFewerKills) {
 		t.Fatalf("expected life=0 non-timed-out states to remain ordered by kills")
+	}
+}
+
+func TestRankStrictWeakOrdering(t *testing.T) {
+	var keys []rankKey
+	for _, stars := range []int{0, 2, 3} {
+		for _, life := range []int{0, 1} {
+			for _, timeout := range []bool{false, true} {
+				for rem := 0; rem <= 2; rem++ {
+					for kills := 0; kills <= 1; kills++ {
+						for lost := 0; lost <= 1; lost++ {
+							for dmg := 0; dmg <= 1; dmg++ {
+								v := Verdict{Won: stars > 0, Life: life, TimedOut: timeout, Remnants: make([][2]any, rem), Kills: kills,
+									LeakEvents: [][3]any{{0, "enemy", lost}}, DamageDealt: float64(dmg)}
+								if stars == 2 {
+									v.Leaks = 1
+								}
+								keys = append(keys, rankOf(&v))
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	// Cache pair results to check every triple without repeating comparisons.
+	better := make([][]bool, len(keys))
+	for i, a := range keys {
+		better[i] = make([]bool, len(keys))
+		for j, b := range keys {
+			better[i][j] = a.better(b)
+		}
+	}
+	for i, a := range keys {
+		if better[i][i] {
+			t.Fatalf("reflexive: %+v", a)
+		}
+		for j, b := range keys {
+			if better[i][j] && better[j][i] {
+				t.Fatalf("symmetric: %+v %+v", a, b)
+			}
+			for k, c := range keys {
+				if better[i][j] && better[j][k] && !better[i][k] {
+					t.Fatalf("intransitive: %+v %+v %+v", a, b, c)
+				}
+				if !better[i][j] && !better[j][i] && !better[j][k] && !better[k][j] && (better[i][k] || better[k][i]) {
+					t.Fatalf("intransitive ties: %+v %+v %+v", a, b, c)
+				}
+			}
+		}
+	}
+}
+
+func TestRankIgnoresStaticObjects(t *testing.T) {
+	v := Verdict{TimedOut: true, Life: 1, Remnants: [][2]any{{"static", true}, {"static", true}}}
+	zero := rankOf(&v)
+	v.Remnants = [][2]any{{"enemy", false}}
+	v.Kills = 100
+	if !zero.better(rankOf(&v)) {
+		t.Fatal("static objects outweighed a clearable enemy")
+	}
+}
+
+func TestPlanFromStatePreservesTimedReturns(t *testing.T) {
+	first, back := 5.0, 50.0
+	base := &core.PlayPlan{
+		Deploys: []core.DeployOrder{
+			{Operator: "fast", Skill: 2, Time: &first},
+			{Operator: "fast", Skill: 2, Time: &back, Position: [2]int{2, 0}, Direction: "Up"},
+		},
+		Retreats: []core.RetreatOrder{{Operator: "fast", Time: 15}},
+		Skills: []core.SkillOrder{
+			{Operator: "fast", Slot: 1, Time: 10},
+			{Operator: "fast", Slot: 2, Time: 10},
+			{Operator: "fast", Slot: 2, Time: 10},
+			{Operator: "fast", Slot: 2, Time: 30},
+			{Operator: "fast", Slot: 2, Time: 55},
+		},
+	}
+	next := []CandidateRow{{Operator: "fast", Skill: 2}, {Operator: "ally", Position: [2]int{1, 0}}}
+	p := planFromStatePreservingTactics("test", next, base, nil)
+	if err := p.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if len(p.Deploys) != 3 || p.Deploys[0].Time == nil || *p.Deploys[0].Time != 5 || p.Deploys[2].Time == nil || *p.Deploys[2].Time != 50 || p.Deploys[2].Position != [2]int{2, 0} || p.Deploys[2].Direction != "Up" || len(p.Retreats) != 1 {
+		t.Fatalf("timed return lost: %+v", p)
+	}
+	if len(p.Skills) != 2 || p.Skills[0].Slot != 2 || p.Skills[0].Time != 10 || p.Skills[1].Time != 55 || p.Deploys[0].AutoSkill || p.Deploys[2].AutoSkill {
+		t.Fatalf("invalid skill timeline: %+v", p)
+	}
+	uses := BuildSkillUses(p)
+	if len(uses) != 2 || uses[0].Cell != p.Deploys[0].Position || uses[1].Cell != p.Deploys[2].Position {
+		t.Fatalf("manual skills targeted wrong cells: %v", uses)
+	}
+	next[0].Skill = 3
+	p = planFromStatePreservingTactics("test", next, base, nil)
+	if len(p.Skills) != 0 || !p.Deploys[0].AutoSkill || !p.Deploys[2].AutoSkill || p.Deploys[2].Skill != 3 {
+		t.Fatalf("stale skills: %+v", p)
+	}
+	p = planFromStatePreservingTactics("test", next[1:], base, nil)
+	if len(p.Deploys) != 1 || len(p.Retreats)+len(p.Skills) != 0 {
+		t.Fatalf("removed operator retained: %+v", p)
+	}
+}
+
+func TestBenchSwapVacatedCell(t *testing.T) {
+	seed := scoredState{state: []CandidateRow{{Operator: "weak"}, {Operator: "ally", Position: [2]int{1, 0}}},
+		v: &Verdict{OperatorDeaths: 2, Events: []Event{{Kind: "deploy", Who: "weak"}, {Kind: "death", Who: "weak", T: 8}, {Kind: "death", Who: "ally", T: 20}}}}
+	pool := &allyCoveragePool{entries: []allyCoverageEntry{
+		{cand: CandidateRow{Operator: "medic", Position: [2]int{3, 0}}, coverSet: map[[2]int]bool{{0, 0}: true}, allyTiles: 10},
+		{cand: CandidateRow{Operator: "medic", Position: [2]int{4, 0}}, coverSet: map[[2]int]bool{{1, 0}: true}},
+	}}
+	cands := buildOpAndSkillSwapCandidates(&Stage{LevelID: "test"}, seed, []CandidateRow{{Operator: "tank"}}, nil, nil, pool, nil, nil, 10)
+	tank, medic := false, false
+	for _, tc := range cands {
+		c := tc.state[0]
+		switch c.Operator {
+		case "tank":
+			tank = c.Position == [2]int{0, 0}
+		case "medic":
+			medic = c.Position == [2]int{4, 0}
+		}
+	}
+	if !tank || !medic {
+		t.Fatalf("vacated tank=%v, medic covers remaining ally=%v", tank, medic)
+	}
+}
+
+func TestLNSSlowRoundQuotasAndBounds(t *testing.T) {
+	st := &Stage{LevelID: "test"}
+	state := []CandidateRow{{Operator: "fast", Skill: 1}, {Operator: "b", Skill: 2, Position: [2]int{1, 0}}, {Operator: "c", Skill: 3, Position: [2]int{2, 0}}, {Operator: "d", Skill: 1, Position: [2]int{3, 0}}}
+	v := &Verdict{TimedOut: true, Life: 1, Remnants: [][2]any{{"enemy", false}}, Leaks: 1, LeakEvents: [][3]any{{100.0, "enemy", 1}}, OperatorDeaths: 1,
+		Events: []Event{{Kind: "deploy", Who: "fast"}, {Kind: "deploy", Who: "b"}, {Kind: "deploy", Who: "c"}, {Kind: "deploy", Who: "d"}, {Kind: "death", Who: "d", T: 10}}}
+	seed := scoredState{state: state, v: v, key: rankOf(v)}
+	drop := CandidateRow{Operator: "fast", Skill: 1, Position: [2]int{4, 0}}
+	idx := &leakRouteIndex{byName: map[string][]leakEnemyRoute{"enemy": {{arriveTime: 100, cellDwell: map[[2]int]float64{drop.Position: 1}}}}, entries: []opLeakCoverEntry{{cand: drop, isMelee: true}}}
+	base := []CandidateRow{drop, {Operator: "b", Skill: 2, Position: [2]int{5, 0}}}
+	for i := 0; i < 20; i++ {
+		base = append(base, CandidateRow{Operator: string(rune('A' + i)), Skill: 1, Position: [2]int{6 + i, 0}})
+	}
+	for _, maxOps := range []int{4, 5} {
+		pool := lnsBatch{limit: 22, minOps: 4, maxOps: maxOps, seen: map[string]bool{}}
+		repeat := buildRemnantFinisherCandidates(st, seed, base, nil, nil, 1)[0]
+		pool.seen[planCacheSignature(repeat.plan)] = true
+		pool.addSeed(st, seed, base, nil, nil, nil, nil, idx, map[string]float64{"fast": 18}, nil, true)
+		found := map[string]int{}
+		for _, tc := range pool.items {
+			if len(tc.state) < 4 || len(tc.state) > maxOps {
+				t.Fatalf("out of bounds: %s", tc.label)
+			}
+			if len(tc.state) == 5 {
+				found["finisher"]++
+			}
+			for _, prefix := range []string{"1-opt", "双核齐射", "空降拦截"} {
+				if strings.HasPrefix(tc.label, prefix) {
+					found[prefix]++
+				}
+			}
+		}
+		if found["finisher"] != 3*(maxOps-4) || found["1-opt"] == 0 || found["双核齐射"] == 0 || found["空降拦截"] == 0 {
+			t.Fatalf("maxOps=%d quotas=%v", maxOps, found)
+		}
+	}
+}
+
+func TestSelectDiverseBeamMedicPressure(t *testing.T) {
+	roles := map[string]opRoleInfo{"medic": {Profession: "MEDIC"}, "tank": {IsSupport: true}}
+	for _, tc := range []struct {
+		depth    int
+		deployed bool
+		elapsed  float64
+		want     string
+	}{
+		{2, true, 90, "other"}, {3, false, 90, "other"}, {3, true, 70, "medic"}, {3, true, 60, "other"},
+	} {
+		makeState := func(name string, deaths int, elapsed float64) scoredState {
+			state := []CandidateRow{{Operator: name}, {Operator: "tank"}, {Operator: "third"}}
+			v := &Verdict{OperatorDeaths: deaths, Elapsed: elapsed, Events: []Event{{Kind: "deploy", Who: "tank"}}}
+			if name == "medic" && tc.deployed {
+				v.Events = append(v.Events, Event{Kind: "deploy", Who: name})
+			}
+			return scoredState{state: state[:tc.depth], v: v}
+		}
+		uniq := []scoredState{makeState("a", 3, 100), makeState("b", 3, 100), makeState("c", 3, 100), makeState("d", 3, 100), makeState("reserve", 2, 100), makeState("other", 1, 99), makeState("medic", 1, tc.elapsed)}
+		got := selectDiverseBeamV5WithOpener(uniq, 4, roles, nil, OpenerDPSBlitz)
+		if name := got[2].state[0].Operator; name != tc.want {
+			t.Fatalf("case %+v got %s", tc, name)
+		}
 	}
 }

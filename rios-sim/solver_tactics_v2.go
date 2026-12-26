@@ -9,75 +9,9 @@ import (
 )
 
 // solver_tactics_v2.go 实现算法项 2 的高难战术精修算子（LNS 阶段）：
-//   1. buildCrisisRetreatSaveCandidates: 阵亡前主动撤退保活（回收费用+提前进冷却）+ 冷却后再部署回原位或奶位；
+//   1. buildCrisisRetreatSaveCandidates: 阵亡前主动撤退保活（回收费用+提前进冷却）+ 冷却后再部署到附近可用格；
 //   2. buildLeakRouteFastDropCandidates: 快活/已完成产费的先锋撤退后空降首漏路线拦截格（含鉴谍/切精英）；
 //   3. buildCoordinatedBurstAndHealSkillCandidates: 双核输出齐射爆发技能轴（对齐首漏前 8~12s）+ 医疗/奶盾提前开技保活（对齐首亡前 4~6s）。
-
-func buildV2AdvancedTacticalCandidates(
-	st *Stage,
-	seed scoredState,
-	baseCands []CandidateRow,
-	roles map[string]opRoleInfo,
-	allyPool *allyCoveragePool,
-	leakIdx *leakRouteIndex,
-	respawnByOp map[string]float64,
-	roster *core.RosterRead,
-	maxOut int,
-) []tacticalCandidate {
-	if st == nil || seed.v == nil || len(seed.state) == 0 || maxOut <= 0 {
-		return nil
-	}
-	out := make([]tacticalCandidate, 0, maxOut)
-	seen := make(map[string]bool, maxOut*2)
-	push := func(tc tacticalCandidate) {
-		if len(out) >= maxOut {
-			return
-		}
-		if err := tc.plan.Validate(); err != nil {
-			return
-		}
-		sig := planCacheSignature(tc.plan)
-		if sig == "" || seen[sig] {
-			return
-		}
-		seen[sig] = true
-		out = append(out, tc)
-	}
-
-	// 0) 残局超时补刀/保活（满血或尚有余命但剩站桩/高血 Boss 拖到超时）：追加未上场高输出或医疗补位
-	if seed.v.TimedOut && seed.v.Life > 0 && len(seed.v.Remnants) > 0 && len(baseCands) > 0 {
-		for _, tc := range buildRemnantFinisherCandidates(st, seed, baseCands, roles, roster, 6) {
-			push(tc)
-		}
-	}
-
-	// 1) 双核联合爆发技能轴 + 医疗/奶盾提前开技保活
-	qBurst := maxOut / 3
-	if qBurst < 3 {
-		qBurst = 3
-	}
-	for _, tc := range buildCoordinatedBurstAndHealSkillCandidates(st, seed, roles, roster, qBurst) {
-		push(tc)
-	}
-
-	// 2) 危机前主动撤退保活 + 再部署
-	qSave := maxOut / 3
-	if qSave < 2 {
-		qSave = 2
-	}
-	for _, tc := range buildCrisisRetreatSaveCandidates(st, seed, roles, allyPool, respawnByOp, roster, qSave) {
-		push(tc)
-	}
-
-	// 3) 快活 / 先锋漏怪路线空降拦截
-	rem := maxOut - len(out)
-	if rem > 0 {
-		for _, tc := range buildLeakRouteFastDropCandidates(st, seed, roles, leakIdx, respawnByOp, roster, rem) {
-			push(tc)
-		}
-	}
-	return out
-}
 
 // buildCoordinatedBurstAndHealSkillCandidates 针对高压波次生成：
 //   - A) 双核输出同步齐射爆发（对齐首漏前 8s / 12s，专克高血 Boss/精英）；
@@ -132,12 +66,11 @@ func buildCoordinatedBurstAndHealSkillCandidates(
 					continue
 				}
 				p := clonePlan(basePlan)
-				p.Deploys[i1].AutoSkill = false
-				p.Deploys[i2].AutoSkill = false
-				p.Skills = append(p.Skills,
-					core.SkillOrder{Operator: c1.Operator, Time: fireT, Slot: c1.Skill},
-					core.SkillOrder{Operator: c2.Operator, Time: fireT, Slot: c2.Skill},
-				)
+				added1 := addManualSkill(&p, core.SkillOrder{Operator: c1.Operator, Time: fireT, Slot: c1.Skill})
+				added2 := addManualSkill(&p, core.SkillOrder{Operator: c2.Operator, Time: fireT, Slot: c2.Skill})
+				if !added1 && !added2 {
+					continue
+				}
 				label := fmt.Sprintf("双核齐射 %s+%s@%.1fs", c1.Operator, c2.Operator, fireT)
 				p.Title = fmt.Sprintf("%d 人（%s）", len(seed.state), label)
 				out = append(out, tacticalCandidate{label: label, state: seed.state, plan: p})
@@ -153,7 +86,7 @@ func buildCoordinatedBurstAndHealSkillCandidates(
 		}
 	}
 	if earliestDeath < math.MaxFloat64 && len(out) < maxOut {
-		for i, c := range seed.state {
+		for _, c := range seed.state {
 			if len(out) >= maxOut {
 				break
 			}
@@ -174,8 +107,9 @@ func buildCoordinatedBurstAndHealSkillCandidates(
 					continue
 				}
 				p := clonePlan(basePlan)
-				p.Deploys[i].AutoSkill = false
-				p.Skills = append(p.Skills, core.SkillOrder{Operator: c.Operator, Time: fireT, Slot: c.Skill})
+				if !addManualSkill(&p, core.SkillOrder{Operator: c.Operator, Time: fireT, Slot: c.Skill}) {
+					continue
+				}
 				label := fmt.Sprintf("保活技能 %s@%.1fs", c.Operator, fireT)
 				p.Title = fmt.Sprintf("%d 人（%s）", len(seed.state), label)
 				out = append(out, tacticalCandidate{label: label, state: seed.state, plan: p})
@@ -211,6 +145,10 @@ func buildCrisisRetreatSaveCandidates(
 	basePlan := planFromStatePreservingTactics(st.LevelID, seed.state, seed.plan, roster)
 	var out []tacticalCandidate
 
+	occupied := make(map[[2]int]bool, len(basePlan.Deploys))
+	for _, d := range basePlan.Deploys {
+		occupied[d.Position] = true
+	}
 	// 按阵亡时间从早到晚处理
 	type victim struct {
 		idx    int
@@ -242,11 +180,31 @@ func buildCrisisRetreatSaveCandidates(
 		}
 		redeployT := math.Round((retreatT+respawn+1.0)*10) / 10
 
-		// 方案 1：撤退保活 + 冷却后原位再部署
+		// ValidateShape reserves every cell for the entire plan.
+		spots := st.Map.RangedSpots()
+		if roles[c.Operator].IsMelee {
+			spots = st.Map.MeleeSpots()
+		}
+		bestDist := math.MaxInt
+		var pos [2]int
+		for _, spot := range spots {
+			if occupied[spot] {
+				continue
+			}
+			if dist := manhattan(c.Position, spot); dist < bestDist {
+				bestDist, pos = dist, spot
+			}
+		}
+		if bestDist == math.MaxInt {
+			continue
+		}
 		p := clonePlan(basePlan)
 		p.Retreats = append(p.Retreats, core.RetreatOrder{Operator: c.Operator, Time: retreatT})
-		tCopy := redeployT
-		p.Deploys = append(p.Deploys, deployOrderFromCand(c, byName, &tCopy))
+		c.Position = pos
+		p.Deploys = append(p.Deploys, deployOrderFromCand(c, byName, &redeployT))
+		if p.Validate() != nil {
+			continue
+		}
 		label := fmt.Sprintf("预撤退保活 %s@%.1fs->%.1fs", c.Operator, retreatT, redeployT)
 		p.Title = fmt.Sprintf("%d 人（%s）", len(seed.state), label)
 		out = append(out, tacticalCandidate{label: label, state: seed.state, plan: p})
@@ -279,11 +237,11 @@ func buildLeakRouteFastDropCandidates(
 			byName[e.Name] = e
 		}
 	}
-	usedPos := make(map[[2]int]bool, len(seed.state))
-	for _, c := range seed.state {
-		usedPos[c.Position] = true
-	}
 	basePlan := planFromStatePreservingTactics(st.LevelID, seed.state, seed.plan, roster)
+	usedPos := make(map[[2]int]bool, len(basePlan.Deploys))
+	for _, d := range basePlan.Deploys {
+		usedPos[d.Position] = true
+	}
 	var out []tacticalCandidate
 
 	for _, c := range seed.state {
@@ -327,6 +285,7 @@ func buildLeakRouteFastDropCandidates(
 			p := clonePlan(basePlan)
 			p.Retreats = append(p.Retreats, core.RetreatOrder{Operator: c.Operator, Time: retreatT})
 			tCopy := redeployT
+			drop.Skill, drop.Mastery, drop.SkillLevel = c.Skill, c.Mastery, c.SkillLevel
 			p.Deploys = append(p.Deploys, deployOrderFromCand(drop, byName, &tCopy))
 			label := fmt.Sprintf("空降拦截 %s@%.1fs->%v", c.Operator, redeployT, drop.Position)
 			p.Title = fmt.Sprintf("%d 人（%s）", len(seed.state), label)

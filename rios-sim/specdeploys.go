@@ -39,21 +39,42 @@ type SpecSkillUse struct {
 
 // BuildSkillUses 造 `skill_uses`（计划顺序）。
 func BuildSkillUses(plan PlayPlan) []SpecSkillUse {
-	pos := map[string][2]int{}
-	for _, d := range plan.Deploys {
-		pos[d.Operator] = d.Position
-	}
 	out := make([]SpecSkillUse, 0, len(plan.Skills))
 	for _, s := range plan.Skills {
-		p, ok := pos[s.Operator]
-		if !ok {
+		idx := skillDeploymentIndex(plan.Deploys, s)
+		if idx < 0 {
 			//: `Plan.validate` 已经拦过「给没部署的干员开技能」，走到这里
 			//: 说明校验被绕过了——不静默给 (0,0)，那会变成「在原点开技能」。
 			continue
 		}
-		out = append(out, SpecSkillUse{Time: s.Time, Cell: p})
+		out = append(out, SpecSkillUse{Time: s.Time, Cell: plan.Deploys[idx].Position})
 	}
 	return out
+}
+
+// A planned return changes the skill target cell only once its time arrives.
+// Keep the first cell for early requests so the simulator can reject them
+// at runtime as usual. The order of the skill requests remains unchanged.
+func skillDeploymentIndex(deploys []DeployOrder, skill SkillOrder) int {
+	first, active := -1, -1
+	for i, d := range deploys {
+		if d.Operator != skill.Operator {
+			continue
+		}
+		if first < 0 {
+			first = i
+		}
+		if d.Time != nil && *d.Time > skill.Time {
+			continue
+		}
+		if active < 0 || deploys[active].Time == nil || (d.Time != nil && *d.Time >= *deploys[active].Time) {
+			active = i
+		}
+	}
+	if active < 0 {
+		return first
+	}
+	return active
 }
 
 // BuildEntityDeploys converts plan.EntityDeploys into EntityDeploySpec entries,

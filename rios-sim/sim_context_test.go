@@ -110,3 +110,53 @@ func TestRunSimContextPreservesPlaceholderRefusal(t *testing.T) {
 		}
 	}
 }
+
+func TestRunSimLateMovement(t *testing.T) {
+	s := deploymentPrimitiveSpec(500)
+	addDeploymentPrimitive(s, "guard", "guard", [2]int{0, 0}, 0, 0)
+	s.Operators[0].ATK = 100
+	s.Operators[0].Range = [][2]int{{0, 0}}
+	s.Spawns = []SpawnSpec{{Name: "walker", HP: 1, Interval: 1, MoveSpeed: 0.01, LifeCost: 1,
+		Legs: []LegSpec{{Kind: "walk", Points: [][2]float64{{4, 0}, {0, 0}}, Length: 4}}}}
+	v, err := runSim(s)
+	if err != nil || !v.Won || v.Kills != 1 || v.Elapsed <= 330 || v.TimedOut {
+		t.Fatalf("verdict=%+v err=%v", v, err)
+	}
+}
+
+func TestRunSimLateRebirth(t *testing.T) {
+	s := deploymentPrimitiveSpec(400)
+	addDeploymentPrimitive(s, "guard", "guard", [2]int{0, 0}, 0, 0)
+	s.Operators[0].ATK = 100
+	s.Operators[0].Range = [][2]int{{0, 0}}
+	s.Spawns = []SpawnSpec{{Name: "reviver", HP: 1, Interval: 1, LifeCost: 1, RebornLeft: 1, RebornDelay: 360, RebornHPRatio: 1,
+		Legs: []LegSpec{{Kind: "wait", Seconds: 500}}}}
+	s.MaxTime = 350
+	v, err := runSim(s)
+	if err != nil || !v.TimedOut || v.Elapsed != 350 || len(v.Remnants) != 0 || rankOf(v).negClearableRemnants != -1 {
+		t.Fatalf("pending rebirth: verdict=%+v err=%v", v, err)
+	}
+	s.MaxTime = 400
+	v, err = runSim(s)
+	if err != nil || !v.Won || v.Kills != 1 || v.Elapsed < 360 || v.TimedOut {
+		t.Fatalf("verdict=%+v err=%v", v, err)
+	}
+}
+
+func TestRunSimLateManualSkill(t *testing.T) {
+	s := deploymentPrimitiveSpec(370)
+	addDeploymentPrimitive(s, "guard", "guard", [2]int{0, 0}, 0, 0)
+	s.Operators[0].Skill = &SkillSpec{SPType: "INCREASE_WITH_TIME", InitSP: 1, SPCost: 1, Duration: 5}
+	s.SkillUses = []SkillUseSpec{{Time: 360, Cell: s.Operators[0].Cell}}
+	s.Spawns = []SpawnSpec{{Name: "waiting", HP: 100, Interval: 1, LifeCost: 1, Legs: []LegSpec{{Kind: "wait", Seconds: 500}}}}
+	v, err := runSim(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ev := range v.Events {
+		if ev.Kind == "skill" && ev.Who == "guard" && ev.T == 360 {
+			return
+		}
+	}
+	t.Fatalf("late skill missing at elapsed %v: %v", v.Elapsed, v.Events)
+}

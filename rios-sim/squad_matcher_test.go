@@ -99,3 +99,61 @@ func TestMatchSquadForStage_AndGlobalCarrySafeCorner(t *testing.T) {
 		t.Fatalf("expected safe corner S3 candidate injected for 望, got %+v", injected)
 	}
 }
+
+func TestMatcherSkillSupportProduction(t *testing.T) {
+	st, err := LoadStage("main_01-07")
+	if err != nil {
+		t.Skipf("gamedata unavailable: %v", err)
+	}
+	shu := core.RosterEntry{CharID: "char_2025_shu", Name: "黍", Elite: 2, Level: 90}
+	module := "uniequip_002_flower"
+	perfumer := core.RosterEntry{CharID: "char_181_flower", Name: "调香师", Elite: 2, Level: 70, Module: &module, ModuleLevel: 3}
+	if !rosterOpHasSupportedSkill(shu, 3) {
+		t.Fatal("Shu incorrectly rejected")
+	}
+	if rosterOpHasSupportedSkill(perfumer, 2) {
+		t.Fatal("unclaimed Perfumer module accepted")
+	}
+	roster := &core.RosterRead{Entries: []core.RosterEntry{perfumer, shu}}
+	got, err := MatchSquadForStage(st, nil, roster, SquadMatchQuery{MaxSquad: 2})
+	if err != nil || len(got.Operators) != 1 || got.Operators[0] != shu.Name {
+		t.Fatalf("operators=%v err=%v", got.Operators, err)
+	}
+	plain := perfumer
+	plain.Module, plain.ModuleLevel = nil, 0
+	roster.Entries = []core.RosterEntry{perfumer, plain}
+	// Use a profile that requests a medic, even when the roster has no DPS.
+	st = &Stage{LevelID: "hard_08-04", Code: "H8-4", Options: StageOptions{MaxCost: 99, InitialCost: 10, CostIncreaseTime: 1}, Spawns: []EnemySpawn{{EnemyID: "enemy_1515_bsnake", Count: 1, PreDelay: 20}}}
+	got, err = MatchSquadForStage(st, nil, roster, SquadMatchQuery{MaxSquad: 1})
+	if err != nil || len(got.Operators) != 1 || got.Operators[0] != plain.Name {
+		t.Fatalf("module cache poisoned plain loadout: operators=%v err=%v", got.Operators, err)
+	}
+}
+
+func TestMatcherInesElite(t *testing.T) {
+	for _, elite := range []int{1, 2} {
+		cands := buildRosterCandidatesForMatcher(&core.RosterRead{Entries: []core.RosterEntry{{CharID: "char_4087_ines", Name: "伊内丝", Elite: elite, Level: 60}}})
+		if len(cands) == 0 {
+			t.Skip("Ines gamedata unavailable")
+		}
+		if cands[0].tags["anti_stealth"] != (elite >= 2) {
+			t.Fatalf("E%d tags=%v", elite, cands[0].tags)
+		}
+	}
+}
+
+func TestMatcherLowCostBlockingVanguard(t *testing.T) {
+	if _, err := loadCharTable(); err != nil {
+		t.Skip(err)
+	}
+	st := &Stage{LevelID: "test", Options: StageOptions{MaxCost: 20}}
+	roster := &core.RosterRead{Entries: []core.RosterEntry{
+		{Name: "极境", CharID: "char_401_elysm", Elite: 2, Level: 80},
+		{Name: "桃金娘", CharID: "char_151_myrtle", Elite: 2, Level: 70},
+		{Name: "讯使", CharID: "char_198_blackd", Elite: 2, Level: 60},
+	}}
+	got, err := MatchSquadForStage(st, nil, roster, SquadMatchQuery{MaxSquad: 2})
+	if err != nil || len(got.Operators) != 2 || got.Operators[1] != "讯使" {
+		t.Fatalf("openers=%v err=%v", got.Operators, err)
+	}
+}

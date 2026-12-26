@@ -1532,13 +1532,6 @@ func runSimContext(cancelCtx context.Context, spec *Spec) (*Verdict, error) {
 	}
 	dispatchActivityBattleStart(ctx, spec)
 	won := false
-	// 僵局早停监控：所有出怪与待部署清空且 t >= 240s 后，若连续 120s 既无伤害/漏怪也无单位增减，
-	// 说明已陷入死循环僵局（如未显形密探被地形无限冻结），提前结束并标记 TimedOut 避免空跑 900s。
-	lastProgressT := 0.0
-	lastProgDmg := -1.0
-	lastProgLeaks := -1
-	lastProgAliveOps := -1
-	lastProgAliveEn := -1
 	for t < spec.MaxTime {
 		if err := cancelCtx.Err(); err != nil {
 			return nil, err
@@ -2539,34 +2532,6 @@ func runSimContext(cancelCtx context.Context, spec *Spec) (*Verdict, error) {
 			won = true
 			break
 		}
-		if cursor >= len(spec.Spawns) && len(deploys) == 0 && t >= 240.0 {
-			aliveOps := 0
-			for _, op := range ops {
-				if !op.isSummon && op.alive() {
-					aliveOps++
-				}
-			}
-			aliveEn := 0
-			for _, e := range enemies {
-				if (e.alive() || e.pendingReborn() || e.rebornLeft > 0) && !e.leaked {
-					aliveEn++
-				}
-			}
-			if lastProgDmg < 0 ||
-				math.Abs(verdict.DamageDealt-lastProgDmg) > 1e-6 ||
-				len(verdict.LeakEvents) != lastProgLeaks ||
-				aliveOps != lastProgAliveOps ||
-				aliveEn != lastProgAliveEn {
-				lastProgDmg = verdict.DamageDealt
-				lastProgLeaks = len(verdict.LeakEvents)
-				lastProgAliveOps = aliveOps
-				lastProgAliveEn = aliveEn
-				lastProgressT = t
-			} else if t-lastProgressT >= 90.0 {
-				won = false
-				break
-			}
-		}
 		// ---- 9. 关卡特有机制（`mech` 包）：**帧末、t += dt 之前**
 		//
 		// 位置是定的：机制看到的是一个已经结算完的帧（伤害、击杀、漏怪都记过了），
@@ -2605,13 +2570,19 @@ func runSimContext(cancelCtx context.Context, spec *Spec) (*Verdict, error) {
 		if e.leaked {
 			verdict.Leaks++
 		}
+		if e.pendingReborn() && !e.leaked {
+			verdict.pendingRebirths++
+		}
 		//: **跑满上限时还剩谁**（原版 `BattleResult.leftover_units`，sim.py:2899）。
 		//: 判据与原版收尾那一段逐字一致：活着且没漏的。
 		//: 「清不掉」那一项就是结束判据里被忽略的那一类——它非空时这一局
 		//: **永远收不了场**，而杀/漏/伤害可以全对。
 		if e.alive() && !e.leaked {
-			verdict.Remnants = append(verdict.Remnants,
-				[2]any{e.spec.Name, e.cannotClear()})
+			static := e.cannotClear()
+			verdict.Remnants = append(verdict.Remnants, [2]any{e.spec.Name, static})
+			if static {
+				continue // Keep the diagnostic entry, but never target it for a finisher.
+			}
 			verdict.RemnantPositions = append(verdict.RemnantPositions, RemnantPosRecord{
 				Name:        e.spec.Name,
 				EnemyID:     e.spec.EnemyID,

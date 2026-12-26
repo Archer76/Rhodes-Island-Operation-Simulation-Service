@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -142,13 +143,12 @@ type SolveOut struct {
 // 在余命超时残局（TimedOut && Life > 0）中，优先比较剩余残兵数（越少越接近清场 3★），
 // 避免无限刷新召唤物导致的高击杀数掩盖真实清场进度。
 type rankKey struct {
-	stars          int
-	life           int
-	timedOutActive bool
-	negRemnants    int //: 仅余命超时残局启用：-len(v.Remnants)，越大（残兵越少）越好
-	kills          int
-	negLost        float64 //: 取负的「漏怪扣命」之和
-	damage         float64
+	stars                int
+	life                 int
+	negClearableRemnants int
+	kills                int
+	negLost              float64 //: 取负的「漏怪扣命」之和
+	damage               float64
 }
 
 // better 是字典序比较：`a` 比 `b` 好吗。
@@ -159,16 +159,26 @@ func (a rankKey) better(b rankKey) bool {
 	if a.life != b.life {
 		return a.life > b.life
 	}
-	if a.timedOutActive && b.timedOutActive && a.negRemnants != b.negRemnants {
-		return a.negRemnants > b.negRemnants
+	if a.negClearableRemnants != b.negClearableRemnants {
+		return a.negClearableRemnants > b.negClearableRemnants
 	}
 	if a.kills != b.kills {
 		return a.kills > b.kills
 	}
-	if a.negLost != b.negLost {
-		return a.negLost > b.negLost
+	if order := cmp.Compare(a.negLost, b.negLost); order != 0 {
+		return order > 0
 	}
-	return a.damage > b.damage
+	return cmp.Compare(a.damage, b.damage) > 0
+}
+
+func (v *Verdict) clearableRemnants() int {
+	n := v.pendingRebirths
+	for _, rem := range v.Remnants {
+		if cannotClear, _ := rem[1].(bool); !cannotClear {
+			n++
+		}
+	}
+	return n
 }
 
 // numOf 把 JSON 解出来的数值统一成 float64。
@@ -205,7 +215,7 @@ func starsOf(v *Verdict) int {
 	return 3
 }
 
-// rankOf 复刻 `Verdict.rank()`：`(stars, life, kills, -Σ扣命, damage)`。
+// rankOf encodes timeout progress once, independently of the comparison partner.
 func rankOf(v *Verdict) rankKey {
 	lost := 0.0
 	for _, e := range v.LeakEvents {
@@ -216,19 +226,17 @@ func rankOf(v *Verdict) rankKey {
 			lost += n
 		}
 	}
-	toActive := v.TimedOut && v.Life > 0 && len(v.Remnants) > 0
 	negRem := 0
-	if toActive {
-		negRem = -len(v.Remnants)
+	if !v.Won && v.TimedOut && v.Life > 0 {
+		negRem = -v.clearableRemnants()
 	}
 	return rankKey{
-		stars:          starsOf(v),
-		life:           v.Life,
-		timedOutActive: toActive,
-		negRemnants:    negRem,
-		kills:          v.Kills,
-		negLost:        -lost,
-		damage:         v.DamageDealt,
+		stars:                starsOf(v),
+		life:                 v.Life,
+		negClearableRemnants: negRem,
+		kills:                v.Kills,
+		negLost:              -lost,
+		damage:               v.DamageDealt,
 	}
 }
 
@@ -818,12 +826,14 @@ func SolveWithProgress(level, path string, q SolveQuery, notify func(progress.Sn
 		beamStates = uniq
 		snap.Kept = len(uniq)
 		best := uniq[0]
-		if overall == nil || best.key.better(overall.key) {
+		if depth >= minOps && (overall == nil || best.key.better(overall.key)) {
 			b := best
 			overall = &b
 		}
 		// Reconcile arrival-order live ties with the stable indexed layer result.
-		snap.BestStars, snap.BestLine = starsOf(overall.v), verdictLine(overall.v, maxLife)
+		if overall != nil {
+			snap.BestStars, snap.BestLine = starsOf(overall.v), verdictLine(overall.v, maxLife)
+		}
 		emit("filtering", fmt.Sprintf("第 %d 层保留 %d 个状态", depth, len(uniq)))
 		who := make([]string, 0, len(best.state))
 		for _, c := range best.state {
@@ -866,7 +876,7 @@ func SolveWithProgress(level, path string, q SolveQuery, notify func(progress.Sn
 		}
 		emit("refining", "静态挂机未达三星，尝试 v5 递增 LNS（顺序重排/1-opt/手动技能轴/撤退再部署）...")
 		if refined, extraEvals, label := refineWithV5LNS(
-			context.Background(), st, seeds, baseCands, fallbackCands, roles, altSkills, allyPool, leakIdx, respawnByOp, roster,
+			context.Background(), st, seeds, baseCands, fallbackCands, roles, altSkills, allyPool, leakIdx, respawnByOp, roster, minOps, maxOps,
 			func(ctx context.Context, p core.PlayPlan) (*core.PlayPlan, *Verdict, string, error) {
 				return evalPlanWithInputsContext(ctx, level, path, q, st, p, inputs)
 			},
