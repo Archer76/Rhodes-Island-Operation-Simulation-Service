@@ -2583,7 +2583,14 @@ func runSimContext(cancelCtx context.Context, spec *Spec) (*Verdict, error) {
 			if static {
 				continue // Keep the diagnostic entry, but never target it for a finisher.
 			}
+			var recent, upcoming [][2]int
+			if verdict.TimedOut {
+				recent, upcoming = remnantRoute(e)
+			}
 			verdict.RemnantPositions = append(verdict.RemnantPositions, RemnantPosRecord{
+				X: e.position[0], Y: e.position[1],
+				Recent: recent, Upcoming: upcoming,
+				Frozen:      e.frozen(),
 				Name:        e.spec.Name,
 				EnemyID:     e.spec.EnemyID,
 				Cell:        [2]int{int(math.Floor(e.position[0] + 0.5)), int(math.Floor(e.position[1] + 0.5))},
@@ -6870,4 +6877,48 @@ func resolveDamage(atk float64, damageType string, scale, defense, res,
 		dealt *= 1.0 - math.Min(1.0, math.Max(0.0, dodge))
 	}
 	return dealt
+}
+
+// remnantRoute projects grid centres onto walk segments in travel order.
+// Split at leg progress, not the nearest rounded cell (routes can loop).
+// Never interpolate across teleports. Recent cells are nearest first.
+func remnantRoute(e *enemy) (recent, upcoming [][2]int) {
+	for i, leg := range e.spec.Legs {
+		if leg.Kind != "walk" {
+			continue
+		}
+		distance := 0.0
+		for j := 1; j < len(leg.Points); j++ {
+			a, b := leg.Points[j-1], leg.Points[j]
+			dx, dy := b[0]-a[0], b[1]-a[1]
+			length := math.Hypot(dx, dy)
+			if length == 0 {
+				continue
+			}
+			// Sampling every half tile finds the nearest integer centre for every
+			// possible hit. Test exact perpendicular distance before accepting it.
+			steps := int(math.Ceil(2 * length))
+			for k := 0; k <= steps; k++ {
+				u := float64(k) / float64(steps)
+				c := [2]int{int(math.Round(a[0] + u*dx)), int(math.Round(a[1] + u*dy))}
+				x, y := float64(c[0])-a[0], float64(c[1])-a[1]
+				along := min(length, max(0.0, (x*dx+y*dy)/length))
+				if math.Hypot(x-along*dx/length, y-along*dy/length) > positionTol {
+					continue
+				}
+				dst := &upcoming
+				if i < e.legIndex || i == e.legIndex && distance+along < e.legU {
+					dst = &recent
+				}
+				if n := len(*dst); n == 0 || (*dst)[n-1] != c {
+					*dst = append(*dst, c)
+				}
+			}
+			distance += length
+		}
+	}
+	for l, r := 0, len(recent)-1; l < r; l, r = l+1, r-1 {
+		recent[l], recent[r] = recent[r], recent[l]
+	}
+	return recent, upcoming
 }

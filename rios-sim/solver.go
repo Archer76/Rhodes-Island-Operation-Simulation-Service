@@ -845,6 +845,10 @@ func SolveWithProgress(level, path string, q SolveQuery, notify func(progress.Sn
 			Who: who, States: len(states)}
 		out.Steps = append(out.Steps, step)
 		out.Depth = depth
+		// Spend the next layer on targeted intercepts once every lane holds.
+		if depth >= minOps && best.v.TimedOut && best.v.Leaks == 0 && best.v.Life == maxLife && len(best.v.RemnantPositions) > 0 && starsOf(best.v) < 3 {
+			break
+		}
 		if starsOf(best.v) == 3 && depth >= minOps {
 			// 3★ 后执行反向删人精简（Ablation），尽可能压缩为少人高效解
 			if len(best.state) > minOps {

@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"math"
+	"slices"
 	"sort"
 
 	"rios-sim/core"
@@ -338,8 +339,8 @@ func buildRemnantFinisherCandidates(
 		} else if r.Profession == "MEDIC" {
 			sc += 15.0
 		}
-		// 全图/超远技能核心（如望 S3 安全角落位，虽然普攻 Dwell 为 0）天生是站桩残局 Boss 的最优收尾手
-		if c.Dwell == 0 && c.Skill == 3 && !r.IsVanguard && r.Profession != "MEDIC" {
+		// 全图/超远技能核心（如望 S3 安全角落位，按技能槽识别）天生是站桩残局 Boss 的最优收尾手
+		if c.GlobalSkill > 0 && c.Skill == c.GlobalSkill && !r.IsVanguard && r.Profession != "MEDIC" {
 			sc += 80.0
 		}
 		pool = append(pool, scoredAdd{cand: c, score: sc})
@@ -364,109 +365,87 @@ func buildRemnantFinisherCandidates(
 		out = append(out, tacticalCandidate{label: label, state: next, plan: p})
 	}
 
-	// 优先处理停滞的无敌可阻挡残兵（如未显形密探）：在残兵停滞格或紧邻上游地面格投放未上场地面阻挡干员
-	var invincCells [][2]int
-	seenInvCell := map[[2]int]bool{}
-	for _, rp := range seed.v.RemnantPositions {
-		if rp.Invincible && !rp.Unblockable && !rp.IsFlying && !seenInvCell[rp.Cell] {
-			seenInvCell[rp.Cell] = true
-			invincCells = append(invincCells, rp.Cell)
+	// Each cluster gets a first choice before a second cell or blocker.
+	legal := map[[2]int]bool{}
+	for _, p := range st.Map.MeleeSpots() {
+		legal[p] = !usedPos[p]
+	}
+	spots := remnantBlockSpots(seed.v.RemnantPositions, legal)
+	var blockers []CandidateRow
+	seenBlock := map[string]bool{}
+	for _, c := range baseCands {
+		r := roles[c.Operator]
+		if usedOp[c.Operator] || seenBlock[c.Operator] || !r.IsMelee || r.IsFlagBearer || r.Block <= 0 {
+			continue
+		}
+		seenBlock[c.Operator] = true
+		blockers = append(blockers, c)
+	}
+	sort.SliceStable(blockers, func(i, j int) bool { return roles[blockers[i].Operator].Block > roles[blockers[j].Operator].Block })
+	// A stationary target can need sustained normal attacks between global
+	// skill activations. Try a ranged tile facing it outside melee reach.
+	if len(spots) == 0 {
+		for _, it := range pool {
+			if it.cand.GlobalSkill > 0 && it.cand.Skill == it.cand.GlobalSkill {
+				pushAdd(it.cand, "全图补刀")
+				if len(out) >= min(2, maxOut) {
+					break
+				}
+			}
 		}
 	}
-	if len(invincCells) > 0 {
-		meleeSpots := st.Map.MeleeSpots()
-		type nearSpot struct {
-			pos  [2]int
-			dist int
+	ranged := st.Map.RangedSpots()
+	for _, rp := range seed.v.RemnantPositions {
+		if len(rp.Recent)+len(rp.Upcoming) > 0 || !rp.Invincible {
+			continue
 		}
-		var spots []nearSpot
-		seenSpot := map[[2]int]bool{}
-		for _, sp := range meleeSpots {
-			pos := [2]int{sp[0], sp[1]}
-			if usedPos[pos] || seenSpot[pos] {
+		for _, it := range pool {
+			c := it.cand
+			if c.GlobalSkill <= 0 || c.GlobalSkill != c.Skill || roles[c.Operator].IsMelee {
 				continue
 			}
-			bestDist := 999
-			for _, ic := range invincCells {
-				dx := pos[0] - ic[0]
-				if dx < 0 {
-					dx = -dx
+			for _, axis := range []struct {
+				dx, dy int
+				dir    string
+			}{{0, 1, "Up"}, {0, -1, "Down"}, {1, 0, "Left"}, {-1, 0, "Right"}} {
+				pos := [2]int{rp.Cell[0] + 2*axis.dx, rp.Cell[1] + 2*axis.dy}
+				if usedPos[pos] || !slices.Contains(ranged, pos) {
+					continue
 				}
-				dy := pos[1] - ic[1]
-				if dy < 0 {
-					dy = -dy
-				}
-				if d := dx + dy; d < bestDist {
-					bestDist = d
-				}
+				c.Position, c.Direction = pos, axis.dir
+				pushAdd(c, "残局定向火力")
 			}
-			if bestDist <= 2 {
-				seenSpot[pos] = true
-				spots = append(spots, nearSpot{pos: pos, dist: bestDist})
+			break
+		}
+		break
+	}
+	// A single additional block cannot cover simultaneous stalled lanes.
+	// Vary which lane gets the first deployment while keeping the strongest blocker first.
+	if n := min(len(blockers), len(spots), 3); n >= 2 {
+		for variant := 0; variant < n; variant++ {
+			next := append([]CandidateRow(nil), seed.state...)
+			for i, c := range blockers[:n] {
+				j := i
+				if i <= variant {
+					j = variant - i
+				}
+				c.Position = spots[j]
+				c.Direction = "Up"
+				next = append(next, c)
+			}
+			p := planFromStatePreservingTactics(st.LevelID, next, seed.plan, roster)
+			if len(out) < maxOut {
+				out = append(out, tacticalCandidate{label: "多线阻挡", state: next, plan: p})
 			}
 		}
-		// 优先紧邻上游格（dist==1 避免边界 positionTol=0.35 挡空），其次本格（dist==0）与 2 格内
-		sort.SliceStable(spots, func(i, j int) bool {
-			rank := func(d int) int {
-				if d == 1 {
-					return 0
-				}
-				if d == 0 {
-					return 1
-				}
-				return d
+	}
+	for _, c := range blockers {
+		for _, pos := range spots {
+			if len(out) >= maxOut {
+				return out
 			}
-			return rank(spots[i].dist) < rank(spots[j].dist)
-		})
-		// 挑选未上场的地面阻挡干员模板（重装 > 近卫 > 非执旗先锋/特种）
-		var blockers []CandidateRow
-		seenBlkOp := map[string]bool{}
-		for _, c := range baseCands {
-			if usedOp[c.Operator] || seenBlkOp[c.Operator] {
-				continue
-			}
-			r := roles[c.Operator]
-			if !r.IsMelee || r.IsFlagBearer {
-				continue
-			}
-			seenBlkOp[c.Operator] = true
-			blockers = append(blockers, c)
-		}
-		sort.SliceStable(blockers, func(i, j int) bool {
-			pri := func(op string) int {
-				switch roles[op].Profession {
-				case "TANK":
-					return 3
-				case "WARRIOR":
-					return 2
-				default:
-					return 1
-				}
-			}
-			return pri(blockers[i].Operator) > pri(blockers[j].Operator)
-		})
-		// 按停滞簇的相邻格均匀遍历（先覆盖所有 dist==1 的紧邻格，避免只试到第一个格就跳过其他方向/簇）
-		maxInvincOut := maxOut - 2
-		if maxInvincOut < 4 {
-			maxInvincOut = maxOut
-		}
-		for _, sp := range spots {
-			if len(out) >= maxInvincOut {
-				break
-			}
-			for bi, blk := range blockers {
-				if len(out) >= maxInvincOut {
-					break
-				}
-				// 每个停滞邻格优先用主力重装（前 2 名）试探，避免单一干员占满所有槽
-				if bi >= 2 {
-					break
-				}
-				cCopy := blk
-				cCopy.Position = sp.pos
-				cCopy.Direction = "Up"
-				pushAdd(cCopy, fmt.Sprintf("残局鉴谍阻挡 +%s@%v", cCopy.Operator, cCopy.Position))
-			}
+			c.Position = pos
+			pushAdd(c, fmt.Sprintf("残局阻挡 +%s@%v", c.Operator, pos))
 		}
 	}
 
@@ -491,4 +470,69 @@ func clonePlan(src core.PlayPlan) core.PlayPlan {
 	p.EntityDeploys = append([]core.EntityDeployOrder(nil), src.EntityDeploys...)
 	p.SkillStops = append([]core.SkillStopOrder(nil), src.SkillStops...)
 	return p
+}
+
+func remnantBlockSpots(records []RemnantPosRecord, legal map[[2]int]bool) (out [][2]int) {
+	var groups [][][2]int
+	for _, r := range records {
+		if !r.Invincible || r.IsFlying || r.Unblockable {
+			continue
+		}
+		var choices [][2]int
+		if legal[r.Cell] && math.Hypot(r.X-float64(r.Cell[0]), r.Y-float64(r.Cell[1])) <= positionTol {
+			choices = append(choices, r.Cell)
+		}
+		// Intercept before entering persistent control. For mobile enemies
+		// prefer the next crossing. A retreat can also free a frozen target.
+		first, second := r.Upcoming, r.Recent
+		if r.Frozen {
+			first, second = second, first
+		}
+		for _, path := range [][][2]int{first, second} {
+			for _, c := range path {
+				if legal[c] && !slices.Contains(choices, c) {
+					choices = append(choices, c)
+					break
+				}
+			}
+		}
+		groups = append(groups, choices)
+	}
+	for rank := 0; rank < 3; rank++ {
+		for _, g := range groups {
+			if rank < len(g) && !slices.Contains(out, g[rank]) {
+				out = append(out, g[rank])
+			}
+		}
+	}
+	return out
+}
+
+// Rescue a collapsed formation without disturbing its opener. Beam
+// insertion before the first casualty can delay the only early blocker.
+func buildMedicRescueCandidates(st *Stage, seed scoredState, pool *allyCoveragePool, roles map[string]opRoleInfo, roster *core.RosterRead) []tacticalCandidate {
+	if seed.v == nil || seed.v.Leaks == 0 || seed.v.OperatorDeaths < 3 || len(seed.state) < 2 || hasDeployedMedic(seed, roles) || pool == nil {
+		return nil
+	}
+	usedOp := map[string]bool{}
+	usedPos := map[[2]int]bool{}
+	for _, c := range seed.state {
+		usedOp[c.Operator] = true
+		usedPos[c.Position] = true
+	}
+	var out []tacticalCandidate
+	for _, h := range expandDeathDrivenHealers(seed, pool, usedOp, usedPos, 1, len(roles)) {
+		if roles[h.Operator].Profession != "MEDIC" {
+			continue
+		}
+		for at := 1; at <= min(2, len(seed.state)); at++ {
+			next := make([]CandidateRow, 0, len(seed.state)+1)
+			next = append(next, seed.state[:at]...)
+			next = append(next, h)
+			next = append(next, seed.state[at:]...)
+			plan := planFromStatePreservingTactics(st.LevelID, next, seed.plan, roster)
+			out = append(out, tacticalCandidate{state: next, plan: plan, label: "前排急救"})
+		}
+	}
+	return out
 }

@@ -108,6 +108,7 @@ func buildAllyCoveragePool(
 		// 更新 roles（防止此前被 dwell 剪光的医疗干员不在 roles 里）
 		if roles != nil {
 			roles[name] = opRoleInfo{
+				Block:              meta.baseBlock(),
 				Profession:         meta.Profession,
 				IsVanguard:         meta.Profession == "PIONEER",
 				IsSupport:          true,

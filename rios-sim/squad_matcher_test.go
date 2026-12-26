@@ -90,7 +90,7 @@ func TestMatchSquadForStage_AndGlobalCarrySafeCorner(t *testing.T) {
 	injected := injectSafeCornerCandidatesForGlobalCarries(st, nil, roster, res.Operators)
 	foundWangS3 := false
 	for _, c := range injected {
-		if c.Operator == "望" && c.Skill == 3 {
+		if c.Operator == "望" && c.Skill == 3 && c.GlobalSkill == 3 && c.Dwell > 0 && st.Map.Tiles[c.Position[1]][c.Position[0]].DeployableRanged() {
 			foundWangS3 = true
 			break
 		}

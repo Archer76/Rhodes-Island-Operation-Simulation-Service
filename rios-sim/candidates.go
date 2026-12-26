@@ -48,17 +48,18 @@ const defaultPerOp = 6
 // 漏进排序，把 `perOp` 截断边界上的候选换掉）。
 // 这里排过序只是为了输出确定 —— 判据按集合比，不逐元素比顺序。
 type CandidateRow struct {
-	Operator   string   `json:"operator"`
-	CharID     string   `json:"char_id"`
-	Position   [2]int   `json:"position"`
-	Direction  string   `json:"direction"`
-	Skill      int      `json:"skill"`
-	Mastery    int      `json:"mastery"`
-	SkillLevel int      `json:"skill_level"`
-	Dwell      float64  `json:"dwell"`
-	Visits     int      `json:"visits"`
-	Value      float64  `json:"value"`
-	Cells      [][2]int `json:"cells"`
+	GlobalSkill int      `json:"-"`
+	Operator    string   `json:"operator"`
+	CharID      string   `json:"char_id"`
+	Position    [2]int   `json:"position"`
+	Direction   string   `json:"direction"`
+	Skill       int      `json:"skill"`
+	Mastery     int      `json:"mastery"`
+	SkillLevel  int      `json:"skill_level"`
+	Dwell       float64  `json:"dwell"`
+	Visits      int      `json:"visits"`
+	Value       float64  `json:"value"`
+	Cells       [][2]int `json:"cells"`
 }
 
 // CandidateStats 是**行使计数**：这一层把候选从多少压到了多少。

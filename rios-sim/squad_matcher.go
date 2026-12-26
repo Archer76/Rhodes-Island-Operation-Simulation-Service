@@ -527,7 +527,9 @@ func buildRosterCandidatesForMatcher(roster *core.RosterRead) []scoredRosterOp {
 		case "MEDIC":
 			tags["medic"] = true
 			switch sub {
-			case "ringhealer", "chainhealer":
+			case "chainhealer":
+				tags["chain_medic"] = true
+			case "ringhealer":
 				tags["aoe_medic"] = true
 			case "wandermedic":
 				tags["wandering_medic"] = true
@@ -906,8 +908,8 @@ func MatchSquadForStage(st *Stage, inputs *buildInputs, roster *core.RosterRead,
 		}
 	}
 	if medicTarget > 0 && (prof.SurvivalPressure == "high" || prof.SurvivalPressure == "extreme") {
-		if pickBest("medic_aoe", "群体高压治疗：群愈师", func(c scoredRosterOp) (float64, bool) {
-			if !c.tags["aoe_medic"] {
+		if pickBest("medic_aoe", "群体高压治疗：群愈师或链愈师", func(c scoredRosterOp) (float64, bool) {
+			if !c.tags["aoe_medic"] && !c.tags["chain_medic"] {
 				return 0, false
 			}
 			return c.power + 25.0, true
@@ -920,11 +922,7 @@ func MatchSquadForStage(st *Stage, inputs *buildInputs, roster *core.RosterRead,
 			if !c.tags["medic"] {
 				return 0, false
 			}
-			bonus := 0.0
-			if c.tags["aoe_medic"] || c.tags["wandering_medic"] {
-				bonus += 15.0
-			}
-			return c.power + bonus, true
+			return c.power + medicComplementBonus(c.tags, prof.SurvivalPressure), true
 		}) {
 			break
 		}
@@ -1086,21 +1084,18 @@ func injectSafeCornerCandidatesForGlobalCarries(
 	for y := 0; y < len(st.Map.Tiles); y++ {
 		for x := 0; x < len(st.Map.Tiles[y]); x++ {
 			tile := st.Map.Tiles[y][x]
-			if !strings.EqualFold(tile.Height, "HIGHLAND") {
+			if !tile.DeployableRanged() {
 				continue
 			}
-			if tile.Buildable == "" || strings.EqualFold(tile.Buildable, "NONE") {
-				continue
-			}
-			maaY := H - 1 - y
+
 			minD := math.Inf(1)
 			for _, rp := range routePts {
-				d := math.Hypot(float64(x)-rp[0], float64(maaY)-rp[1])
+				d := math.Hypot(float64(x)-rp[0], float64(y)-rp[1])
 				if d < minD {
 					minD = d
 				}
 			}
-			highCells = append(highCells, safeCell{pos: [2]int{x, maaY}, minDist: minD})
+			highCells = append(highCells, safeCell{pos: [2]int{x, y}, minDist: minD})
 		}
 	}
 	if len(highCells) == 0 {
@@ -1160,12 +1155,13 @@ func injectSafeCornerCandidatesForGlobalCarries(
 			}
 			existing[key] = true
 			out = append(out, CandidateRow{
-				Operator:  opName,
-				CharID:    entry.CharID,
-				Position:  sc.pos,
-				Direction: dir,
-				Skill:     gSlot,
-				Dwell:     maxDwell + 1.0, // 确保进入 depth=1 优先评估
+				Operator:    opName,
+				CharID:      entry.CharID,
+				Position:    sc.pos,
+				Direction:   dir,
+				Skill:       gSlot,
+				GlobalSkill: gSlot,
+				Dwell:       maxDwell + 1.0, // 确保进入 depth=1 优先评估
 			})
 			injected++
 		}
@@ -1321,4 +1317,17 @@ func MatchSquadByLevel(level, path string, q SquadMatchQuery) (SquadMatchResult,
 	inputs := newBuildInputs(level, path, q.Difficulty)
 	inputs.roster = &rr
 	return MatchSquadForStage(st, inputs, &rr, q)
+}
+
+// Group and elemental slots are selected first. Prefer a single-target
+// healer for the remaining extreme-pressure slot, with a soft fallback
+// when the roster has a substantially stronger group healer.
+func medicComplementBonus(tags map[string]bool, pressure string) float64 {
+	if pressure == "extreme" && tags["single_medic"] {
+		return 30
+	}
+	if tags["aoe_medic"] || tags["wandering_medic"] || tags["chain_medic"] {
+		return 15
+	}
+	return 0
 }

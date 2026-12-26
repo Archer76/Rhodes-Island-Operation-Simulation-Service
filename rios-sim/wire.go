@@ -882,12 +882,15 @@ type LeakPathRecord struct {
 
 // RemnantPosRecord 记录超时残局中仍存活敌人的实时 MAA 坐标与状态，供求解器定向鉴谍/补刀。
 type RemnantPosRecord struct {
-	Name        string
-	EnemyID     string
-	Cell        [2]int
-	Invincible  bool
-	Unblockable bool
-	IsFlying    bool
+	X, Y             float64  `json:"-"`
+	Recent, Upcoming [][2]int `json:"-"`
+	Frozen           bool     `json:"-"`
+	Name             string
+	EnemyID          string
+	Cell             [2]int
+	Invincible       bool
+	Unblockable      bool
+	IsFlying         bool
 }
 
 // Verdict 是一场战斗的结果。字段名与 `BattleResult` 对齐，便于逐项对拍。

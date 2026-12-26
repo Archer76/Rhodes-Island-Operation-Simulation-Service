@@ -19,6 +19,7 @@ import (
 // solver_v2.go：求解器 v2 一期增强（故障驱动扩展 + 先锋/早漏前置 + 多技能候选 + 多样性 Beam + 3★ 反向删人精简）。
 
 type opRoleInfo struct {
+	Block              int
 	Profession         string
 	IsVanguard         bool
 	IsFlagBearer       bool // 执旗手/投锋（开技能期间阻挡数为 0，不可作为早漏阻挡拦截位）
@@ -39,10 +40,21 @@ type solverCharMeta struct {
 	Phases []struct {
 		AttributesKeyFrames []struct {
 			Data struct {
-				Cost int `json:"cost"`
+				Cost  int `json:"cost"`
+				Block int `json:"blockCnt"`
 			} `json:"data"`
 		} `json:"attributesKeyFrames"`
 	} `json:"phases"`
+}
+
+func (m solverCharMeta) baseBlock() int {
+	if n := len(m.Phases); n > 0 {
+		frames := m.Phases[n-1].AttributesKeyFrames
+		if len(frames) > 0 {
+			return frames[len(frames)-1].Data.Block
+		}
+	}
+	return 0
 }
 
 func (m solverCharMeta) maxDeployCost() int {
@@ -99,6 +111,7 @@ func buildOpRoleIndex(cands []CandidateRow) map[string]opRoleInfo {
 		prof := meta.Profession
 		out[c.Operator] = opRoleInfo{
 			Profession:         prof,
+			Block:              meta.baseBlock(),
 			IsVanguard:         prof == "PIONEER",
 			IsFlagBearer:       strings.EqualFold(meta.SubProfessionID, "bearer"),
 			IsSupport:          prof == "MEDIC" || prof == "SUPPORT" || prof == "TANK",

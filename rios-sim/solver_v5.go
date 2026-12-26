@@ -420,7 +420,7 @@ func buildLeakRouteIndex(
 		return nil
 	}
 	arrivals, _, err := EnemyArrivals(st, lib, q.SpeedScale, nil)
-	if err != nil || len(arrivals) == 0 {
+	if err != nil {
 		return nil
 	}
 	chars, err := loadCharTable()
@@ -460,7 +460,7 @@ func buildLeakRouteIndex(
 		threat float64
 		flying bool
 	}, 32)
-	allRouteCells := make(map[[2]int]bool, 64)
+
 	for _, arr := range arrivals {
 		if len(arr.Visits) == 0 {
 			continue
@@ -482,7 +482,6 @@ func buildLeakRouteIndex(
 				dw = 0.05
 			}
 			cd[vis.Cell] += dw
-			allRouteCells[vis.Cell] = true
 		}
 		rec := leakEnemyRoute{
 			enemyName:  strings.TrimSpace(arr.Name),
@@ -506,9 +505,6 @@ func buildLeakRouteIndex(
 				idx.threatByID[rec.enemyID] = rec.threat
 			}
 		}
-	}
-	if len(allRouteCells) == 0 {
-		return nil
 	}
 
 	byName := make(map[string]core.RosterEntry, len(roster.Entries))
@@ -632,18 +628,7 @@ func buildLeakRouteIndex(
 						}
 					}
 				}
-				touchesAny := melee && allRouteCells[pos]
-				if !touchesAny {
-					for p := range cover {
-						if allRouteCells[p] {
-							touchesAny = true
-							break
-						}
-					}
-				}
-				if !touchesAny {
-					continue
-				}
+				// Keep off-route tiles for runtime paths of summons and rerouted enemies.
 				idx.entries = append(idx.entries, opLeakCoverEntry{
 					cand: CandidateRow{
 						Operator:   name,
@@ -967,11 +952,13 @@ func (idx *leakRouteIndex) findInterceptCandidates(
 	// 并为持久堵门的重装/近卫预留至少 1 个直挡槽，避免被脆皮快活或高台占满配额。
 	hasDurableBlocker := false
 	durableReserve := 0
+	reservedOp := ""
 	if !isFlying && allowOp == "" && maxTotal >= 3 {
 		for _, h := range hits {
 			p := roles[h.cand.Operator].Profession
 			if h.directBlock && (p == "TANK" || p == "WARRIOR") {
 				durableReserve = 1
+				reservedOp = h.cand.Operator
 				break
 			}
 		}
@@ -979,6 +966,9 @@ func (idx *leakRouteIndex) findInterceptCandidates(
 	for _, h := range hits {
 		if len(out) >= maxTotal-durableReserve {
 			break
+		}
+		if durableReserve > 0 && h.cand.Operator == reservedOp && !h.directBlock {
+			continue
 		}
 		if tryPush(h, 1) {
 			p := roles[h.cand.Operator].Profession
@@ -1913,6 +1903,9 @@ func (pool *lnsBatch) addSeed(st *Stage, sd scoredState, baseCands, fallbackCand
 	if sd.v != nil && sd.v.TimedOut && sd.v.Life > 0 && sd.v.clearableRemnants() > 0 && len(sd.state) < pool.maxOps {
 		pool.add(q.finisher, buildRemnantFinisherCandidates(st, sd, baseCands, roles, roster, pool.limit))
 	}
+	if len(sd.state) < pool.maxOps {
+		pool.add(q.save, buildMedicRescueCandidates(st, sd, allyPool, roles, roster))
+	}
 	pool.add(q.order, buildOrderSwapCandidates(st, sd, roles, roster, pool.limit))
 	pool.add(q.swap, buildOpAndSkillSwapCandidates(st, sd, baseCands, roles, altSkills, allyPool, leakIdx, roster, pool.limit))
 	pool.add(q.opt, buildOneOptLNSCandidates(st, sd, baseCands, fallbackCands, roles, altSkills, allyPool, leakIdx, roster, pool.limit))
@@ -1961,7 +1954,7 @@ func refineWithV5LNS(
 	const defaultPerRound = 56
 	const slowPerRound = 22
 	maxLNSWallTime := 14 * time.Second
-	if len(best.state) >= 6 {
+	if len(best.state) >= 6 || best.v != nil && best.v.TimedOut {
 		maxLNSWallTime = 22 * time.Second
 	}
 	const slowRoundThreshold = 4 * time.Second
@@ -1973,20 +1966,29 @@ func refineWithV5LNS(
 		curSeeds = curSeeds[:2]
 	}
 
-	for round := 0; round < maxRounds; round++ {
+	finisherPending := false
+	for round := 0; round < maxRounds || finisherPending; round++ {
 		if parent.Err() != nil {
 			break
 		}
-		if round > 0 && time.Since(lnsStart) >= maxLNSWallTime {
+		finishOnly := finisherPending
+		finisherPending = false
+		if !finishOnly && round > 0 && time.Since(lnsStart) >= maxLNSWallTime {
 			break
 		}
 		roundStart := time.Now()
 		pool := lnsBatch{limit: maxPerRound, minOps: minOps, maxOps: maxOps, seen: seenPlans}
-		for idx, sd := range curSeeds {
-			if len(pool.items) >= maxPerRound {
-				break
+		if finishOnly {
+			// The final repair may have consumed the entire round. Give the
+			// newly discovered endgame one bounded pass, independent of depth.
+			pool.add(4, buildRemnantFinisherCandidates(st, best, baseCands, roles, roster, pool.limit))
+		} else {
+			for idx, sd := range curSeeds {
+				if len(pool.items) >= maxPerRound {
+					break
+				}
+				pool.addSeed(st, sd, baseCands, fallbackCands, roles, altSkills, allyPool, leakIdx, respawnByOp, roster, maxPerRound == slowPerRound || idx > 0)
 			}
-			pool.addSeed(st, sd, baseCands, fallbackCands, roles, altSkills, allyPool, leakIdx, respawnByOp, roster, maxPerRound == slowPerRound || idx > 0)
 		}
 		batch := pool.items
 		if len(batch) == 0 {
@@ -1994,6 +1996,9 @@ func refineWithV5LNS(
 		}
 
 		remaining := maxLNSWallTime + 4*time.Second - time.Since(lnsStart)
+		if finishOnly {
+			remaining = finisherBudget
+		}
 		if remaining < 2*time.Second {
 			remaining = 2 * time.Second
 		}
@@ -2007,6 +2012,12 @@ func refineWithV5LNS(
 		outc := make(chan resItem, len(batch))
 		jobs := make(chan int, len(batch))
 		workers := runtime.NumCPU()
+		// Full-horizon simulations compete for memory bandwidth. Run the
+		// targeted prefix with limited concurrency so it finishes before
+		// the shared deadline instead of cancelling every long evaluation.
+		if best.v != nil && best.v.TimedOut {
+			workers = min(workers, 4)
+		}
 		if workers < 1 {
 			workers = 1
 		}
@@ -2043,6 +2054,7 @@ func refineWithV5LNS(
 			close(outc)
 		}()
 
+		wasLeaking := best.v != nil && best.v.Leaks > 0
 		improved := false
 		for r := range outc {
 			if r.err != nil || r.v == nil {
@@ -2069,9 +2081,10 @@ func refineWithV5LNS(
 		if starsOf(best.v) == 3 {
 			return &best, totalEvals, bestLabel
 		}
-		if !improved {
+		if !improved || finishOnly {
 			break
 		}
+		finisherPending = wasLeaking && needsFinisherPass(best, st.Options.MaxLifePoint, maxOps, maxRounds-round-1, maxLNSWallTime-time.Since(lnsStart))
 		if time.Since(roundStart) >= slowRoundThreshold {
 			maxPerRound = slowPerRound
 		}
@@ -2082,4 +2095,12 @@ func refineWithV5LNS(
 		return nil, totalEvals, ""
 	}
 	return &best, totalEvals, bestLabel
+}
+
+const finisherBudget = 14 * time.Second
+
+func needsFinisherPass(best scoredState, maxLife, maxOps, roundsLeft int, remaining time.Duration) bool {
+	v := best.v
+	return (roundsLeft == 0 || remaining < finisherBudget) && len(best.state) < maxOps &&
+		v != nil && v.TimedOut && v.Leaks == 0 && v.Life == maxLife && v.clearableRemnants() > 0
 }
