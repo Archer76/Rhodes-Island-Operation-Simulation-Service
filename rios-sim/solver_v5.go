@@ -1262,6 +1262,51 @@ func buildOrderSwapCandidates(
 		}
 	}
 
+	// 1.5) 解除高费队列头阻塞（Head-of-Line Unblocking）：
+	// 若某高费干员因费用上限或卡费延迟部署（比前一位晚 >=20s 或本身未落地），
+	// 优先将排在其后的低费近战阻挡/医疗提前至其之前（不破坏更早的开局顺位），防止整条部署队列被堵死。
+	if seed.v != nil && len(out) < maxOut {
+		facts := extractVerdictFacts(seed.v)
+		costCap := stageInitialCostCap(st)
+		prevT := 0.0
+		for blockIdx := 0; blockIdx < n && len(out) < maxOut; blockIdx++ {
+			bOp := seed.state[blockIdx].Operator
+			bCost := roles[bOp].DeployCost
+			bT, bDep := facts.deployTime[bOp]
+			isBlocker := (!bDep && bCost > 0) || (bDep && bT-prevT >= 20.0 && float64(bCost) > costCap)
+			if bDep {
+				prevT = bT
+			}
+			if !isBlocker {
+				continue
+			}
+			for pass := 0; pass < 2 && len(out) < maxOut; pass++ {
+				for j := blockIdx + 1; j < n && len(out) < maxOut; j++ {
+					jOp := seed.state[j].Operator
+					jCost := roles[jOp].DeployCost
+					if jCost <= 0 || jCost >= bCost {
+						continue
+					}
+					r := roles[jOp]
+					isPriority := (r.IsMelee && !r.IsFlagBearer && !r.NoGroundBlockOnSkill) || r.Profession == "MEDIC"
+					if pass == 0 && !isPriority {
+						continue
+					}
+					if pass == 1 && isPriority {
+						continue
+					}
+					perm := make([]CandidateRow, 0, n)
+					perm = append(perm, seed.state[:blockIdx]...)
+					perm = append(perm, seed.state[j])
+					perm = append(perm, seed.state[blockIdx:j]...)
+					perm = append(perm, seed.state[j+1:]...)
+					pushPerm(fmt.Sprintf("去卡队 %s(%d费) 前置于 %s(%d费)", jOp, jCost, bOp, bCost), perm)
+				}
+			}
+			break
+		}
+	}
+
 	// 2) 若存在干员阵亡，将排在首亡之后的医疗/重装前移至首亡之前
 	deathIdx := firstDeathOpIndex(seed)
 	if deathIdx >= 0 {
@@ -1327,41 +1372,6 @@ func buildOrderSwapCandidates(
 					pushPerm(fmt.Sprintf("防漏位 %s 前移至 #%d", opName, targetPos+1), perm)
 				}
 			}
-		}
-	}
-
-	// 2.6) 解除高费队列头阻塞（Head-of-Line Unblocking）：
-	// 若某高费干员因费用上限或卡费延迟部署（比前一位晚 >=20s 或本身未落地），
-	// 将排在其后的低费干员（优先医疗与近战阻挡）提前至其之前，防止整条部署队列被堵死。
-	if seed.v != nil && len(out) < maxOut {
-		facts := extractVerdictFacts(seed.v)
-		costCap := stageInitialCostCap(st)
-		prevT := 0.0
-		for blockIdx := 0; blockIdx < n && len(out) < maxOut; blockIdx++ {
-			bOp := seed.state[blockIdx].Operator
-			bCost := roles[bOp].DeployCost
-			bT, bDep := facts.deployTime[bOp]
-			isBlocker := (!bDep && bCost > 0) || (bDep && bT-prevT >= 20.0 && float64(bCost) > costCap)
-			if bDep {
-				prevT = bT
-			}
-			if !isBlocker {
-				continue
-			}
-			for j := blockIdx + 1; j < n && len(out) < maxOut; j++ {
-				jOp := seed.state[j].Operator
-				jCost := roles[jOp].DeployCost
-				if jCost <= 0 || jCost >= bCost {
-					continue
-				}
-				perm := make([]CandidateRow, 0, n)
-				perm = append(perm, seed.state[:blockIdx]...)
-				perm = append(perm, seed.state[j])
-				perm = append(perm, seed.state[blockIdx:j]...)
-				perm = append(perm, seed.state[j+1:]...)
-				pushPerm(fmt.Sprintf("去卡队 %s(%d费) 前置于 %s(%d费)", jOp, jCost, bOp, bCost), perm)
-			}
-			break
 		}
 	}
 
@@ -2501,7 +2511,14 @@ func refineWithV5LNSWithBudget(
 			break
 		}
 		finisherPending = wasLeaking && needsFinisherPass(best, st.Options.MaxLifePoint, maxOps, maxRounds-round-1, maxLNSWallTime-time.Since(lnsStart))
-		if time.Since(roundStart) >= slowRoundThreshold {
+		nearThreeStar := best.v != nil && best.v.Life > 0 && best.v.Leaks > 0 && best.v.Leaks <= 2
+		if nearThreeStar && time.Since(lnsStart)+8*time.Second < maxLNSWallTime {
+			// 临门一脚（已过关仅差 1~2 漏）：保持完整批大小并预留至少 2 轮精修机会（受墙钟上限约束）
+			maxPerRound = defaultPerRound
+			if maxRounds-round-1 < 2 {
+				maxRounds = round + 3
+			}
+		} else if time.Since(roundStart) >= slowRoundThreshold {
 			maxPerRound = slowPerRound
 		}
 		curSeeds = []scoredState{best}
