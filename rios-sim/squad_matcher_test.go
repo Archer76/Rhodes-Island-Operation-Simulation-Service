@@ -238,3 +238,12 @@ func TestMatcherLowCostBlockersMultiGoalUnderCostCap(t *testing.T) {
 		t.Fatalf("expected block>=1 fallback for 2nd low_cost_blocker, got %d (picks=%+v)", fbBlockers, gotFB.Picks)
 	}
 }
+
+func TestMatcherLowCostBlockerExcludesSkywalker(t *testing.T) {
+	if !isUnstableGroundBlockerSubProf("skywalker") || !isUnstableGroundBlockerSubProf("dollkeeper") || !isUnstableGroundBlockerSubProf("bearer") {
+		t.Fatalf("expected skywalker/dollkeeper/bearer to be flagged as unstable ground blockers")
+	}
+	if isUnstableGroundBlockerSubProf("hammer") || isUnstableGroundBlockerSubProf("hookmaster") {
+		t.Fatalf("stable melee subprofessions must not be excluded")
+	}
+}

@@ -573,7 +573,10 @@ func buildRosterCandidatesForMatcher(roster *core.RosterRead) []scoredRosterOp {
 				tags["vanguard_combat"] = true
 			} else {
 				tags["dps"] = true
-				if !isMelee {
+				if sub == "skywalker" {
+					tags["phys_dps"] = true
+					tags["anti_air"] = true
+				} else if !isMelee {
 					tags["anti_air"] = true
 				}
 			}
@@ -998,7 +1001,7 @@ func MatchSquadForStage(st *Stage, inputs *buildInputs, roster *core.RosterRead,
 			if pk.Cost > capCost || blockByOp[pk.Operator] < 2 {
 				continue
 			}
-			if strings.EqualFold(subProfByOp[pk.Operator], "dollkeeper") {
+			if isUnstableGroundBlockerSubProf(subProfByOp[pk.Operator]) {
 				continue
 			}
 			isMelee, isFlag, isFast := false, false, false
@@ -1024,8 +1027,8 @@ func MatchSquadForStage(st *Stage, inputs *buildInputs, roster *core.RosterRead,
 				if c.block < minBlock || c.cost > capCost {
 					return 0, false
 				}
-				// 跳过切替身后 0 阻挡的傀儡师，确保稳定拦截鉴谍
-				if strings.EqualFold(c.meta.SubProfessionID, "dollkeeper") {
+				// 跳过切替身/起飞/0阻挡子职业（傀儡师/巡空者/伏击客），确保稳定地面拦截
+				if isUnstableGroundBlockerSubProf(c.meta.SubProfessionID) {
 					return 0, false
 				}
 				bonus := 0.0

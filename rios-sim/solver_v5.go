@@ -897,8 +897,9 @@ func (idx *leakRouteIndex) findInterceptCandidates(
 		if usedPos[e.cand.Position] {
 			continue
 		}
-		// 执旗手（投锋，如桃金娘/极境/琴柳）开技能期间阻挡数为 0，不作为直接阻挡早漏拦截位
-		directBlock := !isFlying && e.isMelee && !roles[e.cand.Operator].IsFlagBearer && routeCells[e.cand.Position] > 0
+		// 执旗手/巡空者/傀儡师/伏击客等在技能/特性期间失去地面阻挡，不作为地面直接阻挡拦截位
+		rOp := roles[e.cand.Operator]
+		directBlock := !isFlying && e.isMelee && !rOp.IsFlagBearer && !rOp.NoGroundBlockOnSkill && routeCells[e.cand.Position] > 0
 		coveredCells := 0
 		coveredDwell := 0.0
 		for c, dw := range routeCells {
@@ -1144,6 +1145,44 @@ func expandDepthStatesV5(
 						front = append(front, seed[firstLateIdx:]...)
 						pushState(front)
 					}
+				}
+			}
+		}
+
+		// 3) 队尾未落地饱和破局：若 seed 中已有未落地槽位，将未上场的低费干员或医疗前插至首个未落地槽位之前，
+		// 避免往未落地队尾继续追加产生 0 效果的无效扩展。
+		if seedWrap.v != nil && len(seed) > 0 {
+			facts := extractVerdictFacts(seedWrap.v)
+			firstUndeployed := -1
+			for i := 0; i < len(seed); i++ {
+				if _, dep := facts.deployTime[seed[i].Operator]; !dep {
+					firstUndeployed = i
+					break
+				}
+			}
+			if firstUndeployed >= 0 {
+				costCap := 20
+				if leakIdx != nil && leakIdx.initialMaxCost > 0 {
+					costCap = int(leakIdx.initialMaxCost)
+				}
+				added := 0
+				for _, bc := range baseCands {
+					if added >= 4 {
+						break
+					}
+					if usedOp[bc.Operator] || usedPos[bc.Position] {
+						continue
+					}
+					dc := roles[bc.Operator].DeployCost
+					if dc > 0 && dc > costCap {
+						continue
+					}
+					next := make([]CandidateRow, 0, len(seed)+1)
+					next = append(next, seed[:firstUndeployed]...)
+					next = append(next, bc)
+					next = append(next, seed[firstUndeployed:]...)
+					pushState(next)
+					added++
 				}
 			}
 		}

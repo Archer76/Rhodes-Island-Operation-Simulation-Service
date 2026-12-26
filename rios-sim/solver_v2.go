@@ -19,14 +19,25 @@ import (
 // solver_v2.go：求解器 v2 一期增强（故障驱动扩展 + 先锋/早漏前置 + 多技能候选 + 多样性 Beam + 3★ 反向删人精简）。
 
 type opRoleInfo struct {
-	Block              int
-	Profession         string
-	IsVanguard         bool
-	IsFlagBearer       bool // 执旗手/投锋（开技能期间阻挡数为 0，不可作为早漏阻挡拦截位）
-	IsSupport          bool // 医疗 / 辅助 / 重装等保活/功能位
-	IsMelee            bool // 地面近战位（可用于早漏阻挡前插与浅层多样性保护）
-	DeployCost         int  // 满阶段基础部署费用（来自 character_table.json）
-	IsAutoSkillEnabler bool // 拥有令队友技能变为自动开启的赋能技能（如冻河 S2）
+	Block                int
+	Profession           string
+	IsVanguard           bool
+	IsFlagBearer         bool // 执旗手/投锋（开技能期间阻挡数为 0，不可作为早漏阻挡拦截位）
+	NoGroundBlockOnSkill bool // 技能/特性期间失去地面阻挡的子职业（执旗手/巡空者/傀儡师/伏击客）
+	IsSupport            bool // 医疗 / 辅助 / 重装等保活/功能位
+	IsMelee              bool // 地面近战位（可用于早漏阻挡前插与浅层多样性保护）
+	DeployCost           int  // 满阶段基础部署费用（来自 character_table.json）
+	IsAutoSkillEnabler   bool // 拥有令队友技能变为自动开启的赋能技能（如冻河 S2）
+}
+
+// isUnstableGroundBlockerSubProf 判断子职业是否因起飞/替身/0阻挡特性而不适合充当稳定地面阻挡位。
+func isUnstableGroundBlockerSubProf(sub string) bool {
+	switch strings.ToLower(strings.TrimSpace(sub)) {
+	case "bearer", "skywalker", "dollkeeper", "stalker":
+		return true
+	default:
+		return false
+	}
 }
 
 type solverCharMeta struct {
@@ -110,14 +121,15 @@ func buildOpRoleIndex(cands []CandidateRow) map[string]opRoleInfo {
 		}
 		prof := meta.Profession
 		out[c.Operator] = opRoleInfo{
-			Profession:         prof,
-			Block:              meta.baseBlock(),
-			IsVanguard:         prof == "PIONEER",
-			IsFlagBearer:       strings.EqualFold(meta.SubProfessionID, "bearer"),
-			IsSupport:          prof == "MEDIC" || prof == "SUPPORT" || prof == "TANK",
-			IsMelee:            strings.EqualFold(meta.Position, "MELEE"),
-			DeployCost:         meta.maxDeployCost(),
-			IsAutoSkillEnabler: findAutoSkillEnablerSlot(skillTable, meta, 2) > 0,
+			Profession:           prof,
+			Block:                meta.baseBlock(),
+			IsVanguard:           prof == "PIONEER",
+			IsFlagBearer:         strings.EqualFold(meta.SubProfessionID, "bearer"),
+			NoGroundBlockOnSkill: isUnstableGroundBlockerSubProf(meta.SubProfessionID),
+			IsSupport:            prof == "MEDIC" || prof == "SUPPORT" || prof == "TANK",
+			IsMelee:              strings.EqualFold(meta.Position, "MELEE"),
+			DeployCost:           meta.maxDeployCost(),
+			IsAutoSkillEnabler:   findAutoSkillEnablerSlot(skillTable, meta, 2) > 0,
 		}
 	}
 	return out

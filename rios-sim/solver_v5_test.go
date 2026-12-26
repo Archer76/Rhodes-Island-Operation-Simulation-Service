@@ -1153,3 +1153,35 @@ func TestBuildLeakInterceptAndMedicCandidates_CouplesBlockerAndCoveringMedic(t *
 		t.Fatalf("expected coupled blocker+covering medic candidate [桃金娘, 怒潮凛冬, 乌啾, 圣聆初雪], got %d candidates", len(cands))
 	}
 }
+
+func TestExpandDepthStatesV5_FrontInsertsBeforeUndeployedTail(t *testing.T) {
+	s1 := CandidateRow{Operator: "桃金娘", Position: [2]int{1, 1}, Direction: "Left", Skill: 1}
+	s2 := CandidateRow{Operator: "未落地高费", Position: [2]int{8, 4}, Direction: "Right", Skill: 3}
+	lowCand := CandidateRow{Operator: "歌蕾蒂娅", Position: [2]int{6, 1}, Direction: "Left", Skill: 2}
+	roles := map[string]opRoleInfo{
+		"桃金娘":   {IsVanguard: true, IsFlagBearer: true, DeployCost: 10},
+		"未落地高费": {Profession: "CASTER", DeployCost: 30},
+		"歌蕾蒂娅":  {Profession: "SPECIAL", IsMelee: true, DeployCost: 16},
+	}
+	seed := scoredState{
+		state: []CandidateRow{s1, s2},
+		v: &Verdict{
+			Leaks: 1,
+			Events: []Event{
+				{T: 0.0, Kind: "deploy", Who: "桃金娘"},
+			},
+		},
+	}
+	idx := &leakRouteIndex{initialMaxCost: 20}
+	states, _ := expandDepthStatesV5([]scoredState{seed}, []CandidateRow{lowCand}, nil, roles, nil, nil, idx)
+	found := false
+	for _, st := range states {
+		if len(st) == 3 && st[0].Operator == "桃金娘" && st[1].Operator == "歌蕾蒂娅" && st[2].Operator == "未落地高费" {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("expected low-cost candidate front-inserted before undeployed tail, got %d states", len(states))
+	}
+}
