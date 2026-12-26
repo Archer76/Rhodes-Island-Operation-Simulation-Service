@@ -267,3 +267,14 @@ cache/
 # 本地注册表备份
 *.reg
 
+# 本地构建产物、临时目录、worktree、数据镜像、代理目录与测试日志
+.agents/
+build/
+temp/
+temp_build/
+.worktrees/
+rios-data-mirror/
+*test_output*.txt
+*test_logs*.txt
+data/wiki_sync_state.json
+
