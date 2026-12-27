@@ -1,8 +1,10 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 
 	"rios-sim/core"
@@ -54,11 +56,11 @@ var phatm2ClaimSpec = PluginClaimSpec{
 			"talent@range_radius":     true,
 		},
 		3: {
-			"atk":                                true,
-			"ep_damage_ratio":                    true,
-			"interval":                           true,
+			"atk":                                 true,
+			"ep_damage_ratio":                     true,
+			"interval":                            true,
 			"phatm2_s_3[token_cooldown].interval": true,
-			"talent@ep_break_recover_speed":      true,
+			"talent@ep_break_recover_speed":       true,
 		},
 	},
 }
@@ -106,7 +108,9 @@ type Phatm2Runtime struct {
 	S1Armed      bool
 	S1BindTimers map[*enemy]float64
 
-	S2LureAccum float64
+	S2Lure  *phatm2Lure
+	S2Ready float64
+	S2Tiles [][2]int
 
 	S3DotTargets map[*enemy]float64
 
@@ -317,6 +321,7 @@ func (phatm2Handler) OnDeploy(op *operator, spec *Spec, t float64, verdict *Verd
 	}
 	setOperatorState(op, &Phatm2Runtime{
 		Config:             cfg,
+		S2Tiles:            src.DeployableMeleeCells,
 		SkillRangeAbsCells: src.SkillRangeAbsCells,
 		S1BindTimers:       map[*enemy]float64{},
 		S3DotTargets:       map[*enemy]float64{},
@@ -334,8 +339,7 @@ func (phatm2Handler) OnSkillActivate(op *operator, t float64, passive bool, verd
 	switch rt.Config.Slot {
 	case 1:
 		rt.S1Armed = true
-	case 2:
-		rt.S2LureAccum = 0
+
 	}
 }
 
@@ -363,6 +367,10 @@ func (phatm2Handler) OnExit(op *operator, t float64, verdict *Verdict) {
 	rt.S1BindTimers = map[*enemy]float64{}
 	rt.S3DotTargets = map[*enemy]float64{}
 	rt.EnemyHitCounts = map[*enemy]int{}
+	if rt.S2Lure != nil && op.sim != nil {
+		cancelAttractFrom(op, op.sim.operatorEnemies())
+	}
+	rt.S2Lure = nil
 }
 
 func (phatm2Handler) TargetRange(o *operator) ([][2]int, bool) {
@@ -559,50 +567,8 @@ func (phatm2Handler) Tick(ops []*operator, enemies []*enemy, dt, t float64, spec
 			}
 		}
 
-		// S2 summon lure: every 0.5s applies 6s Sluggish + deals 150% ATK Arts + 25% ATK Nervous Impairment.
-		if op.skillActive && rt.Config.Slot == 2 {
-			iv := rt.Config.S2LureInterval
-			if iv <= 0 {
-				iv = 0.5
-			}
-			rt.S2LureAccum += dt
-			for rt.S2LureAccum+1e-9 >= iv {
-				rt.S2LureAccum -= iv
-				var targets []*enemy
-				for _, e := range enemies {
-					if e == nil || !e.alive() || e.leaked || e.offMap || e.isNeutralAlly() {
-						continue
-					}
-					ec := [2]int{int(math.RoundToEven(e.position[0])), int(math.RoundToEven(e.position[1]))}
-					if inCells(rng, ec) {
-						targets = append(targets, e)
-						if rt.Config.S2LureMaxTarget > 0 && len(targets) >= rt.Config.S2LureMaxTarget {
-							break
-						}
-					}
-				}
-				curATK := op.atk()
-				for _, e := range targets {
-					if rt.Config.S2LureSluggish > 0 && e.sluggishTimer < rt.Config.S2LureSluggish {
-						e.sluggishTimer = rt.Config.S2LureSluggish
-					}
-					dmg := resolveDamage(curATK, "MAGIC", rt.Config.S2LureAtkScale, e.def(), e.res(), 0)
-					dealt := e.takeTyped(dmg, "MAGIC", op, false)
-					if dealt > 0 && verdict != nil {
-						verdict.DamageDealt += dealt
-					}
-					if !e.alive() && !e.pendingReborn() && e.deathTime < 0 {
-						e.deathTime = t
-						if verdict != nil {
-							verdict.Events = append(verdict.Events, Event{T: t, Kind: "kill", Who: e.spec.Name})
-						}
-						continue
-					}
-					if e.alive() && rt.Config.S2LureEPRatio > 0 {
-						rt.applySanityEP(op, e, curATK*rt.Config.S2LureEPRatio, t)
-					}
-				}
-			}
+		if rt.S2Lure != nil {
+			rt.tickLure(op, enemies, t, verdict)
 		}
 
 		// S3: enemies hit by Nervous Impairment take 10% ATK/s Nervous Impairment until burst,
@@ -646,5 +612,149 @@ func (phatm2Handler) Tick(ops []*operator, enemies []*enemy, dt, t float64, spec
 				}
 			}
 		}
+	}
+}
+
+// The S2 token has its own deployment clock. Neither activating S2 nor
+// ticking an already active skill grants a new ATK snapshot.
+type phatm2Lure struct {
+	atk, expires, radius, redeploy, nextScan, nextHit, end float64
+	center                                                 [2]float64
+	cells                                                  [][2]int
+	targets                                                []*enemy
+	released                                               bool
+}
+
+func (phatm2Handler) OnEntityDeploy(ctx *EntityDeployContext, op *operator, d EntityDeploySpec) (bool, error) {
+	rt, ok := getOperatorState[Phatm2Runtime](op)
+	if !ok || rt.Config.Slot != 2 {
+		return false, nil
+	}
+	const token = "token_10054_phatm2_encdool"
+	if !op.skillActive || !op.alive() || rt.S2Lure != nil || ctx.T+1e-9 < rt.S2Ready ||
+		(d.TokenKey != "" && d.TokenKey != token) || len(rt.S2Tiles) > 0 && !inCells(rt.S2Tiles, d.Position) {
+		ctx.RecordRejection(token, "S2 summon unavailable")
+		return true, nil
+	}
+	if ctx.Ops != nil {
+		for _, ally := range *ctx.Ops {
+			if ally != nil && ally.alive() && mrOpCell(ally) == d.Position {
+				ctx.RecordRejection(token, "occupied tile")
+				return true, nil
+			}
+		}
+	}
+	tbl, err := loadExcelTableRecords("character_table")
+	if err != nil {
+		return true, err
+	}
+	var ch struct {
+		Phases []struct {
+			RangeID             string
+			AttributesKeyFrames []struct {
+				Data struct {
+					Cost        int
+					RespawnTime float64
+				}
+			}
+		}
+	}
+	if err := json.Unmarshal(tbl[token], &ch); err != nil {
+		return true, err
+	}
+	meta, err := SkillMetaFor("sktok_phatm2_encdool_2", rt.Config.SkillLevel)
+	if err != nil {
+		return true, err
+	}
+	radius, duration := bbFloat(meta.Blackboard, "ability_range_radius"), bbFloat(meta.Blackboard, "interval")
+	if len(ch.Phases) == 0 || len(ch.Phases[0].AttributesKeyFrames) == 0 || duration <= 0 || radius <= 0 {
+		return true, &mechanisms.IncompleteError{Placeholders: []mechanisms.Gap{{ID: "phatm2.s2.token", Status: "unimplemented", Source: token, Reason: "missing summon stats"}}}
+	}
+	phase := ch.Phases[0] // fixed token cost, range and redeployment time across promotions
+	stats := phase.AttributesKeyFrames[0].Data
+	cells, _, _, err := operatorRange(phase.RangeID, "Right", d.Position, true)
+	if err != nil {
+		return true, err
+	}
+	if !ctx.SpendCost(stats.Cost) {
+		ctx.RecordCostDenied(token, stats.Cost)
+		return true, nil
+	}
+	rt.S2Lure = &phatm2Lure{atk: op.atk(), center: [2]float64{float64(d.Position[0]), float64(d.Position[1])}, cells: cells,
+		expires: ctx.T + duration, nextScan: ctx.T + 0.1, radius: radius, redeploy: stats.RespawnTime}
+	ctx.RecordEvent("entity_deploy", token)
+	return true, nil
+}
+
+func (l *phatm2Lure) contains(e *enemy) bool {
+	if e == nil || !e.alive() || e.leaked || e.offMap || e.isNeutralAlly() {
+		return false
+	}
+	x, y := e.cell()
+	return inCells(l.cells, [2]int{x, y})
+}
+
+func (rt *Phatm2Runtime) tickLure(op *operator, enemies []*enemy, t float64, verdict *Verdict) {
+	l := rt.S2Lure
+	if !l.released {
+		if t+1e-9 >= l.nextScan && t < l.expires {
+			l.nextScan = t + 0.1
+			for _, priority := range []bool{true, false} {
+				for _, e := range enemies {
+					if len(l.targets) >= rt.Config.S2LureMaxTarget {
+						break
+					}
+					if !l.contains(e) || e.isAttractImmune() || slices.Contains(l.targets, e) || (e.spec.LevelType == "BOSS" || e.spec.LevelType == "ELITE") != priority {
+						continue
+					}
+					l.targets = append(l.targets, e)
+					applyAttract(e, l.center, e.spec.MoveSpeed, l.expires-t, op)
+				}
+			}
+		}
+		arrived := slices.ContainsFunc(l.targets, func(e *enemy) bool { return l.contains(e) && victoriaDist(e.position, l.center) <= l.radius })
+		if !arrived && t+1e-9 < l.expires {
+			return
+		}
+		cancelAttractFrom(op, enemies)
+		l.released = true
+		l.targets = nil
+		l.nextHit = t + rt.Config.S2LureInterval
+		l.end = t + rt.Config.S2LureBuffTime
+		rt.S2Ready = t + l.redeploy
+		for _, e := range enemies {
+			if l.contains(e) {
+				e.sluggishTimer = math.Max(e.sluggishTimer, rt.Config.S2LureSluggish)
+				l.targets = append(l.targets, e)
+			}
+		}
+	}
+	curATK := l.atk
+	for l.nextHit <= math.Min(t, l.end)+1e-9 {
+		l.nextHit += rt.Config.S2LureInterval
+		for _, e := range l.targets {
+			if !e.alive() || e.leaked || e.offMap || e.isNeutralAlly() {
+				continue
+			}
+			dmg := resolveDamage(curATK, "MAGIC", rt.Config.S2LureAtkScale, e.def(), e.res(), 0)
+			dealt := e.takeTyped(dmg, "MAGIC", op, false)
+			if dealt > 0 && verdict != nil {
+				verdict.DamageDealt += dealt
+			}
+			if !e.alive() && !e.pendingReborn() && e.deathTime < 0 {
+				e.deathTime = t
+				if verdict != nil {
+					verdict.Events = append(verdict.Events, Event{T: t, Kind: "kill", Who: e.spec.Name})
+				}
+				continue
+			}
+			if e.alive() && rt.Config.S2LureEPRatio > 0 {
+				rt.applySanityEP(op, e, curATK*rt.Config.S2LureEPRatio, t)
+			}
+
+		}
+	}
+	if t+1e-9 >= l.end {
+		rt.S2Lure = nil
 	}
 }

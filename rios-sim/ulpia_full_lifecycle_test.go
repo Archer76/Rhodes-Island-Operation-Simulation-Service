@@ -35,18 +35,18 @@ func ulpiaLifecycleOp(t *testing.T, slot int, cell [2]int, dir string, modID str
 		hp:   6022,
 		cell: [2]float64{float64(cell[0]), float64(cell[1])},
 		spec: OperatorSpec{
-			Name:        "乌尔比安",
-			CharID:      ulpiaCharID,
-			Cell:        cell,
-			MaxHP:       6022,
-			ATK:         1569,
-			DEF:         0,
-			RES:         0,
-			BlockCnt:    2,
+			Name:           "乌尔比安",
+			CharID:         ulpiaCharID,
+			Cell:           cell,
+			MaxHP:          6022,
+			ATK:            1569,
+			DEF:            0,
+			RES:            0,
+			BlockCnt:       2,
 			AttackInterval: 2.5,
-			DamageType:  "PHYSICAL",
-			Range:       [][2]int{{cell[0], cell[1]}, {cell[0] + 1, cell[1]}},
-			UlpiaSource: src,
+			DamageType:     "PHYSICAL",
+			Range:          [][2]int{{cell[0], cell[1]}, {cell[0] + 1, cell[1]}},
+			UlpiaSource:    src,
 		},
 		ulpiaState: newUlpiaBattleState(cfg),
 	}
@@ -234,9 +234,9 @@ func TestUlpiaFrameWiringTalent1AndTalent2(t *testing.T) {
 
 	// 1. 模拟受到伤害，断言触发 ulpia_talent1_heal 事件
 	op.hp = 6000
-	op.hurt(200) // 受到 200 伤害 -> 剩 5800 -> 触发自愈 100 -> 回到 5900
-	if op.hp != 5900 {
-		t.Fatalf("expected hp 5900 after hurt and talent1 heal, got %.1f", op.hp)
+	op.hurt(200) // 先治疗至上限 6022，再受 200 伤害
+	if op.hp != 5822 {
+		t.Fatalf("expected hp 5822 after hurt and talent1 heal, got %.1f", op.hp)
 	}
 	if countEvents(verdict, "ulpia_talent1_heal") != 1 {
 		t.Fatalf("expected 1 ulpia_talent1_heal event, got %d", countEvents(verdict, "ulpia_talent1_heal"))

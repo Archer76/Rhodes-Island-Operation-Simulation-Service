@@ -545,7 +545,9 @@ func OperatorStatsFor(cfg OperatorCalcConfig, rounding string) (*OperatorStats, 
 	//: 一致」的面板类判据会看见差值。**must 具名登记**，别处不许当它没发生。
 	// 令（char_2023_ling）第二天赋「随付笺咏醉屠苏」的 atk 为召唤物离场叠层加成，非部署常驻面板。
 	var talentMods skillMods
-	if cfg.CharID != lingCharID {
+	// 乌尔比安「血脉的哺养」的 max_hp / atk 为击杀后逐层增加的固定值，由 ulpiaTalent2OnKill 处理。
+	// 怒潮凛冬仅在技能期间由 TeamAuras 提供第二天赋的攻击及防御加成。
+	if cfg.CharID != lingCharID && cfg.CharID != ulpiaCharID && cfg.CharID != headb2CharID {
 		talentMods = talentPanelMods(char.Talents, cfg.Elite, cfg.Level, cfg.Potential)
 	}
 	if talentMods.ATKPct != 0 || talentMods.DEFPct != 0 || talentMods.MaxHPPct != 0 {

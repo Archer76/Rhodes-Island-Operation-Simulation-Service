@@ -1,48 +1,5 @@
-// snow.go：**积雪**（圣聆初雪 `char_1046_sbell2` 天赋「无垠的雪景」）。
-//
-// 权威实现：`ak_tactic/battle/sim.py::_snow_tick`（1096-1180）、
-// `_snow_hit`（1174）、以及状态机 `ak_tactic/battle/talents.py::SnowField`
-// （1002-1118）。本文件是它逐条的重写，**每个数都从规格里来**，一个都不自己发明。
-//
-// ## 为什么它是一层机制，而不是 `OperatorSpec` 上的几个字段
-//
-// 因为它有**跨帧、跨单位**的状态：一张"格 → 层数"的表、每一格"首个站上去的敌人"
-// （离场时要按首敌规则整格清雪）、以及"射程内是否已全满"（那决定要不要扩散）。
-// 这与田地同源，照 `huai_shu_li.farmland` 的规矩办。
-//
-// ⚠ 但与田地有一处关键不同：**田地是开局就有的，雪是干员部署那一刻才建的**
-// （`sim.py:3396`）。闸门原来读 `sim.snow_fields`，于是**永远读到空列表**——
-// 闸门不报、规格里也没这项，Go 静默跑出另一场战斗。修法在 Python 侧
-// （`simgo/spec.py::snow_spec` 改读排程的 `d.talents`）；这里记一笔，是因为
-// **下一个"部署时才建"的机制还会踩同一个坑**。
-//
-// ## 语义清单（逐条对应原版）
-//
-//  1. **积层**（`SnowField.tick`）：每 `interval` 秒给射程内**可行走格**各加一层，
-//     单格上限 `max_cast_cnt`。计时器是**减法**（`self.timer -= dt`，
-//     到 ≤0 才施放并回加上一个 `interval`），不是累加到阈值——两者在小 dt 下
-//     会漂，而 30fps 正好是"永远除不尽"的那种 dt。
-//  2. **扩散**（`_spread_frontier`）：`spread_cap > 0` 时，从**已有雪**的格出发
-//     往相邻格各加一层；`spread_cap` 是**这一跳的上限**，每次 tick 重置。
-//     顺序由 `neighbours` 的给定顺序决定（Python 侧已排序）——顺序不同，
-//     上限先被谁占掉就不同，雪会落在不同的格上。
-//  3. **减速**（`slow_at`）：`max(0.05, 1 - slow_per_layer × 层数)`，多片雪相乘。
-//  4. **踏入伤害**（`enter`）：**只在层数从 0 变正**的那一次（不是每帧都打），
-//     伤害 = `magic_scale × 干员当前攻击力`，走正规法抗结算。
-//  5. **满层冻结**：满层的格子上，敌人**既不推进也不出手**；**终点格豁免**。
-//  6. **首敌离场整格清雪**（`leave_all`）：死亡/漏怪/离场的敌人踩过的格，
-//     若它是该格的"首敌"，整格雪清空（层数与归属一起清）。
-//  7. **非可行走格不减速**：原版每帧先 `speed_multiplier = 1.0`，再判
-//     "不在可行走格上就 `continue`"——所以离格的那一帧速度即复原。
-//
-// ## 没有移植的一处（如实记，不要假装完整）
-//
-// **技能2 期间**：原版把 `spread_cap` 提到 `talent@max_cast_tile_count`、
-// 并给雪格上的敌人每秒追加 `talent@s2_magic_scale × atk × dt`
-// （`sim.py:1120-1127`、1167-1172）。那两个数住在**技能黑板**上，而 Go 侧的
-// `SkillSpec` 目前没有送它们——所以只实现了技能关闭时的形态。
-// 现在无影响：作业里圣聆初雪那一手 `skill=0`。**要接技能2 时，
-// 先把这两个键加进 `skills.skill_spec` 送过来**，再在这里读。
+// Snow fields belong to a deployment. The S2 tile limit counts only
+// temporary snow outside the owner's normal range (PRTS 圣聆初雪, 霜涛覆岭).
 package mech
 
 import (
@@ -132,7 +89,7 @@ type SnowFieldSpec struct {
 
 // SnowSpec 是整层的规格。
 type SnowSpec struct {
-	//: 这一关"满层即冻结"的开关（原版 `self.snow_freeze`）。false 时只减速不冻。
+	// Legacy snow_freeze option. S2 freezes goal tiles only.
 	Freeze bool            `json:"freeze"`
 	Fields []SnowFieldSpec `json:"fields"`
 	//: 相邻可行走格：键 = "x,y"，值 = 该格的四邻与四对角里**可行走**的格。
@@ -206,11 +163,8 @@ type SnowField struct {
 	activeGround       [][2]int
 	walkable           map[[2]int]bool
 	firstSnowDone      bool
-}
-
-var snowDirs = [8][2]int{
-	{-1, 0}, {0, -1}, {0, 1}, {1, 0},
-	{-1, -1}, {-1, 1}, {1, -1}, {1, 1},
+	temporary          [][2]int
+	ice                map[[2]int]bool
 }
 
 func (f *SnowField) effectiveInterval() float64 {
@@ -320,6 +274,12 @@ func (s *Snow) Start(ctx Ctx) error {
 	return nil
 }
 
+// SnowGoal reports this deployment's live ice token. With create=true
+// the simulator summons it if the goal is vacant.
+type snowGoalContext interface {
+	SnowGoal(index int, cell [2]int, create bool) bool
+}
+
 // SnowTick 是帧序 3.5 的那一次（原版 `_snow_tick`）。
 func (s *Snow) SnowTick(ctx Ctx, dt float64) { s.snowTickMode(ctx, dt, false) }
 func (s *Snow) SnowTickFrame(ctx Ctx)        { s.snowTickMode(ctx, timing.DT, true) }
@@ -357,7 +317,7 @@ func (s *Snow) snowTickMode(ctx Ctx, dt float64, frameMode bool) {
 	// ——死亡与漏怪都不把对象移出列表。
 	live := map[int]bool{}
 	for _, e := range enemies {
-		if e.Alive && !e.Leaked && !e.OffMap {
+		if e.Alive && !e.Leaked && !e.OffMap && !e.Neutral {
 			live[e.Index] = true
 		}
 	}
@@ -389,6 +349,14 @@ func (s *Snow) snowTickMode(ctx Ctx, dt float64, frameMode bool) {
 		f.activeGround = nil
 		v, ok := ownerAll[f.spec.Index]
 		if !ok {
+			if len(f.temporary) > 0 || f.ice != nil {
+				// Once a deployment ends, its temporary field and ownership expire.
+				clear(f.layers)
+				clear(f.firstOn)
+				clear(f.lastCell)
+				f.temporary = nil
+				f.ice = nil
+			}
 			// 施放者不在场（未部署 / 已退场）→ 这片雪**不积层**。
 			// 原版判的是 `op is None or not op.alive`（`sim.py:1117`）。
 			if debugSnowOwner {
@@ -421,12 +389,32 @@ func (s *Snow) snowTickMode(ctx Ctx, dt float64, frameMode bool) {
 			f.firstSnowDone = true
 			f.cast()
 		}
+		goals, _ := ctx.(snowGoalContext)
+		if goals != nil && v.SnowGroundOnly && (f.spreadCap > 0 || len(f.ice) > 0) && len(s.spec.GoalCells) > 0 {
+			if f.ice == nil {
+				f.ice = make(map[[2]int]bool)
+			}
+			for g := range f.ice {
+				if !goals.SnowGoal(f.spec.Index, g, false) {
+					delete(f.ice, g)
+				}
+			}
+		}
 		f.tickMode(dt, frameMode)
+		if f.ice != nil && goals != nil && f.spreadCap > 0 {
+			for _, g := range s.spec.GoalCells {
+				if f.layers[g] >= f.effectiveMaxLayers() && goals.SnowGoal(f.spec.Index, g, true) {
+					f.ice[g] = true
+					delete(f.layers, g)
+					delete(f.firstOn, g)
+				}
+			}
+		}
 	}
 
 	// ---- 敌人：减速、冻结、踏入伤害 ----
 	for _, e := range enemies {
-		if !e.Alive || e.Leaked || e.OffMap {
+		if !live[e.Index] {
 			continue
 		}
 		cell := e.Cell
@@ -470,6 +458,16 @@ func (s *Snow) snowTickMode(ctx Ctx, dt float64, frameMode bool) {
 			if !ok || !v.Alive {
 				continue
 			}
+			if v.SnowGroundOnly && e.SnowExcluded {
+				// Do not consume snow during an invulnerable pass or flight.
+				if prev, had := f.lastCell[e.Index]; had {
+					if idx, claimed := f.firstOn[prev]; claimed && idx == e.Index {
+						delete(f.firstOn, prev)
+					}
+					delete(f.lastCell, e.Index)
+				}
+				continue
+			}
 			owner[f.spec.Index] = v
 		}
 
@@ -499,7 +497,7 @@ func (s *Snow) snowTickMode(ctx Ctx, dt float64, frameMode bool) {
 			if slow := f.slowAt(cell); slow < 1.0 {
 				mult *= slow
 			}
-			if maxL := f.effectiveMaxLayers(); s.spec.Freeze && maxL > 0 &&
+			if maxL := f.effectiveMaxLayers(); s.spec.Freeze && !owner[f.spec.Index].SnowGroundOnly && maxL > 0 &&
 				f.layers[cell] >= maxL && !s.goals[cell] {
 				frozen = true
 			}
@@ -664,125 +662,55 @@ func (s *Snow) State() any {
 	return map[string]any{"fields": out}
 }
 
-// cast 是原版 `SnowField._cast`（talents.py:1050）：先给射程内每一格加层，
-// **射程内全满了才**向外扩散。
-//
-// ⚠ 两处与原版逐字对齐，两处都曾经写错过：
-//
-//  1. **扩散的条件是"射程内每一格都满层"**（`all(layers.get(c,0) >= max_layers
-//     for c in ground_cells)`），不是"射程内全积起了雪"。按后者写，只要
-//     8 格各有一层就会往外扩散——雪会铺到原版根本不会铺的格上。
-//  2. **扩散的上限在整个 `_cast` 里数一层**（`len(self.layers) >= spread_cap`
-//     直接 break），而不是"这一跳加了几格"。前者数的是**总格数**。
-//
-// 而扩散只在 `spread_cap > 0` 时发生，`spread_cap` 只在**技能开启期间**由
-// `_snow_tick` 设上（`sim.py:1121-1126` 读技能黑板的 `talent@max_cast_tile_count`）。
-// 所以技能关闭时这两段整段不发生——那是当前作业的情形，但它**不是**"这段可以
-// 随便写"的理由：技能一开，两处理解错都会静默地把雪铺错地方。
+// One talent pulse. New tiles start at one layer and do not receive
+// another increment until the next pulse. Keep the wire order of permanent
+// tiles and the creation order of temporary tiles, never Go map order.
 func (f *SnowField) cast() {
 	ground := f.effectiveGround()
 	maxL := f.effectiveMaxLayers()
 	for _, cell := range ground {
-		f.add(cell)
+		if !f.ice[cell] && f.layers[cell] < maxL {
+			f.layers[cell]++
+		}
 	}
 	if f.spreadCap <= 0 {
 		return
 	}
-	allFull := true
-	for _, cell := range ground {
-		if f.layers[cell] < maxL {
-			allFull = false
-			break
+	kept := f.temporary[:0]
+	for _, cell := range f.temporary {
+		if f.layers[cell] == 0 {
+			continue
 		}
-	}
-	if !allFull {
-		return
-	}
-	for _, cell := range f.spreadFrontier() {
-		// ⚠ `>=` 且看的是**总格数**：到了上限就停止扩散，本轮剩下的格全不加。
-		if len(f.layers) >= f.spreadCap {
-			break
+		if !f.ice[cell] && f.layers[cell] < maxL {
+			f.layers[cell]++
 		}
-		f.add(cell)
+		kept = append(kept, cell)
 	}
-}
-
-// spreadFrontier 是原版 `SnowField._spread_frontier`（talents.py:1063）：
-// **已有雪格**相邻的、还没雪的可走格，按距离由近及远。
-//
-// 顺序由 `neighbours` 里给的顺序决定（Python 侧已按 `(dx,dy)` 字典序排好）——
-// 顺序不同，上限先被谁占掉就不同，雪会落在不同的格上。
-//
-// 返回值是**候选格列表**，加层由调用方做（与原来的分工一致：`_add` 那边
-// 有"总格数到上限就拒加"的保护）。这里**不去重**：原版 `seen` 只用来
-// 排除"已有雪的格"，同一格被两个已有雪格同时相邻时会在列表里出现两次，
-// 第二次 `_add` 因为层数已 +1 而**照加**（原版就是这样，不是 bug）。
-func (f *SnowField) spreadFrontier() [][2]int {
-	seen := map[[2]int]bool{}
-	for c := range f.layers {
-		seen[c] = true
-	}
-	// 先取快照：扩散过程中 `layers` 会变，而原版遍历的是
-	// `list(self.layers)` 的副本。
-	cells := make([][2]int, 0, len(f.layers))
-	for c := range f.layers {
-		cells = append(cells, c)
-	}
-	sort.Slice(cells, func(i, j int) bool {
-		if cells[i][0] != cells[j][0] {
-			return cells[i][0] < cells[j][0]
+	f.temporary = kept
+	spread := func(c [2]int) {
+		if f.layers[c] < maxL {
+			return
 		}
-		return cells[i][1] < cells[j][1]
-	})
-	out := make([][2]int, 0, len(cells)*2)
-	for _, c := range cells {
-		for _, n := range f.neighboursOf(c) {
-			if seen[n] {
+		// Map rows increase downwards. PRTS specifies down, left, up, right.
+		for _, d := range [4][2]int{{0, 1}, {-1, 0}, {0, -1}, {1, 0}} {
+			if len(f.temporary) >= f.spreadCap {
+				return
+			}
+			n := [2]int{c[0] + d[0], c[1] + d[1]}
+			if f.ice[n] || !f.walkable[n] || f.layers[n] != 0 {
 				continue
 			}
-			seen[n] = true
-			out = append(out, n)
+			f.layers[n] = 1
+			f.temporary = append(f.temporary, n)
 		}
 	}
-	return out
-}
-
-// neighboursOf 取这一格的相邻可行走格（规格表优先；若多跳扩散越出首跳表且持有地图可行走格，则按同序动态求八邻）。
-func (f *SnowField) neighboursOf(cell [2]int) [][2]int {
-	if list, ok := f.nbrs[key(cell)]; ok {
-		return list
+	for _, c := range ground {
+		spread(c)
 	}
-	if len(f.walkable) == 0 {
-		return nil
+	for _, c := range kept {
+		spread(c)
 	}
-	var out [][2]int
-	for _, d := range snowDirs {
-		n := [2]int{cell[0] + d[0], cell[1] + d[1]}
-		if f.walkable[n] {
-			out = append(out, n)
-		}
-	}
-	return out
-}
-
-// add 给一格加一层（原版 `SnowField._add`，talents.py:1074）。
-//
-// 三件事：满层不加；**扩散期**（`spread_cap > 0`）总格数到上限不加；
-// 否则层数 +1。
-//
-// ⚠ 第二条的判据是 `cell not in layers` **且** 总格数已达上限——也就是说
-// 上限管的是"**新格**"，已经在表里的格照加不误。按"总格数到上限就一格也不加"
-// 写会把射程内的格一起冻住，那是另一回事。
-func (f *SnowField) add(cell [2]int) {
-	cur := f.layers[cell]
-	if cur >= f.effectiveMaxLayers() {
-		return
-	}
-	if _, existed := f.layers[cell]; !existed &&
-		f.spreadCap > 0 && len(f.layers) >= f.spreadCap {
-		return
-	}
-	f.layers[cell] = cur + 1
+	Trace("SNOWCAST t=%.4f temp=%d cells=%v", f.now, len(f.temporary), f.layers)
 }
 
 // slowAt 是这一格上的减速乘区（原版 `SnowField.slow_at`）：
@@ -814,6 +742,13 @@ func (f *SnowField) enter(ctx Ctx, cell [2]int, e EnemyView, raw float64) float6
 	prev, had := f.lastCell[e.Index]
 	f.lastCell[e.Index] = cell
 	if had && prev == cell {
+		// A pulse can cover an already occupied tile. The occupant must
+		// clear it on exit, without another entry hit for standing still.
+		if f.layers[cell] > 0 && f.spreadCap > 0 {
+			if _, claimed := f.firstOn[cell]; !claimed {
+				f.firstOn[cell] = e.Index
+			}
+		}
 		return 0
 	}
 	prevHasSnow := had && f.layers[prev] > 0

@@ -44,13 +44,14 @@ import (
 
 // RosterEntry 是名册里一名干员的练度那一行。
 type RosterEntry struct {
-	Name        string         `json:"name"`
-	CharID      string         `json:"char_id"`
-	Elite       int            `json:"elite"`
-	Level       int            `json:"level"`
-	Potential   int            `json:"potential"`
-	Module      *string        `json:"module"` // nil = 没带模组（**不用空串顶替**）
-	ModuleLevel int            `json:"module_level"`
+	Name           string         `json:"name"`
+	CharID         string         `json:"char_id"`
+	Elite          int            `json:"elite"`
+	Level          int            `json:"level"`
+	Potential      int            `json:"potential"`
+	Trust          *float64       `json:"trust,omitempty"`
+	Module         *string        `json:"module"` // nil = 没带模组（**不用空串顶替**）
+	ModuleLevel    int            `json:"module_level"`
 	SkillLevel     *int           `json:"mainSkillLvl,omitempty"`
 	DefaultSkillID string         `json:"defaultSkillId,omitempty"`
 	Mastery        map[string]int `json:"mastery,omitempty"`
@@ -253,6 +254,10 @@ func ParseRosterBlob(data []byte, label string) (RosterRead, error) {
 		if err != nil {
 			return out, fmt.Errorf("名册第 %d 行（%s）：%v", i, name, err)
 		}
+		trust, err := parseTrust(m)
+		if err != nil {
+			return out, fmt.Errorf("名册第 %d 行（%s）：%v", i, name, err)
+		}
 		modLevel, err := pyIntOr(m, "module_level", 0)
 		if err != nil {
 			return out, fmt.Errorf("名册第 %d 行（%s）：%v", i, name, err)
@@ -300,7 +305,7 @@ func ParseRosterBlob(data []byte, label string) (RosterRead, error) {
 		}
 		byName[name] = RosterEntry{
 			Name: name, CharID: cid, Elite: elite, Level: level,
-			Potential: potential, Module: module, ModuleLevel: modLevel,
+			Potential: potential, Trust: trust, Module: module, ModuleLevel: modLevel,
 			SkillLevel: skillLevel, DefaultSkillID: defaultSkillID, Mastery: mastery,
 		}
 	}

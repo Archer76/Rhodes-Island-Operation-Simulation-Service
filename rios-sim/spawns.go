@@ -1080,6 +1080,12 @@ func computeSpawnsOf(level, path, difficulty string, p3rArmed bool, inputs *buil
 				spec["hit_radius"] = 0.5
 			}
 		}
+		if st.Code == "H11-4" && sp.WaveIndex == 1 {
+			spec["after_steam_wave"] = true
+		}
+		if st.Code == "H8-4" && sp.WaveIndex > 0 {
+			spec["black_snake_wave"] = sp.WaveIndex
+		}
 		out.Spawns = append(out.Spawns, spec)
 	}
 

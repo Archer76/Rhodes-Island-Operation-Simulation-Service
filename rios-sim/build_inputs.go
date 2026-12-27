@@ -41,7 +41,7 @@ type opOutCacheKey struct {
 	operator   string
 	elite      int
 	level      int
-	trust      int
+	trust      float64
 	hasTrust   bool
 	potential  int
 	module     string

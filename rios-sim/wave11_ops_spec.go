@@ -1,6 +1,8 @@
 package main
 
 import (
+	"fmt"
+
 	"rios-sim/core"
 )
 
@@ -116,6 +118,51 @@ func init() {
 		},
 	} {
 		core.RegisterImplementedOperator(d.charID, d.name)
+		if d.charID == fartthID {
+			registerOperatorHandler(fartthHandler{d})
+			continue
+		}
 		registerOperatorHandler(d)
+	}
+}
+
+const fartthID = "char_430_fartth"
+
+type fartthHandler struct{ declarativePluginOp }
+type fartthRuntime struct{ atk, delay, remaining float64 }
+
+func (h fartthHandler) OnDeploy(o *operator, _ *Spec, _ float64, _ *Verdict) error {
+	src, ok, err := getOperatorSpecCustomSource[PluginSourceSpec](o.spec, h.sourceKey)
+	if err != nil {
+		return err
+	}
+	if !ok || src == nil {
+		return fmt.Errorf("fartth: missing %s", h.sourceKey)
+	}
+	for _, tal := range src.Talents {
+		n, _, _ := extractRawBlackboardMap(tal.Raw)
+		if n["delay"] > 0 && n["atk"] > 0 {
+			setOperatorState(o, &fartthRuntime{atk: n["atk"], delay: n["delay"]})
+			return nil
+		}
+	}
+	if src.Elite > 0 {
+		return fmt.Errorf("fartth: missing focus blackboard")
+	}
+	return nil
+}
+
+func (fartthHandler) ModifyATK(o *operator, cur float64) float64 {
+	if rt, ok := getOperatorState[fartthRuntime](o); ok && rt.remaining <= 1e-9 {
+		return cur + o.spec.ATK*rt.atk
+	}
+	return cur
+}
+
+func (fartthHandler) Tick(ops []*operator, _ []*enemy, dt, _ float64, _ *Spec, _ *Verdict) {
+	for _, o := range ops {
+		if rt, ok := getOperatorState[fartthRuntime](o); ok && rt.remaining > 0 && o.alive() {
+			rt.remaining -= dt
+		}
 	}
 }

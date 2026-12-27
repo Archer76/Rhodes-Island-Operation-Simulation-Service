@@ -175,13 +175,13 @@ func byNameCharID(name string) (string, bool) {
 
 // LoadoutEntry 是一名干员**合起来之后**的那组练度。
 type LoadoutEntry struct {
-	CharID      string  `json:"char_id"`
-	Elite       int     `json:"elite"`
-	Level       int     `json:"level"`
-	Potential   int     `json:"potential"`
-	Trust       *int    `json:"trust"`
-	Module      *string `json:"module"`
-	ModuleLevel *int    `json:"module_level"`
+	CharID      string   `json:"char_id"`
+	Elite       int      `json:"elite"`
+	Level       int      `json:"level"`
+	Potential   int      `json:"potential"`
+	Trust       *float64 `json:"trust"`
+	Module      *string  `json:"module"`
+	ModuleLevel *int     `json:"module_level"`
 }
 
 // ResolveLoadout 复刻 `Verifier._entry`。
@@ -204,6 +204,7 @@ func ResolveLoadout(d DeployOrder, roster RosterRead) (LoadoutEntry, error) {
 	if base != nil {
 		e.CharID = base.CharID
 		e.Elite, e.Level, e.Potential = base.Elite, base.Level, base.Potential
+		e.Trust = base.Trust
 		e.Module = base.Module
 		ml := base.ModuleLevel
 		e.ModuleLevel = &ml

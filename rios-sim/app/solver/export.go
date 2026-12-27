@@ -13,12 +13,13 @@ import (
 
 // VerdictView 是引擎战斗判决的核心展示字段。
 type VerdictView struct {
-	Won         bool    `json:"won"`
-	Elapsed     float64 `json:"elapsed"`
-	Kills       int     `json:"kills"`
-	Leaks       int     `json:"leaks"`
-	Life        int     `json:"life"`
-	DamageDealt float64 `json:"damage_dealt"`
+	CivilianLosses []json.RawMessage `json:"civilian_losses,omitempty"`
+	Won            bool              `json:"won"`
+	Elapsed        float64           `json:"elapsed"`
+	Kills          int               `json:"kills"`
+	Leaks          int               `json:"leaks"`
+	Life           int               `json:"life"`
+	DamageDealt    float64           `json:"damage_dealt"`
 }
 
 // StarsOfVerdict 计算战斗判决对应的星级（0/2/3）。
@@ -26,7 +27,7 @@ func StarsOfVerdict(v VerdictView) int {
 	if !v.Won {
 		return 0
 	}
-	if v.Leaks > 0 {
+	if v.Leaks > 0 || len(v.CivilianLosses) > 0 {
 		return 2
 	}
 	return 3

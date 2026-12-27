@@ -34,7 +34,7 @@ func (e *enemy) ensureElement() *elementState {
 // applyElementDamage applies elemental damage of kind to this enemy,
 // respecting burst cooldown immunity and triggering burst effects when EP hits 0.
 func (e *enemy) applyElementDamage(kind elementKind, amount float64, attacker *operator, now float64) bool {
-	if e == nil || !e.alive() || e.leaked || e.offMap || e.pendingReborn() {
+	if e == nil || (attacker != nil && e.civilian) || !e.alive() || e.leaked || e.offMap || e.pendingReborn() {
 		return false
 	}
 	if e.invincible {

@@ -554,9 +554,9 @@ func UpdateDynamicBlocking(ops []*operator, enemies []*enemy, stateOf func(*oper
 		}
 		keep := op.blocking[:0]
 		for _, e := range op.blocking {
-			if e != nil && e.hp > 0 && e.blockedBy == op && !e.isSleepingOrNightmare() {
+			if e != nil && e.hp > 0 && e.blockedBy == op && !e.civilian && !e.isSleepingOrNightmare() {
 				keep = append(keep, e)
-			} else if e != nil && e.blockedBy == op && e.isSleepingOrNightmare() {
+			} else if e != nil && e.blockedBy == op && (e.civilian || e.isSleepingOrNightmare()) {
 				e.blockedBy = nil
 			}
 		}
@@ -567,7 +567,7 @@ func UpdateDynamicBlocking(ops []*operator, enemies []*enemy, stateOf func(*oper
 	// 2. Acquire unblocked ground enemies within each operator's effective block radius
 	for _, e := range enemies {
 		if e == nil || e.hp <= 0 || e.leaked || e.offMap || e.blockedBy != nil ||
-			e.spec.IsFlying || e.spec.Unblockable || e.isUnbalanced() || e.isSleepingOrNightmare() {
+			e.civilian || e.spec.IsFlying || e.spec.Unblockable || e.isUnbalanced() || e.isSleepingOrNightmare() {
 			continue
 		}
 		for _, op := range ops {

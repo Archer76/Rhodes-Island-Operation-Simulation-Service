@@ -385,6 +385,7 @@ type OpView struct {
 	ATK float64
 
 	// ---- 圣聆初雪（snow.field）运行时技能/模组联动字段 ----
+	SnowGroundOnly         bool // 圣聆初雪：五层减速，冻结仅作用于目标点
 	SnowSpreadCap          int
 	SnowDotScale           float64
 	SnowLeaveCold          float64
@@ -399,9 +400,11 @@ type OpView struct {
 
 // EnemyView 是一只敌人在这一帧的样子（只读）。
 type EnemyView struct {
-	Index    int //: 出怪顺序（与 `Spec.Spawns` 同序）
-	Name     string
-	Position [2]float64
+	SnowExcluded bool // Flying, invincible, hidden or untargetable
+	Neutral      bool // Includes unrevealed spies. Do not consume hostile-only effects.
+	Index        int  //: 出怪顺序（与 `Spec.Spawns` 同序）
+	Name         string
+	Position     [2]float64
 	//: 所在格——**由模拟器按与原版同一个口径算好递进来**
 	//: （原版 `EnemyUnit.cell()` = `int(round(x))`，半数进到偶数）。
 	//:

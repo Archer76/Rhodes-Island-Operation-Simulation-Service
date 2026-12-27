@@ -171,7 +171,7 @@ func pickEntelechiaS2Ally(op *operator) *operator {
 	}
 	var enemies []*enemy
 	if op.sim.enemies != nil {
-		enemies = *op.sim.enemies
+		enemies = op.sim.operatorEnemies()
 	}
 	var best *operator
 	bestCount := -1
@@ -219,7 +219,7 @@ func summonEntelechiaS3Candles(op *operator, rt *EntelechiaRuntime, t float64, v
 	}
 	cells := op.targetRange()
 	var cands []*enemy
-	for _, e := range *op.sim.enemies {
+	for _, e := range op.sim.operatorEnemies() {
 		if e == nil || !e.alive() || e.offMap || e.leaked || e.spec.IsFlying {
 			continue
 		}

@@ -412,6 +412,10 @@ func (r *McnistRuntime) CheckAndHandleS2BarrierBurst(isOwner bool, ownerOp *oper
 			}
 			holder.Barrier = baseTarget.maxHP() * r.Config.S2HPRatio
 			holder.OverkillProtect = true
+		}
+		// The last round grants its barrier, then ends S2. Otherwise the next tick reloads a full magazine.
+		if r.AmmoRemaining == 0 {
+			deactivate(ownerOp)
 		} else {
 			// 弹药耗尽且屏障全破，技能结束
 			if r.OwnerBarrier.Barrier <= 0 && (!r.TokenDeployed || r.TokenBarrier.Barrier <= 0) {

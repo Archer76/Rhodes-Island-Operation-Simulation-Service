@@ -265,13 +265,14 @@ func TestTanyaS2StacksDefAndErosionRetaliation(t *testing.T) {
 	eNeutral := &enemy{hp: 10000, sim: ctx, deathTime: -1, rebornAt: -1, friendlyNeutral: true, position: [2]float64{2, 2}, spec: SpawnSpec{Name: "neutral", HP: 10000}}
 	enemies := []*enemy{eGroundNear, eGroundDiag, eGroundFar, eFlyingNear, eNeutral}
 
+	ctx.enemies = &enemies
 	h := tanyaHandler{}
 
 	// Before S2 activation: 0 stacks, base DEF = 500, being hit does nothing
 	if math.Abs(op.defense()-500.0) > 1e-6 {
 		t.Fatalf("base DEF = %.2f, want 500", op.defense())
 	}
-	h.OnEnemyAttackSegment(op, eGroundNear, "PHYSICAL", 100, []*operator{op}, enemies, 1.0, ctx.verdict)
+	op.takeHit(100, "PHYSICAL", nil, 0, eGroundNear, true)
 	if eGroundNear.element != nil && eGroundNear.element.ep[elemWater] < defaultMaxEP {
 		t.Fatalf("0-stack Tanya should not deal S2 erosion damage")
 	}
@@ -293,7 +294,7 @@ func TestTanyaS2StacksDefAndErosionRetaliation(t *testing.T) {
 	}
 
 	// Attack 1 (NOT blocking): deals 600 * 0.35 = 210 erosion (no 1.15x module bonus)
-	h.OnEnemyAttackSegment(op, eGroundNear, "PHYSICAL", 100, []*operator{op}, enemies, 4.0, ctx.verdict)
+	op.takeHit(100, "PHYSICAL", nil, 0, eGroundNear, true)
 	if rt.S2Stacks != 4 || math.Abs(op.defense()-900.0) > 1e-6 {
 		t.Fatalf("after hit 1: stacks=%d def=%.2f, want 4/900", rt.S2Stacks, op.defense())
 	}
@@ -313,7 +314,7 @@ func TestTanyaS2StacksDefAndErosionRetaliation(t *testing.T) {
 
 	// Attack 2 (BLOCKING): deals 600 * 0.35 * 1.15 = 241.5 erosion
 	op.blocking = []*enemy{eGroundNear}
-	h.OnEnemyAttackSegment(op, eGroundNear, "PHYSICAL", 100, []*operator{op}, enemies, 5.0, ctx.verdict)
+	op.takeHit(100, "PHYSICAL", nil, 0, eGroundNear, true)
 	if rt.S2Stacks != 3 || math.Abs(op.defense()-800.0) > 1e-6 {
 		t.Fatalf("after hit 2: stacks=%d def=%.2f, want 3/800", rt.S2Stacks, op.defense())
 	}
@@ -332,10 +333,11 @@ func TestTanyaS2StacksDefAndErosionRetaliation(t *testing.T) {
 func TestTanyaS2NoModuleBlockingNoBonus(t *testing.T) {
 	op, _, ctx := tanyaFixture(t, 2, 80, 6, 2, 10, "", 0)
 	e := &enemy{hp: 10000, sim: ctx, deathTime: -1, rebornAt: -1, position: [2]float64{2, 2}, spec: SpawnSpec{Name: "mob", HP: 10000}}
+	ctx.enemies = &[]*enemy{e}
 	op.blocking = []*enemy{e}
 	h := tanyaHandler{}
 	h.OnSkillActivate(op, 1.0, false, ctx.verdict)
-	h.OnEnemyAttackSegment(op, e, "PHYSICAL", 100, []*operator{op}, []*enemy{e}, 2.0, ctx.verdict)
+	op.takeHit(100, "PHYSICAL", nil, 0, e, true)
 	want := 600.0 * 0.35
 	if got := defaultMaxEP - e.element.ep[elemWater]; math.Abs(got-want) > 1e-6 {
 		t.Fatalf("without module, blocked erosion = %.4f, want %.4f", got, want)

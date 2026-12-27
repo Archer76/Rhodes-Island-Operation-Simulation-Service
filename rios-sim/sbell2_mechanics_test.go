@@ -14,11 +14,11 @@ import (
 // TestSbell2SourceSpecCoverage 验证不同精英、潜能、技能等级和模组组合下的数据驱动规格解析
 func TestSbell2SourceSpecCoverage(t *testing.T) {
 	stBase := &OperatorStats{
-		CharID:     sbell2CharID,
-		Name:       "圣聆初雪",
-		Elite:      0,
-		Level:      50,
-		Potential:  1,
+		CharID:    sbell2CharID,
+		Name:      "圣聆初雪",
+		Elite:     0,
+		Level:     50,
+		Potential: 1,
 	}
 
 	specE0, err := buildSbell2SourceSpec(stBase, 1, 7)
@@ -143,8 +143,8 @@ func TestSbell2Talent2BlessingSave(t *testing.T) {
 	}
 
 	enemies := []*enemy{
-		{spec: SpawnSpec{Name: "敌人A"}, hp: 1000, position: [2]float64{0.0, 0.0}},  // cell 0,0
-		{spec: SpawnSpec{Name: "敌人B"}, hp: 1000, position: [2]float64{0.0, 1.0}},  // cell 0,1
+		{spec: SpawnSpec{Name: "敌人A"}, hp: 1000, position: [2]float64{0.0, 0.0}}, // cell 0,0
+		{spec: SpawnSpec{Name: "敌人B"}, hp: 1000, position: [2]float64{0.0, 1.0}}, // cell 0,1
 		{spec: SpawnSpec{Name: "远方敌"}, hp: 1000, position: [2]float64{5.0, 5.0}}, // cell 5,5
 	}
 	enemies[0].index = 0
@@ -343,10 +343,10 @@ func TestSbell2Potential1ModuleLv3NoPotential5Leak(t *testing.T) {
 }
 
 // TestSbell2ProductionS1GapsAndNonDisplacement 验证 S1 生产规格全链路：
-// 1. SkillSpec 为瞬发可充能（Infinite=false, Duration=0, MaxCharge=2）；
-// 2. sbell2RemainingGapsFromSpec 与 specMechanismGaps 零缺口放行（S1 推力已接入 M-X2 位移框架）；
-// 3. runSimContext 主循环中真实生效：2 次充能、AoE 法伤、致死记账、3.5s 寒冷、向前扩散积雪（trig_cnt=5），
-//    并按力度-重量差阶梯推开轻敌（Weight=1）而不推动重敌（Weight=3）。
+//  1. SkillSpec 为瞬发可充能（Infinite=false, Duration=0, MaxCharge=2）；
+//  2. sbell2RemainingGapsFromSpec 与 specMechanismGaps 零缺口放行（S1 推力已接入 M-X2 位移框架）；
+//  3. runSimContext 主循环中真实生效：2 次充能、AoE 法伤、致死记账、3.5s 寒冷、向前扩散积雪（trig_cnt=5），
+//     并按力度-重量差阶梯推开轻敌（Weight=1）而不推动重敌（Weight=3）。
 func TestSbell2ProductionS1GapsAndNonDisplacement(t *testing.T) {
 	_, spec := sbell2BuildSpecForTest(t, [2]int{5, 2}, "Right", 1, 1, 10.0)
 	opSpec := spec.Operators[0]
@@ -497,10 +497,19 @@ func TestSbell2ProductionS2SpreadDoTAndLeaveColdEndToEnd(t *testing.T) {
 	if len(spreadCells) <= 8 {
 		t.Fatalf("expected S2 snow spread beyond base 8 walkable cells, got %d cells: %v", len(spreadCells), spreadCells)
 	}
-	if len(spreadCells) > 20 {
-		t.Fatalf("expected S2 snow spread capped at 20 cells, got %d cells: %v", len(spreadCells), spreadCells)
+	if len(spreadCells) > 8+20 {
+		t.Fatalf("expected S2 snow spread capped at 20 temporary cells plus 8 permanent cells, got %d cells: %v", len(spreadCells), spreadCells)
 	}
-	// 验证第 2 跳扩散格（如 (8,1)）也被铺上了雪
+	// 首跳 20s 出现，25s 只升至两层，40s 才能再向外扩散。
+	if spreadCells["7,1"] != 2 || spreadCells["8,1"] != 0 {
+		t.Fatalf("premature second hop: %v", spreadCells)
+	}
+	specSpread.MaxTime = 41
+	vSpread, err = runSim(&specSpread)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spreadCells = snowFieldCellsMap(t, vSpread)
 	if spreadCells["8,1"] == 0 {
 		t.Fatalf("expected multi-hop S2 spread to reach (8,1), got cells=%v", spreadCells)
 	}
@@ -521,13 +530,13 @@ func TestSbell2ProductionS2SpreadDoTAndLeaveColdEndToEnd(t *testing.T) {
 	}
 
 	// 子场景 B：S2 雪格 DoT 扣血、法抗结算、Verdict.DamageDealt 记账与致死 kill 事件
-	// 在 Sbell2 x-1 攻击范围外、S2 扩散格 (8,1) 上于 t=25.5 刷出静止靶（排除平A，纯考雪层踏入+DoT）
+	// 在 Sbell2 x-1 攻击范围外、S2 扩散格 (8,1) 上于 t=40.5 刷出静止靶（排除平A，纯考雪层踏入+DoT）
 	// 以 Sbell2 ATK≈945 计：踏入 1.05×ATK×0.5 ≈ 496，每秒 DoT 0.2×ATK×0.5 ≈ 94.5/s（50 法抗）
 	// 设 HP=800, RES=50 -> 踏入剩 ~304，约 3.2s 后被雪格 DoT 击杀
 	specDot := specSpread
-	specDot.MaxTime = 35.0
+	specDot.MaxTime = 50.0
 	specDot.Spawns = []SpawnSpec{{
-		EnemyID: "dot_victim", Name: "雪层DoT靶", Time: 25.5, HP: 800, ATK: 0, DEF: 0, RES: 50, Weight: 1, MoveSpeed: 0,
+		EnemyID: "dot_victim", Name: "雪层DoT靶", Time: 40.5, HP: 800, ATK: 0, DEF: 0, RES: 50, Weight: 1, MoveSpeed: 0,
 		Legs:            []LegSpec{{Kind: "static", Points: [][2]float64{{8, 1}}}},
 		CountVisibility: &CountVisibility{Hidden: false, Camouflage: false},
 	}}
@@ -546,8 +555,8 @@ func TestSbell2ProductionS2SpreadDoTAndLeaveColdEndToEnd(t *testing.T) {
 	for _, ev := range vDot.Events {
 		if ev.Kind == "kill" && ev.Who == "雪层DoT靶" {
 			dotKillSeen = true
-			if ev.T <= 25.6 {
-				t.Fatalf("expected kill after DoT ticks (>25.6s), got %.3f", ev.T)
+			if ev.T <= 40.6 {
+				t.Fatalf("expected kill after DoT ticks (>40.6s), got %.3f", ev.T)
 			}
 		}
 	}
@@ -557,7 +566,7 @@ func TestSbell2ProductionS2SpreadDoTAndLeaveColdEndToEnd(t *testing.T) {
 
 	// 负对照：未开 S2 且雪在射程 (6,1) 仅 1 层时，(8,1) 无雪、射程外无 DoT、无击杀
 	specNoDot := specNoS2
-	specNoDot.MaxTime = 35.0
+	specNoDot.MaxTime = 50.0
 	specNoDot.Spawns = specDot.Spawns
 	vNoDot, err := runSimContext(context.Background(), &specNoDot)
 	if err != nil {

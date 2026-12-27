@@ -24,9 +24,9 @@ type Sbell2Runtime struct {
 	S3AttractRemaining float64
 
 	// 统计数据
-	TotalMagicDamage float64
-	ColdApplications int
-	FreezeTriggers   int
+	TotalMagicDamage  float64
+	ColdApplications  int
+	FreezeTriggers    int
 	BlessingTriggered bool
 }
 
@@ -118,11 +118,11 @@ func (r *Sbell2Runtime) TriggerBlessingSave(op *operator, enemies []*enemy, t fl
 	}
 
 	for _, e := range enemies {
-		if e == nil || !e.alive() || e.leaked || e.offMap {
+		if e == nil || !e.alive() || e.leaked || e.offMap || e.isNeutralAlly() || e.disguisedNeutral {
 			continue
 		}
 		cx, cy := e.cell()
-		if cells[[2]int{cx, cy}] {
+		if cells[[2]int{cx, cy}] && !e.spec.Immunities["frozenImmune"] {
 			// 直接冻结
 			e.freezeTimer = math.Max(e.freezeTimer, freezeSecs)
 			e.freezeFriendly = true
@@ -138,5 +138,41 @@ func (r *Sbell2Runtime) TriggerBlessingSave(op *operator, enemies []*enemy, t fl
 			Who:  op.spec.Name,
 		})
 	}
+	return true
+}
+
+// PRTS 保护目标（冻结状态）: zero slots, no vision, cannot receive
+// healing or be manually retreated. SpawnSummon handles owner cleanup.
+type iceGoalHandler struct{}
+
+func init()                           { registerOperatorHandler(iceGoalHandler{}) }
+func (iceGoalHandler) CharID() string { return iceGoalID }
+func (iceGoalHandler) ModifyTauntLevel(o *operator, cur float64) float64 {
+	if o.owner != nil && o.owner.spec.Sbell2Source != nil && o.owner.spec.Sbell2Source.IceGoal != nil {
+		return cur + float64(o.owner.spec.Sbell2Source.IceGoal.TauntLevel)
+	}
+	return cur
+}
+
+func (c *simCtx) SnowGoal(index int, cell [2]int, create bool) bool {
+	owner := (*c.objs)[index]
+	for _, op := range *c.ops {
+		if op.owner == owner && op.spec.CharID == iceGoalID && op.spec.Cell == cell && op.alive() {
+			return true
+		}
+	}
+	if !create {
+		return false
+	}
+	tok := owner.spec.Sbell2Source.IceGoal
+	spec := OperatorSpec{CharID: tok.TokenKey, Name: tok.Name, Cell: cell, MaxHP: tok.MaxHP, ATK: tok.ATK, DEF: tok.DEF, RES: tok.RES, BlockCnt: tok.BlockCnt, AttackInterval: tok.AttackInterval}
+	dc := EntityDeployContext{Spec: c.spec, T: c.Now(), Ops: c.ops, Sim: c, OnField: c.onField, Verdict: c.verdict}
+	goal, err := dc.SpawnSummon(owner, spec, 0, 0)
+	if err != nil {
+		c.countError = err
+		return false
+	}
+	goal.unhealable = true
+	dc.RecordEvent("sbell2_ice_goal", goal.spec.Name)
 	return true
 }

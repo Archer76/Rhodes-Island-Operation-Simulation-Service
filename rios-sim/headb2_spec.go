@@ -321,6 +321,9 @@ func (headb2Handler) AdjustBoundSkill(out *OperatorOut, _ *OperatorStats, _ Depl
 			sk.Duration = r.s2Duration
 		}
 		if act != nil {
+			if len(s.SkillRangeAbsCells) > 0 {
+				act.TargetRange = &TargetRangeSpec{Cells: s.SkillRangeAbsCells}
+			}
 			act.ATK = out.ATK * (1.0 + r.s2Atk1)
 			act.DEF = out.DEF * (1.0 + r.s2Def1)
 		}

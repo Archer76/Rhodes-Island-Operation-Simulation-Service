@@ -113,7 +113,7 @@ class DeployOrder:
     #: 信赖 0–100 **内部标度**（= 游戏显示信赖 ÷ 2，100 即满 200%；**不是**森空岛的
     #: 0–200 标度，那边要除以 2）。
     #: 它会影响属性（`calc.stats(trust=…)`），漏了就会算低。
-    trust: int | None = None
+    trust: float | None = None
     module: str | None = None
     #: 模组等级 1–3（`module` 给了才有效）。
     module_level: int | None = None
@@ -184,7 +184,7 @@ class SkillOrder:
 
 @dataclass
 class Roster:
-    """练度表：名字 → `{char_id, elite, level, potential, module, module_level}`。
+    """练度表：名字 → `{char_id, elite, level, potential, trust, module, module_level}`。
 
     吃两种格式，都是本项目已有的产物：
 
@@ -229,6 +229,11 @@ class Roster:
                 "module": r.get("module") or None,
                 "module_level": int(r.get("module_level") or 0),
             }
+            if r.get("trust") is not None:
+                trust = float(r["trust"])
+                if not 0 <= trust <= 100:
+                    raise PlanError(f"{name} 的信赖值 trust 须在 0–100 之间")
+                out[name]["trust"] = trust
         return cls(out)
 
     def get(self, name: str) -> dict[str, Any] | None:
@@ -332,7 +337,7 @@ class Plan:
                 elite=None if d.get("elite") is None else int(d["elite"]),
                 level=None if d.get("level") is None else int(d["level"]),
                 potential=None if d.get("potential") is None else int(d["potential"]),
-                trust=None if d.get("trust") is None else int(d["trust"]),
+                trust=None if d.get("trust") is None else float(d["trust"]),
                 module=d.get("module"),
                 module_level=(None if d.get("module_level") is None
                               else int(d["module_level"])),

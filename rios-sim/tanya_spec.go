@@ -262,26 +262,28 @@ func tanyaS2InRange(op *operator, rt *TanyaRuntime, e *enemy) bool {
 	return dx <= 1 && dy <= 1
 }
 
-func (tanyaHandler) OnEnemyAttackSegment(op *operator, attacker *enemy, dmgType string, rawDmg float64, ops []*operator, enemies []*enemy, t float64, verdict *Verdict) (float64, bool) {
-	if op == nil || !op.alive() {
-		return rawDmg, false
-	}
+// Called after fatal interception and revival, before death clears the stacks.
+func tanyaAfterHPLoss(op *operator) {
 	rt, ok := getOperatorState[TanyaRuntime](op)
 	if !ok || rt.Config.Slot != 2 || rt.S2Stacks <= 0 {
-		return rawDmg, false
+		return
 	}
 	rt.S2Stacks--
 	if rt.Config.S2EpDamageRatio <= 0 {
-		return rawDmg, false
+		return
 	}
 	epAmt := op.atk() * rt.Config.S2EpDamageRatio
 	if len(op.blocking) > 0 && rt.Config.ModEpDamageScale > 1.0 {
 		epAmt *= rt.Config.ModEpDamageScale
 	}
-	if epAmt <= 0 {
-		return rawDmg, false
+	if epAmt <= 0 || op.sim == nil || op.sim.enemies == nil {
+		return
 	}
-	for _, e := range enemies {
+	var t float64
+	if op.sim.time != nil {
+		t = *op.sim.time
+	}
+	for _, e := range *op.sim.enemies {
 		if e == nil || !e.alive() || e.leaked || e.offMap || e.pendingReborn() || e.spec.IsFlying || e.isNeutralAlly() {
 			continue
 		}
@@ -290,7 +292,6 @@ func (tanyaHandler) OnEnemyAttackSegment(op *operator, attacker *enemy, dmgType 
 		}
 		e.applyElementDamage(elemWater, epAmt, op, t)
 	}
-	return rawDmg, false
 }
 
 func (tanyaHandler) Tick(ops []*operator, enemies []*enemy, dt, t float64, spec *Spec, verdict *Verdict) {

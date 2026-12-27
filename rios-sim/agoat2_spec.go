@@ -68,8 +68,8 @@ type Agoat2Config struct {
 	T1Duration  float64 // 6.0 (modY 8.0)
 	T1MaxStacks int     // 3
 
-	T2MaxHPPct  float64 // 0.06 (P5+ 0.08, modX 0.08/0.10)
-	T2EPDmgRes  float64 // 0.12 (modX 0.14) -> +12 / +14 in elementState.resist
+	T2MaxHPPct float64 // 0.06 (P5+ 0.08, modX 0.08/0.10)
+	T2EPDmgRes float64 // 0.12 (modX 0.14) -> +12 / +14 in elementState.resist
 
 	S1AtkPct      float64 // 0.4
 	S1AuraEPRatio float64 // 0.08
@@ -81,16 +81,17 @@ type Agoat2Config struct {
 	S3TalentScale float64 // 5.0
 }
 
-type agoat2HoTStack struct {
-	rem  float64
-	rate float64
+type agoat2HoT struct {
+	stacks int
+	rem    float64
+	rate   float64
 }
 
 type Agoat2Runtime struct {
 	Config Agoat2Config
 
 	// T1 HoT stacks per ally
-	HoTs map[*operator][]agoat2HoTStack
+	HoTs map[*operator]agoat2HoT
 
 	// T2 applied aura deltas per ally (reverted on leave range / exit)
 	AppliedMaxHPDelta    map[*operator]float64
@@ -312,7 +313,7 @@ func (agoat2Handler) OnDeploy(op *operator, spec *Spec, t float64, verdict *Verd
 	}
 	setOperatorState(op, &Agoat2Runtime{
 		Config:               cfg,
-		HoTs:                 map[*operator][]agoat2HoTStack{},
+		HoTs:                 map[*operator]agoat2HoT{},
 		AppliedMaxHPDelta:    map[*operator]float64{},
 		AppliedEPResistDelta: map[*operator]float64{},
 		LastAllyEP:           map[*operator][numElements + 1]float64{},
@@ -350,7 +351,7 @@ func (agoat2Handler) OnExit(op *operator, t float64, verdict *Verdict) {
 	}
 	rt.AppliedMaxHPDelta = map[*operator]float64{}
 	rt.AppliedEPResistDelta = map[*operator]float64{}
-	rt.HoTs = map[*operator][]agoat2HoTStack{}
+	rt.HoTs = map[*operator]agoat2HoT{}
 	rt.S2ShieldHP = 0
 	rt.S2ShieldTimer = 0
 }
@@ -371,23 +372,11 @@ func (rt *Agoat2Runtime) applyT1HoT(ally *operator, curATK float64) {
 		return
 	}
 	rate := curATK * rt.Config.T1HealScale
-	stacks := rt.HoTs[ally]
-	maxS := rt.Config.T1MaxStacks
-	if maxS <= 0 {
-		maxS = 3
+	// All stacks share the most recent grant's ATK and expiry, even at cap.
+	rt.HoTs[ally] = agoat2HoT{
+		stacks: min(rt.HoTs[ally].stacks+1, rt.Config.T1MaxStacks),
+		rate:   rate, rem: rt.Config.T1Duration,
 	}
-	if len(stacks) < maxS {
-		stacks = append(stacks, agoat2HoTStack{rem: rt.Config.T1Duration, rate: rate})
-	} else {
-		minIdx := 0
-		for i := 1; i < len(stacks); i++ {
-			if stacks[i].rem < stacks[minIdx].rem {
-				minIdx = i
-			}
-		}
-		stacks[minIdx] = agoat2HoTStack{rem: rt.Config.T1Duration, rate: rate}
-	}
-	rt.HoTs[ally] = stacks
 }
 
 func agoat2AllyInRange(op *operator, rt *Agoat2Runtime, ally *operator) bool {
@@ -624,29 +613,22 @@ func (agoat2Handler) Tick(ops []*operator, enemies []*enemy, dt, t float64, spec
 		}
 
 		// T1「氤氲」HoT 推进（每秒回复 10%/13% ATK 生命和元素损伤，最多叠 3 层）
-		for ally, stacks := range rt.HoTs {
+		for ally, hot := range rt.HoTs {
 			if ally == nil || !ally.alive() {
 				delete(rt.HoTs, ally)
 				continue
 			}
-			totalAmt := 0.0
-			kept := stacks[:0]
-			for _, s := range stacks {
-				step := math.Min(dt, s.rem)
-				totalAmt += s.rate * step
-				s.rem -= step
-				if s.rem > 1e-9 {
-					kept = append(kept, s)
-				}
+			step := math.Min(dt, hot.rem)
+			amount := hot.rate * float64(hot.stacks) * step
+			if amount > 0 {
+				ally.heal(amount)
+				recoverOperatorEP(ally, amount)
 			}
-			if totalAmt > 0 {
-				ally.heal(totalAmt)
-				recoverOperatorEP(ally, totalAmt)
-			}
-			if len(kept) == 0 {
+			hot.rem -= step
+			if hot.rem <= 1e-9 {
 				delete(rt.HoTs, ally)
 			} else {
-				rt.HoTs[ally] = kept
+				rt.HoTs[ally] = hot
 			}
 		}
 	}

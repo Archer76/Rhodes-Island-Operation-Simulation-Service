@@ -251,7 +251,7 @@ func buildLeakRouteFastDropCandidates(
 			break
 		}
 		respawn := respawnByOp[c.Operator]
-		isFast := respawn > 0 && respawn <= 25.0
+		isFast := fastRedeploy(respawn)
 		isVG := roles[c.Operator].IsVanguard
 		if !isFast && !isVG {
 			continue
@@ -300,13 +300,24 @@ func buildLeakRouteFastDropCandidates(
 		for _, c := range seed.state {
 			usedOp[c.Operator] = true
 		}
-		for opName, respawn := range respawnByOp {
+		var bench []string
+		for name, rt := range respawnByOp {
+			if !usedOp[name] && fastRedeploy(rt) {
+				bench = append(bench, name)
+			}
+		}
+		sort.Slice(bench, func(i, j int) bool {
+			a, b := bench[i], bench[j]
+			if respawnByOp[a] != respawnByOp[b] {
+				return respawnByOp[a] < respawnByOp[b]
+			}
+			return a < b
+		})
+		for _, opName := range bench {
 			if len(out) >= maxOut {
 				break
 			}
-			if usedOp[opName] || respawn <= 0 || respawn > 25.0 {
-				continue
-			}
+
 			drops := leakIdx.findInterceptCandidates(seed, roles, nil, usedPos, opName, 2, 2)
 			for _, drop := range drops {
 				if len(out) >= maxOut {

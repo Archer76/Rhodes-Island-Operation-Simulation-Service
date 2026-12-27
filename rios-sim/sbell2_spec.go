@@ -9,6 +9,7 @@ import (
 
 const (
 	sbell2CharID    = "char_1046_sbell2"
+	iceGoalID       = "token_10058_sbell2_icetgt"
 	sbell2YModuleID = "uniequip_002_sbell2"
 )
 
@@ -43,6 +44,7 @@ type Sbell2SourceSpec struct {
 	TraitOverride       json.RawMessage            `json:"trait_override,omitempty"`
 	Direction           string                     `json:"direction,omitempty"`
 	SkillRangeAbsCells  [][2]int                   `json:"skill_range_abs_cells,omitempty"`
+	IceGoal             *MechTokenResolved         `json:"ice_goal,omitempty"`
 	WalkableCells       [][2]int                   `json:"walkable_cells,omitempty"`
 	Evidence            map[string]json.RawMessage `json:"evidence"`
 	Unresolved          []string                   `json:"unresolved"`
@@ -254,6 +256,19 @@ func buildSbell2SourceSpec(st *OperatorStats, slot, skillLevel int) (*Sbell2Sour
 		}
 	}
 
+	if slot == 2 {
+		cfg, err := decodeSbell2RuntimeConfig(out)
+		if err != nil {
+			return nil, err
+		}
+		if cfg.S2TokenKey == iceGoalID {
+			tok, err := ResolveMechTokenRecord(cfg.S2TokenKey, st.Elite, st.Level)
+			if err != nil {
+				return nil, err
+			}
+			out.IceGoal = &tok
+		}
+	}
 	return out, nil
 }
 
@@ -344,6 +359,17 @@ func sbell2RemainingGapsFromSpec(source *Sbell2SourceSpec, opName string, instan
 		})
 	}
 
+	if cfg.Slot == 2 {
+		if len(source.WalkableCells) == 0 {
+			add("sbell2.s2.walkable", "stage", "walkable_cells", "缺少临时积雪可通行地块")
+		}
+		if cfg.S2MaxCastTileCount <= 0 || cfg.S2TalentCold <= 0 || cfg.S2TalentS2MagicScale <= 0 || cfg.S2AtkScaleS2 <= 0 {
+			add("sbell2.s2.blackboard", "skill", "skchr_sbell2_2", "缺少积雪扩散上限、伤害倍率或离雪寒冷参数")
+		}
+		if cfg.S2TokenKey != iceGoalID || source.IceGoal == nil || source.IceGoal.TokenKey != cfg.S2TokenKey || source.IceGoal.MaxHP <= 0 || source.IceGoal.BlockCnt <= 0 {
+			add("sbell2.s2.ice_goal", "skill", "talent@token_key", "缺少或不支持的冻结保护目标")
+		}
+	}
 	for _, key := range cfg.UnusedKeys {
 		add("sbell2.unknown_key."+key, "skill", key,
 			"圣聆初雪的该黑板键没有运行期消费者；未消费即具名登记，不作静默忽略")

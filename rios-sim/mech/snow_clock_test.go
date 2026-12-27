@@ -39,3 +39,52 @@ func TestSnowFrameCycleExactBoundaryAndNeighbors(t *testing.T) {
 		t.Fatal("arbitrary dt lost catch-up", legacy.layers)
 	}
 }
+
+type snowNeutralCtx struct {
+	clockMechCtx
+	hit, slow, freeze []int
+}
+
+func (c *snowNeutralCtx) Operators() []OpView { return []OpView{{Alive: true, ATK: 100}} }
+func (c *snowNeutralCtx) EnemyHP(int) float64 { return 1000 }
+func (c *snowNeutralCtx) SetEnemyFrozen(i int, on bool) {
+	if on {
+		c.freeze = append(c.freeze, i)
+	}
+}
+func (c *snowNeutralCtx) ScaleEnemySpeed(i int, m float64) {
+	if m < 1 {
+		c.slow = append(c.slow, i)
+	}
+}
+func (c *snowNeutralCtx) HitEnemy(i int, raw float64, kind string, src int) float64 {
+	c.hit = append(c.hit, i)
+	return raw
+}
+
+func TestSnowNeutralDoesNotClaimFirstEntry(t *testing.T) {
+	m, err := newSnow([]byte(`{"freeze":true,"fields":[{"ground":[[0,0]],"interval":5,"max_layers":1,"slow_per_layer":0.2,"magic_scale":1}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := m.(*Snow)
+	f := s.fields[0]
+	cell := [2]int{}
+	f.layers[cell] = 1
+	c := &snowNeutralCtx{}
+	c.enemies = []EnemyView{{Alive: true, Index: 1, Neutral: true}, {Alive: true, Index: 2}}
+	s.SnowTickFrame(c)
+	for _, indices := range [][]int{c.hit, c.slow, c.freeze} {
+		if len(indices) != 1 || indices[0] != 2 {
+			t.Fatalf("unexpected effects %v", indices)
+		}
+	}
+	if _, ok := f.lastCell[1]; ok || f.firstOn[cell] != 2 {
+		t.Fatal("neutral consumed snow")
+	}
+	c.enemies[0].Neutral = false
+	s.SnowTickFrame(c)
+	if len(c.hit) != 2 || c.hit[1] != 1 {
+		t.Fatalf("revealed enemy did not enter snow: %v", c.hit)
+	}
+}

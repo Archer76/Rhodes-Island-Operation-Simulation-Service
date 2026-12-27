@@ -46,6 +46,7 @@ type mainReunionTrapSpec struct {
 }
 
 type mainReunionMechConfig struct {
+	FlameGroups     [][][2]int            `json:"flame_groups,omitempty"`
 	Enabled         bool                  `json:"enabled"`
 	StageCode       string                `json:"stage_code,omitempty"`
 	LevelID         string                `json:"level_id,omitempty"`
@@ -163,6 +164,8 @@ func buildMainReunionMechSpec(st *Stage, raw map[string]json.RawMessage, difficu
 					Row int `json:"row"`
 					Col int `json:"col"`
 				} `json:"position"`
+				Hidden    bool
+				Alias     string
 				Direction any `json:"direction"`
 				Inst      struct {
 					CharacterKey string `json:"characterKey"`
@@ -170,13 +173,35 @@ func buildMainReunionMechSpec(st *Stage, raw map[string]json.RawMessage, difficu
 			} `json:"tokenInsts"`
 		}
 		if json.Unmarshal(raw["predefines"], &pre) == nil {
+			hidden := map[string][2]int{}
 			for _, tk := range pre.TokenInsts {
+				if tk.Hidden && tk.Inst.CharacterKey == "trap_021_flame" {
+					hidden[tk.Alias] = [2]int{tk.Position.Col, st.Map.Height - 1 - tk.Position.Row}
+					continue
+				}
 				if isMainReunionTrapKey(tk.Inst.CharacterKey) {
 					cfg.Traps = append(cfg.Traps, mainReunionTrapSpec{
 						Key:  tk.Inst.CharacterKey,
 						Cell: [2]int{tk.Position.Col, tk.Position.Row},
 						Dir:  mainReunionNormalizeDir(tk.Direction),
 					})
+				}
+			}
+			if len(hidden) > 0 {
+				var branches map[string]struct {
+					Phases []struct{ Actions []waveAction }
+				}
+				if err := json.Unmarshal(raw["branches"], &branches); err != nil {
+					return err
+				}
+				for _, ph := range branches["bsnake_flame"].Phases {
+					var cells [][2]int
+					for _, a := range ph.Actions {
+						if cell, ok := hidden[a.Key]; ok {
+							cells = append(cells, cell)
+						}
+					}
+					cfg.FlameGroups = append(cfg.FlameGroups, cells)
 				}
 			}
 		}
@@ -228,6 +253,8 @@ type mainReunionTrapRuntime struct {
 }
 
 type mainReunionCtxState struct {
+	FlameGroups     [][][2]int
+	MapH            int
 	Enabled         bool
 	HardMode        bool
 	HighGroundCells map[[2]int]bool
@@ -278,6 +305,9 @@ type mainReunionEnemyState struct {
 	HealTimer     float64
 
 	// 不死的黑蛇 (enemy_1515_bsnake)
+	FlameTimer         float64
+	FlameIndex         int
+	SnakeVanishAt      float64
 	ScreenActive       bool
 	ScreenRem          float64
 	ScreenWaveTimer    float64
@@ -557,8 +587,8 @@ func (mainReunionBattleHook) OnBattleStart(ctx *simCtx, spec *Spec) {
 	}
 
 	cs := &mainReunionCtxState{
-		Enabled:         true,
-		HardMode:        strings.EqualFold(cfg.Difficulty, "FOUR_STAR") || strings.EqualFold(cfg.Difficulty, "HARD"),
+		Enabled: true,
+		MapH:    cfg.MapH, FlameGroups: cfg.FlameGroups, HardMode: cfg.StageCode == "H8-4" || strings.EqualFold(cfg.Difficulty, "FOUR_STAR") || strings.EqualFold(cfg.Difficulty, "HARD"),
 		HighGroundCells: make(map[[2]int]bool, len(cfg.HighGroundCells)),
 		DeployableCells: make(map[[2]int]bool, len(cfg.DeployableCells)),
 		SealedCells:     map[[2]int]bool{},
@@ -630,6 +660,7 @@ func (mainReunionBattleHook) OnEnemyInit(e *enemy) {
 		st.HealTimer = 0 // init=0, cd=10
 	case mrBossBsnake:
 		e.rebornLeft = 0 // 由本钩子完整管理两次重生与全屏黑火
+		st.FlameTimer = 75
 		st.IgniteTimer = 19.0
 		st.ExplodeTimer = 35.0
 	case mrBossPatrt:
@@ -953,7 +984,7 @@ func (mainReunionBattleHook) OnEnemyAttack(e *enemy, op *operator, ops []*operat
 
 	case mrBossBsnake:
 		// 普攻：真实伤害 + 施加烈焚灼息
-		op.hurt(op.take(atk))
+		op.takeWithMeta(atk, "TRUE", nil, 0)
 		cs.applyDragonFire(op)
 		return true
 
@@ -1080,29 +1111,23 @@ func (mainReunionBattleHook) FilterEnemyDamage(e *enemy, amount float64, src *op
 			}
 
 		case mrBossBsnake:
-			if st.Phase == 1 {
+			if st.Phase == 1 || st.Phase == 2 {
+				e.routePaused = true
+				e.sim.blackSnakeReleases = append(e.sim.blackSnakeReleases, t)
 				st.Reborning = true
-				st.RebornRem = 5.0
-				st.PendingNext = 2
+				st.SnakeVanishAt = t + 5
+				st.PendingNext = st.Phase + 1
 				e.hp = 1
 				e.invincible = true
 				e.spec.Unblockable = true
 				releaseEnemyBlock(e)
-				mrEmitEvent(e.sim, t, "main_reunion_bsnake_reborn_p2", e.spec.Name)
+				kind := "main_reunion_bsnake_reborn_p2"
+				if st.Phase == 2 {
+					kind = "main_reunion_bsnake_reborn_final"
+				}
+				mrEmitEvent(e.sim, t, kind, e.spec.Name)
 				return 0
 			}
-			if st.Phase == 2 {
-				st.Reborning = true
-				st.RebornRem = 5.0
-				st.PendingNext = 3
-				e.hp = 1
-				e.invincible = true
-				e.spec.Unblockable = true
-				releaseEnemyBlock(e)
-				mrEmitEvent(e.sim, t, "main_reunion_bsnake_reborn_final", e.spec.Name)
-				return 0
-			}
-
 		case mrBossPatrt:
 			if st.Phase == 1 {
 				st.Reborning = true
@@ -1195,7 +1220,7 @@ func (mainReunionBattleHook) TickEnemies(ctx *simCtx, dt, t float64) {
 
 	// 4. 逐敌结算机制与技能
 	for _, e := range enemies {
-		if e == nil || !e.alive() || e.leaked || e.offMap {
+		if e == nil || !e.alive() || e.leaked || (e.offMap && e != ctx.absentSnake) {
 			continue
 		}
 		st, has := getEnemyActState[mainReunionEnemyState](e, mainReunionID)
@@ -1253,7 +1278,7 @@ func (cs *mainReunionCtxState) tickOperatorStatuses(ctx *simCtx, ops []*operator
 			df.TickAccum -= 1.0
 			rampT := math.Min(30.0, math.Max(0.0, df.Elapsed-1.0))
 			dmg := 50.0 + 6.0*rampT
-			op.hurt(op.take(dmg))
+			op.takeWithMeta(dmg, "TRUE", nil, 0)
 			if !op.alive() {
 				break
 			}
@@ -1327,23 +1352,18 @@ func (cs *mainReunionCtxState) tickTraps(ctx *simCtx, ops []*operator, enemies [
 		}
 		switch tr.Key {
 		case "trap_021_flame":
+			if tr.Used {
+				continue
+			}
 			tr.Timer -= dt
-			if tr.Timer <= 0 {
-				tr.Timer += 25.0
+			if tr.Timer <= 1e-9 {
+				tr.Used = true
 				raw := 1000.0
 				if cs.HardMode {
-					raw = 1500.0
+					raw = 1500
 				}
-				for _, op := range ops {
-					if op == nil || !op.alive() {
-						continue
-					}
-					oc := mrOpCell(op)
-					if oc[0] == tr.Cell[0] || oc[1] == tr.Cell[1] {
-						dmg := resolveDamage(raw, "MAGIC", 1.0, op.defense(), op.res(), op.dodgeVs("MAGIC"))
-						op.hurt(op.take(dmg))
-						cs.applyDragonFire(op)
-					}
+				for _, dir := range [][2]int{{1, 0}, {-1, 0}, {0, 1}, {0, -1}} {
+					cs.snakeRay(ctx, ops, tr.Cell, dir, raw, true)
 				}
 				mrEmitEvent(ctx, t, "main_reunion_flame_pulse", "trap_021_flame")
 			}
@@ -1688,8 +1708,7 @@ func (st *mainReunionEnemyState) addPoisonStack(dur float64) {
 func (cs *mainReunionCtxState) tickBsnake(ctx *simCtx, e *enemy, st *mainReunionEnemyState, ops []*operator, dt, t float64) {
 	// 1. 重生读秒 (5s)
 	if st.Reborning {
-		st.RebornRem -= dt
-		if st.RebornRem <= 0 {
+		if t+1e-9 >= st.SnakeVanishAt {
 			st.Reborning = false
 			st.Phase = st.PendingNext
 			if st.Phase == 2 {
@@ -1704,6 +1723,8 @@ func (cs *mainReunionCtxState) tickBsnake(ctx *simCtx, e *enemy, st *mainReunion
 			}
 			// 立即进入 28s 全屏黑火 (ScreenAttack)
 			st.ScreenActive = true
+			e.offMap = true
+			ctx.absentSnake = e
 			st.ScreenRem = 28.0
 			st.ScreenWaveTimer = 2.0
 			st.ScreenWavesLeft = 10
@@ -1720,31 +1741,18 @@ func (cs *mainReunionCtxState) tickBsnake(ctx *simCtx, e *enemy, st *mainReunion
 		st.ScreenRem -= dt
 		if st.ScreenWavesLeft > 0 {
 			st.ScreenWaveTimer -= dt
-			if st.ScreenWaveTimer <= 0 {
+			if st.ScreenWaveTimer <= 1e-9 {
 				st.ScreenWaveTimer += 2.0
 				st.ScreenWavesLeft--
-				// 按行分组，每行取最左侧干员承受 1.0*ATK 法术伤害
-				rowFront := map[int]*operator{}
-				for _, op := range ops {
-					if op == nil || !op.alive() {
-						continue
-					}
-					row := int(math.RoundToEven(op.cell[1]))
-					cur, exists := rowFront[row]
-					if !exists || op.cell[0] < cur.cell[0] {
-						rowFront[row] = op
-					}
-				}
-				atk := e.atk()
-				for _, tgt := range rowFront {
-					dmg := resolveDamage(atk, "MAGIC", 1.0, tgt.defense(), tgt.res(), tgt.dodgeVs("MAGIC"))
-					tgt.hurt(tgt.take(dmg))
-				}
+				cs.snakeWall(ctx, ops, e.atk())
 				mrEmitEvent(ctx, t, "main_reunion_bsnake_screen_wave", e.spec.Name)
 			}
 		}
-		if st.ScreenRem <= 0 {
+		if st.ScreenRem <= 1e-9 {
 			st.ScreenActive = false
+			e.offMap = false
+			e.routePaused = false
+			ctx.absentSnake = nil
 			e.invincible = false
 			e.spec.Unblockable = st.OrigUnblockable
 			if st.DieAfterScreen {
@@ -1760,9 +1768,20 @@ func (cs *mainReunionCtxState) tickBsnake(ctx *simCtx, e *enemy, st *mainReunion
 		return
 	}
 
+	if st.Phase == 2 && st.FlameIndex < len(cs.FlameGroups) {
+		st.FlameTimer -= dt
+		if st.FlameTimer <= 1e-9 {
+			for _, cell := range cs.FlameGroups[st.FlameIndex] {
+				cs.Traps = append(cs.Traps, &mainReunionTrapRuntime{Key: "trap_021_flame", Cell: cell, Timer: 25})
+			}
+			st.FlameIndex++
+			st.FlameTimer += 50
+			mrEmitEvent(ctx, t, "main_reunion_bsnake_summon", e.spec.Name)
+		}
+	}
 	// 3. Ignite (cd=19/init=19)：对至多 2 名未携带烈焚灼息的干员施加
 	st.IgniteTimer -= dt
-	if st.IgniteTimer <= 0 {
+	if st.IgniteTimer <= 1e-9 {
 		st.IgniteTimer += 19.0
 		cnt := 0
 		for _, op := range ops {
@@ -1781,7 +1800,7 @@ func (cs *mainReunionCtxState) tickBsnake(ctx *simCtx, e *enemy, st *mainReunion
 
 	// 4. DragonFireExplode (cd=35/init=35)：引爆所有携带烈焚灼息的干员并溅射四邻
 	st.ExplodeTimer -= dt
-	if st.ExplodeTimer <= 0 {
+	if st.ExplodeTimer <= 1e-9 {
 		st.ExplodeTimer += 35.0
 		var afflicted []*operator
 		for _, op := range ops {
@@ -1795,16 +1814,16 @@ func (cs *mainReunionCtxState) tickBsnake(ctx *simCtx, e *enemy, st *mainReunion
 				srcCell := mrOpCell(srcOp)
 				delete(cs.DragonFire, srcOp)
 				dmg := resolveDamage(atk, "MAGIC", 1.0, srcOp.defense(), srcOp.res(), srcOp.dodgeVs("MAGIC"))
-				srcOp.hurt(srcOp.take(dmg))
+				srcOp.takeWithMeta(dmg, "MAGIC", nil, 0)
 				for _, adj := range ops {
 					if adj == nil || !adj.alive() || adj == srcOp {
 						continue
 					}
 					ac := mrOpCell(adj)
 					manh := int(math.Abs(float64(ac[0]-srcCell[0])) + math.Abs(float64(ac[1]-srcCell[1])))
-					if manh == 1 {
+					if manh <= 1 {
 						admg := resolveDamage(atk, "MAGIC", 1.0, adj.defense(), adj.res(), adj.dodgeVs("MAGIC"))
-						adj.hurt(adj.take(admg))
+						adj.takeWithMeta(admg, "MAGIC", nil, 0)
 						cs.applyDragonFire(adj)
 					}
 				}
@@ -2262,6 +2281,56 @@ func (cs *mainReunionCtxState) tickW(ctx *simCtx, e *enemy, st *mainReunionEnemy
 		}
 		if planted > 0 {
 			mrEmitEvent(ctx, t, "main_reunion_w_c4_plant", e.spec.Name)
+		}
+	}
+}
+
+func (cs *mainReunionCtxState) snakeWall(ctx *simCtx, ops []*operator, atk float64) {
+	h := cs.MapH
+	if h == 0 {
+		for _, o := range ops {
+			if o != nil {
+				h = max(h, mrOpCell(o)[1]+1)
+			}
+		}
+	}
+	for y := 0; y < h; y++ {
+		cs.snakeRay(ctx, ops, [2]int{-1, y}, [2]int{1, 0}, atk, false)
+	}
+}
+
+// Resolve a single cardinal ray in stable battlefield order, including escorts.
+func (cs *mainReunionCtxState) snakeRay(ctx *simCtx, ops []*operator, origin, dir [2]int, atk float64, burn bool) {
+	best := math.Inf(1)
+	closer := func(pos [2]float64) bool {
+		x, y := pos[0]-float64(origin[0]), pos[1]-float64(origin[1])
+		d := x*float64(dir[0]) + y*float64(dir[1])
+		if d <= 0 || d >= best || math.Abs(x*float64(dir[1])-y*float64(dir[0])) > 0.5 {
+			return false
+		}
+		best = d
+		return true
+	}
+	var target *operator
+	for _, o := range ops {
+		if o != nil && o.alive() && closer(o.cell) {
+			target = o
+		}
+	}
+	var civ *enemy
+	for _, e := range *ctx.enemies {
+		if e != nil && e.civilian && e.alive() && !e.leaked && !e.offMap && closer(e.position) {
+			civ = e
+		}
+	}
+	if civ != nil {
+		mrEmitEvent(ctx, ctx.Time(), "main_reunion_fireball_hit", civ.spec.Name)
+		civ.takeTyped(resolveDamage(atk, "MAGIC", 1, civ.def(), civ.res(), 0), "MAGIC", nil, false)
+	} else if target != nil {
+		mrEmitEvent(ctx, ctx.Time(), "main_reunion_fireball_hit", target.spec.Name)
+		target.takeWithMeta(resolveDamage(atk, "MAGIC", 1, target.defense(), target.res(), target.dodgeVs("MAGIC")), "MAGIC", nil, 0)
+		if burn {
+			cs.applyDragonFire(target)
 		}
 	}
 }

@@ -42,24 +42,24 @@ func TestUlpiaTalent1SelfHealThresholds(t *testing.T) {
 	op := ulpiaUnit("乌尔比安", [2]float64{0, 0}, 6000, 1500, 2)
 	op.ulpiaState = newUlpiaBattleState(cfg)
 
-	// 高于 50%：受到 100 伤害（剩 5900），自愈 100 点
+	// 高于 50%：满血先治疗，随后受到 100 伤害
 	op.hp = 6000
 	op.hurt(100)
-	if op.hp != 6000 {
-		t.Fatalf("expected hp healed back to 6000, got %.1f", op.hp)
+	if op.hp != 5900 {
+		t.Fatalf("expected 5900 after full-HP heal and hit, got %.1f", op.hp)
 	}
-	if op.ulpiaState.T1HealTriggers != 1 || op.ulpiaState.T1HealAmount != 100 {
-		t.Fatalf("expected 1 trigger and 100 healed, got %d / %.1f", op.ulpiaState.T1HealTriggers, op.ulpiaState.T1HealAmount)
+	if op.ulpiaState.T1HealTriggers != 1 || op.ulpiaState.T1HealAmount != 0 {
+		t.Fatalf("expected 1 trigger and 0 healed, got %d / %.1f", op.ulpiaState.T1HealTriggers, op.ulpiaState.T1HealAmount)
 	}
 
 	// 低于 50%：受大伤降到 2000（2000/6000 = 33.3% < 50%），受击自愈应为 160 点
 	op.hp = 2000
-	op.hurt(10) // 受到 10 点伤害降到 1990，低于 50% 触发自愈 160 -> 2150
+	op.hurt(10) // 2000 + 160 - 10 = 2150
 	if op.hp != 2150 {
 		t.Fatalf("expected hp healed to 2150, got %.1f", op.hp)
 	}
-	if op.ulpiaState.T1HealTriggers != 2 || op.ulpiaState.T1HealAmount != 260 {
-		t.Fatalf("expected 2 triggers and 260 healed, got %d / %.1f", op.ulpiaState.T1HealTriggers, op.ulpiaState.T1HealAmount)
+	if op.ulpiaState.T1HealTriggers != 2 || op.ulpiaState.T1HealAmount != 160 {
+		t.Fatalf("expected 2 triggers and 160 healed, got %d / %.1f", op.ulpiaState.T1HealTriggers, op.ulpiaState.T1HealAmount)
 	}
 }
 
@@ -73,7 +73,7 @@ func TestUlpiaTalent1Skill2Scale(t *testing.T) {
 
 	// 技能二开启时，低于 50% 自愈点数应为 160 * 2.0 = 320
 	op.hp = 2000
-	op.hurt(10) // 1990 + 320 = 2310
+	op.hurt(10) // 2000 + 320 - 10 = 2310
 	if op.hp != 2310 {
 		t.Fatalf("expected hp healed to 2310 under skill 2, got %.1f", op.hp)
 	}
@@ -91,14 +91,14 @@ func TestUlpiaModuleXHealEnhance(t *testing.T) {
 
 	// 高于 60%：常态 130 * 1.2 = 156
 	op.hp = 5000 // 5000/6000 = 83.3% > 60%
-	op.hurt(10)  // 4990 + 156 = 5146
+	op.hurt(10)  // 5000 + 156 - 10 = 5146
 	if math.Abs(op.hp-5146) > 1e-6 {
 		t.Fatalf("expected hp 5146, got %.1f", op.hp)
 	}
 
 	// 低于 60%：常态 175 * 1.2 = 210
 	op.hp = 3000 // 3000/6000 = 50% < 60%
-	op.hurt(10)  // 2990 + 210 = 3200
+	op.hurt(10)  // 3000 + 210 - 10 = 3200
 	if math.Abs(op.hp-3200) > 1e-6 {
 		t.Fatalf("expected hp 3200, got %.1f", op.hp)
 	}

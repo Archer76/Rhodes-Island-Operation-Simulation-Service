@@ -350,6 +350,14 @@ func TestMcnistSkill2CoordinatedDefense(t *testing.T) {
 	if math.Abs(rt.OwnerBarrier.Barrier-expectedReloadBarrier) > 1e-6 {
 		t.Errorf("Reloaded barrier expected %f, got %f", expectedReloadBarrier, rt.OwnerBarrier.Barrier)
 	}
+	for i := 0; i < 7; i++ {
+		owner.take(5000)
+		mcnistSimTick([]*operator{owner}, enemies, 0.1, 0.2+float64(i), nil, nil)
+	}
+	if owner.skillActive || rt.AmmoRemaining != 0 || rt.OwnerBarrier.Barrier != expectedReloadBarrier {
+		t.Fatalf("S2 must end on its last reload, ammo=%d barrier=%g", rt.AmmoRemaining, rt.OwnerBarrier.Barrier)
+	}
+
 }
 
 // TestMcnistSkill3EngineeringCross 验证技能三【工程学十字星】攻击范围、结构性原理冲锋与虚弱光环

@@ -230,7 +230,7 @@ class Verifier:
         "两个不同的练度命中同一条"。
         """
         return (entry["char_id"], entry["elite"], entry["level"],
-                int(entry.get("trust") or 0), entry.get("potential", 1),
+                float(entry.get("trust") or 0), entry.get("potential", 1),
                 entry.get("module") or None,
                 int(entry.get("module_level") or 0))
 
@@ -277,7 +277,7 @@ class Verifier:
             return OperatorUnit(**kw)
         st = self.calc.stats(
             cid, elite=entry["elite"], level=entry["level"],
-            trust=int(entry.get("trust") or 0),
+            trust=float(entry.get("trust") or 0),
             potential=entry.get("potential", 1),
             module=entry.get("module") or None,
             module_level=entry.get("module_level") or 0)

@@ -42,6 +42,10 @@ var ErrDBMissing = errors.New("sqlite 库不在")
 // DataDBDir 返回放 sqlite 库的目录。`RIOS_DB` 可覆盖（测试与外部树要用）。
 func DataDBDir() string {
 	if v := os.Getenv("RIOS_DB"); v != "" {
+		// Repository instructions also permit an explicit akdb.sqlite path.
+		if strings.EqualFold(filepath.Base(v), "akdb.sqlite") {
+			return filepath.Dir(v)
+		}
 		return v
 	}
 	for _, p := range []string{

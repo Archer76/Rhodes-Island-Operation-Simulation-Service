@@ -99,47 +99,24 @@ func inspectStageDevices(raw map[string]json.RawMessage, mapHeight int) stageDev
 	return inv
 }
 
-type solverCharRespawnMeta struct {
-	Phases []struct {
-		AttributesKeyFrames []struct {
-			Data struct {
-				RespawnTime float64 `json:"respawnTime"`
-			} `json:"data"`
-		} `json:"attributesKeyFrames"`
-	} `json:"phases"`
-}
-
-// loadOpRespawnTimes 从 character_table 读取候选干员的真实再部署冷却时间（秒）。
-func loadOpRespawnTimes(cands []CandidateRow) map[string]float64 {
-	out := make(map[string]float64, len(cands))
-	chars, err := loadCharTable()
-	if err != nil {
-		return out
+func loadOpRespawnTimes(cands []CandidateRow, roster *core.RosterRead) map[string]float64 {
+	out := make(map[string]float64)
+	entries := map[string]core.RosterEntry{}
+	if roster != nil {
+		for _, e := range roster.Entries {
+			entries[e.CharID] = e
+		}
 	}
+	chars, _ := loadCharTable()
 	for _, c := range cands {
-		if _, exists := out[c.Operator]; exists {
+		if _, ok := out[c.Operator]; ok {
 			continue
 		}
-		raw, ok := chars[c.CharID]
-		if !ok || len(raw) == 0 {
-			out[c.Operator] = 70
+		var meta matcherCharMeta
+		if json.Unmarshal(chars[c.CharID], &meta) != nil {
 			continue
 		}
-		var m solverCharRespawnMeta
-		if err := json.Unmarshal(raw, &m); err != nil || len(m.Phases) == 0 {
-			out[c.Operator] = 70
-			continue
-		}
-		lastPhase := m.Phases[len(m.Phases)-1]
-		if len(lastPhase.AttributesKeyFrames) == 0 {
-			out[c.Operator] = 70
-			continue
-		}
-		rt := lastPhase.AttributesKeyFrames[len(lastPhase.AttributesKeyFrames)-1].Data.RespawnTime
-		if rt <= 0 {
-			rt = 70
-		}
-		out[c.Operator] = rt
+		out[c.Operator] = rosterRedeploy(entries[c.CharID], meta)
 	}
 	return out
 }
@@ -243,6 +220,7 @@ func deployOrderFromCand(c CandidateRow, byName map[string]core.RosterEntry, exp
 			v := e.Potential
 			d.Potential = &v
 		}
+		d.Trust = e.Trust
 		if e.Module != nil {
 			d.Module = e.Module
 		}

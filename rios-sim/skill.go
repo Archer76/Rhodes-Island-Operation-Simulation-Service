@@ -206,6 +206,12 @@ func skillTickMode(ops []*operator, dt, t float64, spec *Spec, cost *float64, ve
 			(op.oxiRuntime.Config.Slot == 1 || op.oxiRuntime.Config.Slot == 2) {
 			want = false
 		}
+		// 歌蕾蒂娅 S1 只在下次攻击时消耗一层充能。
+		if op.spec.CharID == gladyCharID {
+			if rt, ok := getOperatorState[GladyRuntime](op); ok && rt.Config.Slot == 1 {
+				want = false
+			}
+		}
 		// 阿斯卡纶 S1「追袭」为强击类多充能技能，技力攒至 SPCost×MaxCharge，
 		// 仅在出手时由 TryConsumeS1Attack 消耗一层充能并触发 2 连击。
 		if op.spec.CharID == asclnCharID && op.asclnRuntime != nil && op.asclnRuntime.Config != nil && op.asclnRuntime.Config.Slot == 1 {
@@ -284,7 +290,7 @@ func activate(op *operator, t float64, spec *Spec, cost *float64,
 	if sk.Displacement != nil {
 		var enemies []*enemy
 		if op.sim != nil && op.sim.enemies != nil {
-			enemies = *op.sim.enemies
+			enemies = op.sim.operatorEnemies()
 		}
 		MechDispOnSkillActivate(op, sk.Displacement, "", nil, enemies, op.sim, nil, t, verdict)
 	}
@@ -396,7 +402,7 @@ func (o *operator) maxHP() float64 {
 				simOps = *o.sim.ops
 			}
 			if o.sim.enemies != nil {
-				simEnemies = *o.sim.enemies
+				simEnemies = o.sim.operatorEnemies()
 			}
 		}
 		mods := EvalConditionalPanels(o, simOps, simEnemies, o.blockCamo)
@@ -509,7 +515,7 @@ func (o *operator) atk() float64 {
 	if p := o.profile(); p != nil {
 		base = p.ATK
 	}
-	res := base + o.spec.ATK*(o.auraAtkPct+o.shuAtkPct) + o.ulpiaAuraAtk
+	res := base + o.spec.ATK*(o.auraAtkPct+o.shuAtkPct) + o.ulpiaAuraAtk + o.inspiredATK
 	if am, ok := operatorHandlerFor(o.spec.CharID).(ATKModifier); ok {
 		res = am.ModifyATK(o, res)
 	}
@@ -533,7 +539,7 @@ func (o *operator) atk() float64 {
 				simOps = *o.sim.ops
 			}
 			if o.sim.enemies != nil {
-				simEnemies = *o.sim.enemies
+				simEnemies = o.sim.operatorEnemies()
 			}
 		}
 		mods := EvalConditionalPanels(o, simOps, simEnemies, o.blockCamo)
@@ -548,7 +554,7 @@ func (o *operator) defense() float64 {
 		base = p.DEF
 	}
 	// 同 `atk()`：光环的底子是 `spec.DEF`，不是技能面板。
-	res := base + o.spec.DEF*o.auraDefPct
+	res := base + o.spec.DEF*o.auraDefPct + o.inspiredDEF
 	if dm, ok := operatorHandlerFor(o.spec.CharID).(DEFModifier); ok {
 		res = dm.ModifyDEF(o, res)
 	}
@@ -572,7 +578,7 @@ func (o *operator) defense() float64 {
 				simOps = *o.sim.ops
 			}
 			if o.sim.enemies != nil {
-				simEnemies = *o.sim.enemies
+				simEnemies = o.sim.operatorEnemies()
 			}
 		}
 		mods := EvalConditionalPanels(o, simOps, simEnemies, o.blockCamo)
@@ -697,7 +703,7 @@ func (o *operator) interval() float64 {
 				simOps = *o.sim.ops
 			}
 			if o.sim.enemies != nil {
-				simEnemies = *o.sim.enemies
+				simEnemies = o.sim.operatorEnemies()
 			}
 		}
 		mods := EvalConditionalPanels(o, simOps, simEnemies, o.blockCamo)

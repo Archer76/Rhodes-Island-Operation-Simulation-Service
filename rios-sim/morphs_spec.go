@@ -65,13 +65,13 @@ type MorphsRuntimeConfig struct {
 	T1SpawnProbMorphs float64
 
 	// 第二天赋「碰碰撞圆舞曲」（E2 解锁，SOC-X Lv2/3 覆写）
-	HasTalent2        bool
-	T2DamageScale     float64
-	T2PenPerStack     float64
-	T2MaxStackCnt     int
-	T2RangeRadius     float64
-	T2DamageDuration  float64
-	T2Interval        float64
+	HasTalent2       bool
+	T2DamageScale    float64
+	T2PenPerStack    float64
+	T2MaxStackCnt    int
+	T2RangeRadius    float64
+	T2DamageDuration float64
+	T2Interval       float64
 
 	// 一技能「群星高高挂」
 	S1BaseAtkScale  float64
@@ -79,24 +79,24 @@ type MorphsRuntimeConfig struct {
 	S1MaxStackCnt   int
 
 	// 二技能「闹钟静悄悄」
-	S2AtkPct           float64
-	S2AttackSpeed      float64
-	S2SleepProb        float64
-	S2SleepDuration    float64
-	S2WakeAtkScale     float64
-	S2MaxTarget        int
-	S2TokenCntAdd      int
+	S2AtkPct        float64
+	S2AttackSpeed   float64
+	S2SleepProb     float64
+	S2SleepDuration float64
+	S2WakeAtkScale  float64
+	S2MaxTarget     int
+	S2TokenCntAdd   int
 
 	// 三技能「美梦无尽时」
-	S3AtkPct               float64
-	S3AtkScale             float64
-	S3SplashAtkScale       float64
-	S3MaxTarget            int
-	S3SpawnCntStart        int
-	S3TokenCntAdd          int
-	S3SkillSpawnProb       float64
-	S3DamageMorphsResist   float64
-	S3DamageGhostScale     float64
+	S3AtkPct             float64
+	S3AtkScale           float64
+	S3SplashAtkScale     float64
+	S3MaxTarget          int
+	S3SpawnCntStart      int
+	S3TokenCntAdd        int
+	S3SkillSpawnProb     float64
+	S3DamageMorphsResist float64
+	S3DamageGhostScale   float64
 }
 
 func morphsClaimSpec() PluginClaimSpec {
@@ -548,7 +548,7 @@ func (morphsHandler) OnSkillActivate(op *operator, t float64, passive bool, verd
 
 		if op.sim != nil && op.sim.enemies != nil {
 			for _, e := range *op.sim.enemies {
-				if e == nil || !e.alive() || e.leaked || e.offMap {
+				if e == nil || !e.alive() || e.leaked || e.offMap || e.isNeutralAlly() || e.disguisedNeutral {
 					continue
 				}
 				ec := [2]int{int(math.RoundToEven(e.position[0])), int(math.RoundToEven(e.position[1]))}
@@ -620,7 +620,7 @@ func (morphsHandler) PerformAttack(op *operator, ops []*operator, enemies []*ene
 	// 收集候选目标：攻击范围内敌人 + 自身卡尔顿阻挡的敌人（塑灵术师特性）
 	var cands []*enemy
 	for _, e := range enemies {
-		if e == nil || !e.alive() || e.leaked || e.offMap {
+		if e == nil || !e.alive() || e.leaked || e.offMap || e.isNeutralAlly() || e.disguisedNeutral {
 			continue
 		}
 		if e.isSleeping() && !ignoresSleep {
@@ -678,7 +678,7 @@ func (morphsHandler) PerformAttack(op *operator, ops []*operator, enemies []*ene
 		if op.skillActive && st.Config.Slot == 3 && st.Config.S3SplashAtkScale > 0 {
 			const splashRadius = 1.5
 			for _, other := range enemies {
-				if other == nil || other == target || !other.alive() || other.leaked || other.offMap {
+				if other == nil || other == target || !other.alive() || other.leaked || other.offMap || other.isNeutralAlly() || other.disguisedNeutral {
 					continue
 				}
 				if morphsDist(target.position, other.position) > splashRadius {
@@ -762,7 +762,7 @@ func (morphsHandler) OnEnemyNightmareWake(owner *operator, e *enemy, atkSnap flo
 	const wakeRadius = 1.0
 	if owner.sim != nil && owner.sim.enemies != nil {
 		for _, other := range *owner.sim.enemies {
-			if other == nil || !other.alive() || other.leaked || other.offMap {
+			if other == nil || !other.alive() || other.leaked || other.offMap || other.isNeutralAlly() || other.disguisedNeutral {
 				continue
 			}
 			if morphsDist(e.position, other.position) > wakeRadius {
@@ -935,7 +935,7 @@ func (morphsTokenHandler) PerformAttack(op *operator, ops []*operator, enemies [
 	tc := [2]int{int(math.RoundToEven(op.cell[0])), int(math.RoundToEven(op.cell[1]))}
 	var target *enemy
 	for _, e := range enemies {
-		if e == nil || !e.alive() || e.leaked || e.offMap || e.spec.IsFlying {
+		if e == nil || !e.alive() || e.leaked || e.offMap || e.isNeutralAlly() || e.disguisedNeutral || e.spec.IsFlying {
 			continue
 		}
 		ec := [2]int{int(math.RoundToEven(e.position[0])), int(math.RoundToEven(e.position[1]))}
@@ -1119,7 +1119,7 @@ func morphsOnKaltonTriggered(owner *operator, st *morphsRuntimeState, kalton *op
 		kc := [2]int{int(math.RoundToEven(kalton.cell[0])), int(math.RoundToEven(kalton.cell[1]))}
 		var targets []*enemy
 		for _, e := range *owner.sim.enemies {
-			if e == nil || !e.alive() || e.leaked || e.offMap {
+			if e == nil || !e.alive() || e.leaked || e.offMap || e.isNeutralAlly() || e.disguisedNeutral {
 				continue
 			}
 			ec := [2]int{int(math.RoundToEven(e.position[0])), int(math.RoundToEven(e.position[1]))}

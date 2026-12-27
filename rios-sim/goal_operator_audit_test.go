@@ -132,7 +132,7 @@ func TestAuditAllObtainableOperators(t *testing.T) {
 
 		gapSet := map[string]bool{}
 		bySlotMod := map[string][]string{}
-		trust100 := 100
+		trust100 := 100.0
 
 		for _, modID := range mods {
 			modLvl := 0

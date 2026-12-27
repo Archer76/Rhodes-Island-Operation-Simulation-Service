@@ -53,11 +53,11 @@ func TestPhatm2TalentsSkillsAndModule(t *testing.T) {
 	(phatm2Handler{}).OnSkillActivate(p1, 1.0, false, nil)
 	eElite := &enemy{
 		spec: SpawnSpec{Name: "精英怪", HP: 10000, RES: 0, LevelType: "ELITE"},
-		hp: 10000, position: [2]float64{3, 2}, deathTime: -1, rebornAt: -1,
+		hp:   10000, position: [2]float64{3, 2}, deathTime: -1, rebornAt: -1,
 	}
 	eNear := &enemy{
 		spec: SpawnSpec{Name: "溅射怪", HP: 10000, RES: 0, LevelType: "NORMAL"},
-		hp: 10000, position: [2]float64{4.0, 2}, deathTime: -1, rebornAt: -1,
+		hp:   10000, position: [2]float64{4.0, 2}, deathTime: -1, rebornAt: -1,
 	}
 	v := &Verdict{}
 	(phatm2Handler{}).PerformAttack(p1, []*operator{p1}, []*enemy{eElite, eNear}, 1.0, 1.0, v)
@@ -102,7 +102,19 @@ func TestPhatm2TalentsSkillsAndModule(t *testing.T) {
 	}
 	_ = (phatm2Handler{}).OnDeploy(p2, &Spec{}, 0, nil)
 	e2 := &enemy{spec: SpawnSpec{Name: "S2目标", HP: 10000, RES: 0}, hp: 10000, position: [2]float64{3, 2}, deathTime: -1, rebornAt: -1}
-	(phatm2Handler{}).Tick([]*operator{p2}, []*enemy{e2}, 0.5, 2.0, &Spec{}, v)
+	h := phatm2Handler{}
+	h.Tick([]*operator{p2}, []*enemy{e2}, 0.5, 1.0, &Spec{}, v)
+	if e2.hp != 10000 || e2.element != nil {
+		t.Fatal("activation alone deployed a lure")
+	}
+	cost := 5.0
+	ctx := &EntityDeployContext{Cost: &cost, T: 1.4, Verdict: v}
+	if handled, err := h.OnEntityDeploy(ctx, p2, EntityDeploySpec{Position: [2]int{3, 2}}); err != nil || !handled || cost != 0 {
+		t.Fatal(handled, err, cost)
+	}
+	p2.auraAtkPct = 1
+	h.Tick([]*operator{p2}, []*enemy{e2}, 0.1, 1.5, &Spec{}, v)
+	h.Tick([]*operator{p2}, []*enemy{e2}, 0.5, 2.0, &Spec{}, v)
 	if e2.sluggishTimer < 5.9 {
 		t.Fatalf("expected S2 lure 6s Sluggish, got %.2f", e2.sluggishTimer)
 	}

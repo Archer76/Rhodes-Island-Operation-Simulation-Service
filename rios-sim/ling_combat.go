@@ -23,11 +23,11 @@ type LingCombatState struct {
 	OwnerAtk   float64 // 令本体的基础攻击力
 
 	// 技能运行时状态
-	SkillActive    bool
-	SkillTimer     float64 // 技能剩余持续时间
-	SkillCharges   int     // 充能层数 (主要用于 S2)
-	SkillSP        float64 // 当前 SP
-	SkillMaxSP     float64 // 技力消耗
+	SkillActive  bool
+	SkillTimer   float64 // 技能剩余持续时间
+	SkillCharges int     // 充能层数 (主要用于 S2)
+	SkillSP      float64 // 当前 SP
+	SkillMaxSP   float64 // 技力消耗
 
 	// 第二天赋「随付笺咏醉屠苏」叠层状态
 	Talent2Stacks    int     // 当前叠加层数 (0 ~ 5)
@@ -286,7 +286,7 @@ func lingPickTargetsInRange(rangeCells [][2]int, priorityBlocking []*enemy, enem
 	out := make([]*enemy, 0, maxTargets)
 	seen := make(map[*enemy]bool, maxTargets)
 	for _, e := range priorityBlocking {
-		if e != nil && e.alive() && !e.leaked && !e.offMap {
+		if e != nil && e.alive() && !e.leaked && !e.offMap && !e.isNeutralAlly() {
 			out = append(out, e)
 			seen[e] = true
 			if len(out) >= maxTargets {
@@ -296,7 +296,7 @@ func lingPickTargetsInRange(rangeCells [][2]int, priorityBlocking []*enemy, enem
 	}
 	var inRange []*enemy
 	for _, e := range enemies {
-		if e == nil || !e.alive() || e.leaked || e.offMap || seen[e] {
+		if e == nil || !e.alive() || e.leaked || e.offMap || e.isNeutralAlly() || seen[e] {
 			continue
 		}
 		cx, cy := e.cell()

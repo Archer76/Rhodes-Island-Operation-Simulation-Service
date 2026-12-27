@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"math"
 	"strings"
@@ -54,12 +55,12 @@ var gladyClaimSpec = PluginClaimSpec{
 			"base_attack_time":  true,
 		},
 		3: {
-			"atk_scale":           true,
-			"attack@force":        true,
-			"force":               true,
-			"hit_duration":        true,
-			"interval":            true,
-			"move_speed":          true,
+			"atk_scale":             true,
+			"attack@force":          true,
+			"force":                 true,
+			"hit_duration":          true,
+			"interval":              true,
+			"move_speed":            true,
 			"projectile_delay_time": true,
 		},
 	},
@@ -70,6 +71,7 @@ type GladyConfig struct {
 	Potential  int
 	Slot       int
 	SkillLevel int
+	AllEnemies bool
 	HasModuleX bool
 	HasModuleY bool
 
@@ -115,7 +117,6 @@ type GladyRuntime struct {
 	Config GladyConfig
 
 	// S1 充能强力击就绪标记
-	S1Armed bool
 
 	// S3 漩涡运行态
 	NeedS3Start    bool
@@ -125,9 +126,6 @@ type GladyRuntime struct {
 	S3VortexPos    [2]float64
 	S3TickAccum    float64
 	S3Slowed       map[*enemy]float64
-
-	// T1 友方深海猎人承伤追踪（用于非自身深海猎人的物理/法术减伤补偿）
-	PrevAllyDamageTaken map[*operator]float64
 
 	// ModX 位移法伤位置追踪
 	ModXTrackedPos map[*enemy][2]float64
@@ -143,11 +141,11 @@ func parseGladyConfig(src *PluginSourceSpec) (GladyConfig, error) {
 	}
 	modID := strings.TrimSpace(src.ModuleID)
 	cfg := GladyConfig{
-		Elite:              src.Elite,
-		Potential:          src.Potential,
-		Slot:               slot,
-		SkillLevel:         src.SkillLevel,
-		HasModuleX:         modID == gladyModuleXID,
+		Elite:      src.Elite,
+		Potential:  src.Potential,
+		Slot:       slot,
+		SkillLevel: src.SkillLevel,
+		HasModuleX: modID == gladyModuleXID, AllEnemies: modID == gladyModuleXID && src.ModuleLevel >= 2,
 		HasModuleY:         modID == gladyModuleYID,
 		T1RegenRatio:       0.025,
 		T1DmgRes:           0.25,
@@ -346,10 +344,9 @@ func (gladyHandler) OnDeploy(op *operator, spec *Spec, t float64, verdict *Verdi
 		return err
 	}
 	setOperatorState(op, &GladyRuntime{
-		Config:              cfg,
-		S3Slowed:            map[*enemy]float64{},
-		PrevAllyDamageTaken: map[*operator]float64{},
-		ModXTrackedPos:      map[*enemy][2]float64{},
+		Config:         cfg,
+		S3Slowed:       map[*enemy]float64{},
+		ModXTrackedPos: map[*enemy][2]float64{},
 	})
 	return nil
 }
@@ -360,8 +357,7 @@ func (gladyHandler) OnSkillActivate(op *operator, t float64, passive bool, verdi
 		return
 	}
 	switch rt.Config.Slot {
-	case 1:
-		rt.S1Armed = true
+
 	case 3:
 		rt.NeedS3Start = true
 		rt.NeedS3EndPull = false
@@ -394,7 +390,6 @@ func (gladyHandler) OnExit(op *operator, t float64, verdict *Verdict) {
 	rt.NeedS3Start = false
 	rt.NeedS3EndPull = false
 	rt.S3VortexTarget = nil
-	rt.PrevAllyDamageTaken = map[*operator]float64{}
 	rt.ModXTrackedPos = map[*enemy][2]float64{}
 }
 
@@ -446,16 +441,42 @@ func (gladyHandler) MaxTarget(o *operator) (int, bool) {
 	return rt.Config.S2MaxTarget, true
 }
 
-// T1「阿戈尔的波涛」：自身受到的物理/法术伤害降低 25%（模组 X 30%）。
+// 模组 X 二级前的减伤仅适用于海怪。普通攻击保留攻击者来源，不能把环境污染当成海怪攻击。
+func (gladyHandler) ModifyAllyDamageFromEnemy(owner, target *operator, e *enemy, dmgType string, dmg float64) float64 {
+	rt, ok := getOperatorState[GladyRuntime](owner)
+	if !ok || rt.Config.AllEnemies || !isAbyssalHunter(target) || e == nil || (dmgType != "PHYSICAL" && dmgType != "MAGIC") {
+		return dmg
+	}
+	for i := len(e.spec.RawSources) - 1; i >= 0; i-- {
+		var src struct {
+			Tags struct {
+				Defined bool     `json:"m_defined"`
+				Tags    []string `json:"m_value"`
+			} `json:"enemyTags"`
+		}
+		if json.Unmarshal(e.spec.RawSources[i].Raw, &src) != nil || !src.Tags.Defined {
+			continue
+		}
+		for _, tag := range src.Tags.Tags {
+			if tag == "seamonster" {
+				return dmg * (1 - rt.Config.T1DmgRes)
+			}
+		}
+		break
+	}
+	return dmg
+}
+
+// X 模组二级及以上对所有敌人的物理和法术伤害提供减免。
 func (gladyHandler) ModifyIncomingDamageTyped(op *operator, amount float64, dmgType string, ops []*operator, t float64, verdict *Verdict) float64 {
 	if op == nil || !op.alive() || amount <= 0 {
 		return amount
 	}
 	rt, ok := getOperatorState[GladyRuntime](op)
-	if !ok || rt.Config.T1DmgRes <= 0 {
+	if !ok || !rt.Config.AllEnemies || rt.Config.T1DmgRes <= 0 {
 		return amount
 	}
-	if dmgType == "" || dmgType == "PHYSICAL" || dmgType == "MAGIC" {
+	if dmgType == "PHYSICAL" || dmgType == "MAGIC" {
 		return amount * math.Max(0, 1.0-rt.Config.T1DmgRes)
 	}
 	return amount
@@ -531,19 +552,15 @@ func (gladyHandler) PerformAttack(op *operator, ops []*operator, enemies []*enem
 	}
 	// S1 充能强力击
 	if rt.Config.Slot == 1 {
-		armed := rt.S1Armed
-		if !armed && op.spec.Skill != nil && op.spec.Skill.SPCost > 0 && op.sp+1e-9 >= op.spec.Skill.SPCost {
-			armed = true
-		}
-		if armed {
+		if sk := op.spec.Skill; sk != nil && sk.SPCost > 0 && op.spClock.ReadyNumeric(op.sp, sk.SPCost) {
 			targets := pickTargets(op, enemies, 1, t)
 			if len(targets) == 0 {
 				return false
 			}
-			rt.S1Armed = false
-			if op.spec.Skill != nil && op.spec.Skill.SPCost > 0 && op.sp+1e-9 >= op.spec.Skill.SPCost {
-				op.sp = math.Max(0, op.sp-op.spec.Skill.SPCost)
-				op.spCharges++
+			op.sp = op.spClock.SpendNumeric(op.sp, sk.SPCost)
+			op.spCharges++
+			if verdict != nil {
+				verdict.Events = append(verdict.Events, Event{T: t, Kind: "skill", Who: op.spec.Name})
 			}
 			e := targets[0]
 			effATK := gladyEffectiveATK(rt, power, e)
@@ -628,7 +645,6 @@ func (gladyHandler) Tick(ops []*operator, enemies []*enemy, dt, t float64, spec 
 		}
 
 		// 1. T1「阿戈尔的波涛」：在场时所有【深海猎人】每秒回复 2.5%（模组 X 3.5%）最大生命值，
-		// 并为其他【深海猎人】友方提供物理/法术减伤补偿（自身减伤已在 ModifyIncomingDamageTyped 直接生效）。
 		for _, ally := range ops {
 			if ally == nil || !ally.alive() || !isAbyssalHunter(ally) {
 				continue
@@ -636,14 +652,6 @@ func (gladyHandler) Tick(ops []*operator, enemies []*enemy, dt, t float64, spec 
 			if rt.Config.T1RegenRatio > 0 && dt > 0 {
 				regen := ally.maxHP() * rt.Config.T1RegenRatio * dt
 				ally.hp = math.Min(ally.maxHP(), ally.hp+regen)
-			}
-			if ally != op && rt.Config.T1DmgRes > 0 {
-				prev, tracked := rt.PrevAllyDamageTaken[ally]
-				if tracked && ally.damageTaken > prev {
-					delta := ally.damageTaken - prev
-					ally.hp = math.Min(ally.maxHP(), ally.hp+delta*rt.Config.T1DmgRes)
-				}
-				rt.PrevAllyDamageTaken[ally] = ally.damageTaken
 			}
 		}
 

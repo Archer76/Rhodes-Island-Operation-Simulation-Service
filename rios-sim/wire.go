@@ -640,6 +640,8 @@ type RebornSummonSpec struct {
 // 「按 id 再查一次」就等于在 Go 侧重写一遍 `_build_enemy`，而它里面有关卡乘区、
 // 难度档位、召唤体默认档这些东西——多一处就会漂。
 type SpawnSpec struct {
+	AfterSteamWave           bool                      `json:"after_steam_wave,omitempty"`
+	BlackSnakeWave           int                       `json:"black_snake_wave,omitempty"`
 	IntrinsicCountVisibility *IntrinsicCountVisibility `json:"intrinsic_count_visibility,omitempty"`
 	RawSources               []EnemyRawSource          `json:"raw_sources,omitempty"`
 	CountVisibility          *CountVisibility          `json:"count_visibility,omitempty"`
@@ -874,10 +876,16 @@ type SpawnSpec struct {
 
 // LeakPathRecord 记录单次漏怪敌人的真实行进格（MAA 坐标），用于求解器精确反查动态召唤物与分裂怪路线。
 type LeakPathRecord struct {
-	Time     float64
-	Name     string
-	IsFlying bool
-	Cells    [][2]int
+	Visits     []routeVisit
+	RevealAt   float64
+	RevealCell [2]int
+	Blocker    string
+	Hidden     bool
+	HP, MaxHP  float64
+	Time       float64
+	Name       string
+	IsFlying   bool
+	Cells      [][2]int
 }
 
 // RemnantPosRecord 记录超时残局中仍存活敌人的实时 MAA 坐标与状态，供求解器定向鉴谍/补刀。
@@ -893,16 +901,25 @@ type RemnantPosRecord struct {
 	IsFlying         bool
 }
 
+type CivilianLoss struct {
+	Time    float64
+	Cell    [2]int
+	LastHit string
+}
+
 // Verdict 是一场战斗的结果。字段名与 `BattleResult` 对齐，便于逐项对拍。
 type Verdict struct {
-	Won            bool    `json:"won"`
-	Elapsed        float64 `json:"elapsed"`
-	Life           int     `json:"life"`
-	Kills          int     `json:"kills"`
-	Leaks          int     `json:"leaks"`
-	Deployed       int     `json:"deployed"`
-	OperatorDeaths int     `json:"operator_deaths"`
-	DamageDealt    float64 `json:"damage_dealt"`
+	escortBlockers []string
+	lastHostile    float64
+	CivilianLosses []CivilianLoss `json:"civilian_losses,omitempty"`
+	Won            bool           `json:"won"`
+	Elapsed        float64        `json:"elapsed"`
+	Life           int            `json:"life"`
+	Kills          int            `json:"kills"`
+	Leaks          int            `json:"leaks"`
+	Deployed       int            `json:"deployed"`
+	OperatorDeaths int            `json:"operator_deaths"`
+	DamageDealt    float64        `json:"damage_dealt"`
 	// Per-target attacks where an exact active module source removes the ranged penalty.
 	SkillRangedExemptions int  `json:"skill_ranged_exemptions,omitempty"`
 	FriendlyHealsRejected int  `json:"friendly_heals_rejected,omitempty"`

@@ -212,7 +212,7 @@ type UsedOperator struct {
 	Elite      *int
 	Level      *int
 	Potential  *int
-	Trust      *int
+	Trust      *float64
 	Module     *string
 	ModuleName *string
 	ModuleType *string
@@ -297,6 +297,10 @@ func resolveUsedOperators(plan core.PlayPlan, roster *core.RosterRead) []UsedOpe
 	for _, dep := range plan.Deploys {
 		entry := byName[dep.Operator] // 名册里没有 ⇒ 零值
 		mod := pickStr(dep.Module, entry.Module)
+		trust := dep.Trust
+		if trust == nil {
+			trust = entry.Trust
+		}
 		out = append(out, UsedOperator{
 			Name:      dep.Operator,
 			Position:  dep.Position,
@@ -308,7 +312,7 @@ func resolveUsedOperators(plan core.PlayPlan, roster *core.RosterRead) []UsedOpe
 			Elite:       pickInt(dep.Elite, &entry.Elite),
 			Level:       pickInt(dep.Level, &entry.Level),
 			Potential:   pickInt(dep.Potential, &entry.Potential),
-			Trust:       dep.Trust, // 名册那侧也没有 trust
+			Trust:       trust,
 			Module:      mod,
 			ModuleLevel: pickInt(dep.ModuleLevel, &entry.ModuleLevel),
 			Time:        dep.Time,

@@ -45,6 +45,7 @@ type StageProfile struct {
 	HighResCount        int          `json:"high_res_count"`
 	DualHighResCount    int          `json:"dual_high_res_count"`
 	HighEpResCount      int          `json:"high_ep_res_count"`
+	SleepImmuneCount    int          `json:"sleep_immune_count"`
 	StunImmuneCount     int          `json:"stun_immune_count"`
 	FrozenImmuneCount   int          `json:"frozen_immune_count"`
 	SilenceImmuneCount  int          `json:"silence_immune_count"`
@@ -62,10 +63,11 @@ type StageProfile struct {
 }
 
 type SquadMatchQuery struct {
-	Roster     string  `json:"roster,omitempty"`
-	Difficulty string  `json:"difficulty,omitempty"`
-	MaxSquad   int     `json:"max_squad,omitempty"`
-	SpeedScale float64 `json:"speed_scale,omitempty"`
+	directDefense bool
+	Roster        string  `json:"roster,omitempty"`
+	Difficulty    string  `json:"difficulty,omitempty"`
+	MaxSquad      int     `json:"max_squad,omitempty"`
+	SpeedScale    float64 `json:"speed_scale,omitempty"`
 }
 
 type SquadPick struct {
@@ -102,6 +104,7 @@ type matcherCharMeta struct {
 				Cost     int     `json:"cost"`
 				ATK      float64 `json:"atk"`
 				BlockCnt int     `json:"blockCnt"`
+				Respawn  float64 `json:"respawnTime"`
 			} `json:"data"`
 		} `json:"attributesKeyFrames"`
 	} `json:"phases"`
@@ -143,11 +146,10 @@ func (m matcherCharMeta) maxCost() int {
 }
 
 func isNeutralCivilianID(enemyID string) bool {
-	return strings.HasPrefix(enemyID, "enemy_1313_wdfmr") ||
-		strings.HasPrefix(enemyID, "enemy_1114_ursciv") ||
+	return isCivilianID(enemyID) ||
+
 		strings.HasPrefix(enemyID, "enemy_3002_ftrtal") ||
-		strings.HasPrefix(enemyID, "enemy_3008_lramiy") ||
-		enemyID == act55EnemyUpeopl
+		strings.HasPrefix(enemyID, "enemy_3008_lramiy")
 }
 
 func isEnemyBossLevelType(lt any) bool {
@@ -305,6 +307,9 @@ func analyzeStageProfile(st *Stage, inputs *buildInputs, difficulty string) Stag
 				p.HighEpResCount += cnt
 			}
 			if es.Immunities != nil {
+				if es.Immunities["sleepImmune"] {
+					p.SleepImmuneCount += cnt
+				}
 				if es.Immunities["stunImmune"] {
 					p.StunImmuneCount += cnt
 				}
@@ -362,7 +367,7 @@ func analyzeStageProfile(st *Stage, inputs *buildInputs, difficulty string) Stag
 	}
 
 	if p.TotalEnemies > 0 {
-		maxHardCCImm := max(p.StunImmuneCount, max(p.FrozenImmuneCount, p.LevitateImmuneCount))
+		maxHardCCImm := max(p.SleepImmuneCount, p.StunImmuneCount, max(p.FrozenImmuneCount, p.LevitateImmuneCount))
 		p.StatusImmuneRatio = float64(maxHardCCImm) / float64(p.TotalEnemies)
 	}
 
@@ -464,6 +469,7 @@ func globalCarrySkillSlot(charID string, meta matcherCharMeta, skillTable map[st
 }
 
 type scoredRosterOp struct {
+	redeploy        float64
 	entry           core.RosterEntry
 	meta            matcherCharMeta
 	cost            int
@@ -532,7 +538,10 @@ func buildRosterCandidatesForMatcher(roster *core.RosterRead) []scoredRosterOp {
 
 		var sb strings.Builder
 		sb.WriteString(meta.Description)
-		for _, sk := range meta.Skills {
+		for slot, sk := range meta.Skills {
+			if slot > entry.Elite {
+				break
+			}
 			if sk.SkillID == "" || skillTable == nil {
 				continue
 			}
@@ -551,6 +560,13 @@ func buildRosterCandidatesForMatcher(roster *core.RosterRead) []scoredRosterOp {
 		sub := strings.ToLower(meta.SubProfessionID)
 		isMelee := strings.EqualFold(meta.Position, "MELEE")
 
+		rt := rosterRedeploy(entry, meta)
+		if fastRedeploy(rt) {
+			tags["fast_redeploy"] = true
+		}
+		if sub == "merchant" {
+			tags["dp_drain"] = true
+		}
 		switch prof {
 		case "PIONEER":
 			tags["vanguard"] = true
@@ -587,7 +603,7 @@ func buildRosterCandidatesForMatcher(roster *core.RosterRead) []scoredRosterOp {
 			tags["arts_dps"] = true
 			tags["anti_air"] = true
 			tags["dps"] = true
-			if sub == "shaper" {
+			if sub == "soulcaster" {
 				tags["summon_blocker"] = true
 			}
 		case "SNIPER":
@@ -606,8 +622,9 @@ func buildRosterCandidatesForMatcher(roster *core.RosterRead) []scoredRosterOp {
 			}
 		case "SPECIAL":
 			if sub == "executor" {
-				tags["fast_redeploy"] = true
-				tags["vanguard_combat"] = true
+				if block > 0 {
+					tags["vanguard_combat"] = true
+				}
 			} else {
 				tags["dps"] = true
 				if sub == "skywalker" {
@@ -619,10 +636,10 @@ func buildRosterCandidatesForMatcher(roster *core.RosterRead) []scoredRosterOp {
 			}
 		case "SUPPORT":
 			tags["support"] = true
-			if sub == "bard" || sub == "abjurer" {
+			if sub == "bard" || sub == "blessing" {
 				tags["healer_support"] = true
 			}
-			if !isMelee {
+			if !isMelee && sub != "bard" {
 				tags["anti_air"] = true
 				tags["arts_dps"] = true
 				tags["dps"] = true
@@ -646,19 +663,21 @@ func buildRosterCandidatesForMatcher(roster *core.RosterRead) []scoredRosterOp {
 			tags["range_aoe"] = true
 		}
 		// 伤害类型特征：真实伤害 / 元素与脆弱弱点伤害
-		fullDesc := meta.Description + "\n" + skillText
+		fullDesc := descriptionMarkup.ReplaceAllString(skillText, "")
 		if strings.Contains(fullDesc, "真实伤害") {
 			tags["true_dmg"] = true
 		}
-		if strings.Contains(fullDesc, "元素伤害") || strings.Contains(fullDesc, "凋亡损伤") ||
-			strings.Contains(fullDesc, "灼燃损伤") || strings.Contains(fullDesc, "神经损伤") ||
-			strings.Contains(fullDesc, "脆弱") || strings.Contains(fullDesc, "无视目标") ||
+		if strings.Contains(fullDesc, "元素损伤") || strings.Contains(fullDesc, "元素伤害") || strings.Contains(fullDesc, "凋亡损伤") ||
+			strings.Contains(fullDesc, "灼燃损伤") || strings.Contains(fullDesc, "神经损伤") {
+			tags["elemental"] = true
+		}
+		if strings.Contains(fullDesc, "脆弱") || strings.Contains(fullDesc, "无视目标") ||
 			strings.Contains(fullDesc, "受到的伤害提高") || strings.Contains(fullDesc, "受到的物理伤害提高") ||
 			strings.Contains(fullDesc, "受到的法术伤害提高") {
 			tags["weakness_dmg"] = true
 		}
 		// 攻击覆盖形态区分：「攻击范围内所有敌人（真群攻）」>「多目标攻击」>「仅攻击所有阻挡的敌人（阻挡群攻）」
-		if strings.Contains(fullDesc, "范围内所有敌人") || strings.Contains(fullDesc, "范围内的所有敌人") ||
+		if sub == "reaperrange" || strings.Contains(fullDesc, "范围内所有敌人") || strings.Contains(fullDesc, "范围内的所有敌人") ||
 			strings.Contains(fullDesc, "范围内全部敌人") || strings.Contains(fullDesc, "范围内所有目标") {
 			tags["range_aoe"] = true
 		} else if strings.Contains(fullDesc, "同时攻击") || strings.Contains(fullDesc, "数名敌人") ||
@@ -669,11 +688,7 @@ func buildRosterCandidatesForMatcher(roster *core.RosterRead) []scoredRosterOp {
 			tags["block_aoe"] = true
 		}
 		// 异常状态控制标签（用于在高异常免疫关卡降权纯控制依赖）
-		if strings.Contains(fullDesc, "眩晕") || strings.Contains(fullDesc, "冻结") ||
-			strings.Contains(fullDesc, "寒冷") || strings.Contains(fullDesc, "浮空") ||
-			strings.Contains(fullDesc, "沉睡") {
-			tags["status_control"] = true
-		}
+		markControls(tags, fullDesc)
 		if sub == "summoner" && strings.Contains(fullDesc, "阻挡") {
 			tags["summon_blocker"] = true
 		}
@@ -688,6 +703,7 @@ func buildRosterCandidatesForMatcher(roster *core.RosterRead) []scoredRosterOp {
 
 		out = append(out, scoredRosterOp{
 			entry:           entry,
+			redeploy:        rt,
 			meta:            meta,
 			cost:            cost,
 			block:           block,
@@ -746,7 +762,11 @@ func rosterOpHasSupportedSkill(entry core.RosterEntry, skillCount int) (supporte
 		Module:      modID,
 		ModuleLevel: modLv,
 	}
+	if entry.Trust != nil {
+		st.Trust = *entry.Trust
+	}
 	le := LoadoutEntry{
+		Trust:       entry.Trust,
 		CharID:      entry.CharID,
 		Elite:       entry.Elite,
 		Level:       entry.Level,
@@ -1146,17 +1166,17 @@ func MatchSquadForStage(st *Stage, inputs *buildInputs, roster *core.RosterRead,
 	}
 	if prof.HasSpyDisguise || prof.SurvivalPressure == "extreme" {
 		pickBest("fast_redeploy", "鉴谍/空降救火：快速复活", func(c scoredRosterOp) (float64, bool) {
-			if !c.tags["fast_redeploy"] {
+			if !c.tags["fast_redeploy"] || !c.tags["melee"] || c.block <= 0 || isUnstableGroundBlockerSubProf(c.meta.SubProfessionID) || c.tags["dp_drain"] {
 				return 0, false
 			}
-			return c.power + 15.0 - float64(c.cost), true
+			return c.power + 15.0 - float64(c.cost) - c.redeploy, true
 		})
 	}
 
 	// ---- 步骤 4：按物法/元素/异常抗性与输出覆盖形态填满核心超大杯输出 ----
 	needArts := prof.HighDefCount > 0 || prof.HighResCount <= prof.HighDefCount
 	needPhys := prof.HighResCount > 0 || prof.FlyingCount > 0
-	dualHighRes := prof.DualHighResCount > 0 || (prof.HighDefCount > 0 && prof.HighResCount > 0)
+	dualHighRes := prof.DualHighResCount > 0
 	highEpRes := prof.TotalEnemies > 0 && float64(prof.HighEpResCount)/float64(prof.TotalEnemies) >= 0.4
 	crowdStage := prof.TotalEnemies >= 40 || prof.GoalCount >= 2
 	multiBlockNeed := prof.GoalCount >= 2 || prof.HasSpyDisguise || prof.SurvivalPressure == "extreme"
@@ -1167,8 +1187,8 @@ func MatchSquadForStage(st *Stage, inputs *buildInputs, roster *core.RosterRead,
 			if c.tags["true_dmg"] {
 				b += 28.0
 			}
-			if c.tags["weakness_dmg"] {
-				if highEpRes && !c.tags["true_dmg"] {
+			if c.tags["weakness_dmg"] || c.tags["elemental"] {
+				if highEpRes && !c.tags["weakness_dmg"] {
 					b += 8.0
 				} else {
 					b += 20.0
@@ -1178,7 +1198,7 @@ func MatchSquadForStage(st *Stage, inputs *buildInputs, roster *core.RosterRead,
 			if c.tags["true_dmg"] {
 				b += 10.0
 			}
-			if c.tags["weakness_dmg"] && !highEpRes {
+			if c.tags["weakness_dmg"] || (c.tags["elemental"] && !highEpRes) {
 				b += 8.0
 			}
 		}
@@ -1193,11 +1213,11 @@ func MatchSquadForStage(st *Stage, inputs *buildInputs, roster *core.RosterRead,
 			}
 		}
 		// 塑灵术士/召唤阻挡干员在多蓝门/鉴谍/高压图具备额外阻挡价值
-		if multiBlockNeed && c.tags["summon_blocker"] {
+		if multiBlockNeed && !q.directDefense && c.tags["summon_blocker"] {
 			b += 22.0
 		}
 		// 高硬控免疫关卡：仅对非核心输出的纯控场位降权，避免误伤附带异常效果的高倍率核心输出
-		if prof.StatusImmuneRatio >= 0.5 && c.tags["status_control"] && !c.tags["core_carry"] && !c.tags["true_dmg"] && !c.tags["range_aoe"] {
+		if controlsResisted(prof, c.tags) && !c.tags["core_carry"] && !c.tags["true_dmg"] && !c.tags["range_aoe"] {
 			b -= 12.0
 		}
 		return b

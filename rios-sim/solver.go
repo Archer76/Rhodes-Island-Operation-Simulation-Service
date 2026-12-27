@@ -53,19 +53,20 @@ const (
 
 // SolveQuery 是 `solve` 命令的 spec。
 type SolveQuery struct {
-	Roster       string            `json:"roster"` //: 名册 JSON 路径（同 `candidates`）
-	Difficulty   string            `json:"difficulty"`
-	Operators    []string          `json:"operators"`
-	MaxOps       int               `json:"max_ops"`
-	Beam         int               `json:"beam"`
-	PerOp        int               `json:"per_op"`
-	MinOps       int               `json:"min_ops"`
-	Skills       map[string][2]int `json:"skills"`
-	SpeedScale   float64           `json:"speed_scale"`
-	AutoMatch    bool              `json:"auto_match,omitempty"`
-	MaxSquad     int               `json:"max_squad,omitempty"`
-	OpenerPolicy string            `json:"opener_policy,omitempty"`
-	MaxWallSec   float64           `json:"max_wall_sec,omitempty"`
+	directDefense bool
+	Roster        string            `json:"roster"` //: 名册 JSON 路径（同 `candidates`）
+	Difficulty    string            `json:"difficulty"`
+	Operators     []string          `json:"operators"`
+	MaxOps        int               `json:"max_ops"`
+	Beam          int               `json:"beam"`
+	PerOp         int               `json:"per_op"`
+	MinOps        int               `json:"min_ops"`
+	Skills        map[string][2]int `json:"skills"`
+	SpeedScale    float64           `json:"speed_scale"`
+	AutoMatch     bool              `json:"auto_match,omitempty"`
+	MaxSquad      int               `json:"max_squad,omitempty"`
+	OpenerPolicy  string            `json:"opener_policy,omitempty"`
+	MaxWallSec    float64           `json:"max_wall_sec,omitempty"`
 	//: 闸门的两个口径参数。**nil ⇒ 照权威的常量**（`ak_tactic/simgo/verifier.py:85`：
 	//: `GATE_ALLOW_DEVICES=True` / `GATE_ALLOW_SKILLS=False`）。
 	//:
@@ -121,6 +122,8 @@ type SolveStats struct {
 
 // SolveOut 是 `solve` 的应答。
 type SolveOut struct {
+	// Keep internal ranking evidence (including pending revivals) across passes.
+	resultKey    rankKey
 	Status       string           `json:"status"`
 	Placeholders []mechanisms.Gap `json:"placeholders,omitempty"`
 	OK           bool             `json:"ok"`
@@ -148,6 +151,7 @@ type rankKey struct {
 	life                 int
 	negClearableRemnants int
 	kills                int
+	leakProgress         float64
 	negLost              float64 //: 取负的「漏怪扣命」之和
 	damage               float64
 }
@@ -168,6 +172,9 @@ func (a rankKey) better(b rankKey) bool {
 	}
 	if order := cmp.Compare(a.negLost, b.negLost); order != 0 {
 		return order > 0
+	}
+	if a.leakProgress != b.leakProgress {
+		return a.leakProgress > b.leakProgress
 	}
 	return cmp.Compare(a.damage, b.damage) > 0
 }
@@ -210,7 +217,7 @@ func starsOf(v *Verdict) int {
 	if !v.Won {
 		return 0
 	}
-	if v.Leaks > 0 {
+	if v.Leaks > 0 || len(v.CivilianLosses) > 0 {
 		return 2
 	}
 	return 3
@@ -237,6 +244,7 @@ func rankOf(v *Verdict) rankKey {
 		negClearableRemnants: negRem,
 		kills:                v.Kills,
 		negLost:              -lost,
+		leakProgress:         singleLeakProgress(v),
 		damage:               v.DamageDealt,
 	}
 }
@@ -297,6 +305,7 @@ func planFromState(stageID string, state []CandidateRow,
 				v := e.Potential
 				d.Potential = &v
 			}
+			d.Trust = e.Trust
 			if e.Module != nil {
 				d.Module = e.Module
 			}
@@ -660,9 +669,10 @@ func SolveWithProgress(level, path string, q SolveQuery, notify func(progress.Sn
 	openerPolicy := OpenerPolicy(strings.TrimSpace(q.OpenerPolicy))
 	if roster != nil && (q.AutoMatch || len(q.Operators) == 0) {
 		if matched, merr := MatchSquadForStage(st, inputs, roster, SquadMatchQuery{
-			Difficulty: q.Difficulty,
-			MaxSquad:   q.MaxSquad,
-			SpeedScale: q.SpeedScale,
+			directDefense: q.directDefense,
+			Difficulty:    q.Difficulty,
+			MaxSquad:      q.MaxSquad,
+			SpeedScale:    q.SpeedScale,
 		}); merr == nil && len(matched.Operators) > 0 {
 			q.Operators = matched.Operators
 			if openerPolicy == OpenerAuto {
@@ -695,7 +705,7 @@ func SolveWithProgress(level, path string, q SolveQuery, notify func(progress.Sn
 	allyPool := buildAllyCoveragePool(st, q, roster, roles, baseCands)
 	leakIdx := buildLeakRouteIndex(st, inputs, q, roster, roles, baseCands)
 	baseCands = injectEarlyThreatInterceptCandidates(st, inputs, baseCands, roles, leakIdx)
-	respawnByOp := loadOpRespawnTimes(baseCands)
+	respawnByOp := loadOpRespawnTimes(baseCands, roster)
 	baseCands = rescoreCandidatesWithSkillRange(st, inputs, q.SpeedScale, baseCands, roles)
 	altSkills := buildAltSkillsByOp(baseCands, q, roster)
 	if _, rawStage, rerr := inputs.stageData(); rerr == nil && len(rawStage) > 0 {
@@ -859,8 +869,8 @@ func SolveWithProgress(level, path string, q SolveQuery, notify func(progress.Sn
 			Who: who, States: len(states)}
 		out.Steps = append(out.Steps, step)
 		out.Depth = depth
-		// Spend the next layer on targeted intercepts once every lane holds.
-		if depth >= minOps && best.v.TimedOut && best.v.Leaks == 0 && best.v.Life == maxLife && len(best.v.RemnantPositions) > 0 && starsOf(best.v) < 3 {
+		// Spend the next layer on targeted intercepts only when genuinely close to clearing.
+		if shouldBreakBeamForRemnantFinisher(depth, minOps, maxOps, maxLife, best.v) {
 			break
 		}
 		if starsOf(best.v) == 3 && depth >= minOps {
@@ -879,6 +889,7 @@ func SolveWithProgress(level, path string, q SolveQuery, notify func(progress.Sn
 			}
 			out.OK = true
 			out.Plan = mustJSON(best.plan)
+			out.resultKey = rankOf(best.v)
 			out.Verdict = mustJSON(best.v)
 			out.Stars = 3
 			out.Depth = len(best.state)
@@ -928,6 +939,19 @@ func SolveWithProgress(level, path string, q SolveQuery, notify func(progress.Sn
 			}
 		}
 	}
+	// A retreat can help even if the scheduled return never executes.
+	// Replay the shorter plan before replacing the exported result.
+	if overall != nil && overall.plan != nil {
+		if p, ok := withoutLateReturns(*overall.plan, overall.v); ok {
+			if plan, v, _, err := evalPlanWithInputsContext(context.Background(), level, path, q, st, p, inputs); err == nil {
+				stats.Evaluated++
+				if rankOf(v) == overall.key && v.Elapsed == overall.v.Elapsed && v.Leaks == overall.v.Leaks && v.Deployed == len(p.Deploys) && len(v.CostDenied) == 0 && len(v.DeployRejected) == 0 && len(v.CivilianLosses) == 0 {
+					overall.plan, overall.v = plan, v
+					out.Note = fmt.Sprintf("已回放核实，省去战斗结束后的再部署。%s", verdictLine(v, maxLife))
+				}
+			}
+		}
+	}
 	out.Evaluated = stats.Evaluated
 	out.Covered = stats
 	if overall == nil && stats.Incomplete > 0 {
@@ -937,6 +961,7 @@ func SolveWithProgress(level, path string, q SolveQuery, notify func(progress.Sn
 	}
 	if overall != nil {
 		out.Plan = mustJSON(overall.plan)
+		out.resultKey = overall.key
 		out.Verdict = mustJSON(overall.v)
 		out.Stars = starsOf(overall.v)
 		if out.Note == "" {
@@ -944,5 +969,74 @@ func SolveWithProgress(level, path string, q SolveQuery, notify func(progress.Sn
 				maxOps, len(overall.state), verdictLine(overall.v, maxLife))
 		}
 	}
+	// When the first squad collapses or leaks repeatedly, try one
+	// independent lineup using skill descriptions and immediate blockers.
+	// Keep explicit budgets and manually selected squads single-pass.
+	if _, matched := out.Params["matched_squad"]; matched && !q.directDefense && q.MaxWallSec == 0 && maxOps >= 8 && overall != nil && (!overall.v.Won || overall.v.Leaks > 1) {
+		remaining := beamWallBudget + lnsWallBudget - time.Since(started)
+		if remaining >= 30*time.Second {
+			emit("refining", "尝试另一套编队，降低对召唤阻挡和热门技能的依赖")
+			q.directDefense = true
+			q.AutoMatch = true
+			q.MaxWallSec = remaining.Seconds()
+			before := out.Evaluated
+			alt, err := SolveWithProgress(level, path, q, func(p progress.Snapshot) {
+				if notify == nil || p.Phase == "completed" || p.Phase == "failed" {
+					return
+				}
+				p.Evaluated += before
+				p.ElapsedSeconds = time.Since(started).Seconds()
+				p.Message = "备选编队 · " + p.Message
+				notify(p)
+			})
+			if err != nil {
+				out.Params["alternative_error"] = err.Error()
+			} else {
+				out = chooseSquadResult(out, alt)
+				snap.Evaluated = out.Evaluated
+				snap.BestStars = out.Stars
+				if out.Params["alternative_selected"] == true {
+					snap.BestLine = out.Note
+				}
+			}
+		}
+	}
 	return out, nil
+}
+
+func shouldBreakBeamForRemnantFinisher(depth, minOps, maxOps, maxLife int, v *Verdict) bool {
+	if v == nil || depth < minOps || !v.TimedOut || v.Leaks != 0 || v.Life != maxLife || len(v.RemnantPositions) == 0 || starsOf(v) >= 3 {
+		return false
+	}
+	if maxOps > 0 && depth >= maxOps-2 {
+		return true
+	}
+	return v.OperatorDeaths == 0 && v.clearableRemnants() <= 2
+}
+
+func chooseSquadResult(out, alt SolveOut) SolveOut {
+	selected := len(alt.Verdict) > 0 && alt.resultKey.better(out.resultKey)
+	if selected {
+		out, alt = alt, out
+		out.Note = "备选编队。" + out.Note
+	}
+	out.Params["alternative_selected"] = selected
+	out.Params["other_evaluated"] = alt.Evaluated
+	out.Evaluated += alt.Evaluated
+	out.Covered.Evaluated += alt.Covered.Evaluated
+	out.Covered.StatesBuilt += alt.Covered.StatesBuilt
+	out.Covered.Canceled += alt.Covered.Canceled
+	out.Covered.Discarded += alt.Covered.Discarded
+	out.Covered.Stars3 += alt.Covered.Stars3
+	out.Covered.PlanInvalid += alt.Covered.PlanInvalid
+	out.Covered.SpecFailed += alt.Covered.SpecFailed
+	out.Covered.SimFailed += alt.Covered.SimFailed
+	out.Covered.DedupeHit += alt.Covered.DedupeHit
+	out.Covered.Incomplete += alt.Covered.Incomplete
+	out.Covered.Placeholders = mechanisms.Merge(out.Covered.Placeholders, alt.Covered.Placeholders)
+	out.Placeholders = out.Covered.Placeholders
+	if out.Covered.FirstError == "" {
+		out.Covered.FirstError = alt.Covered.FirstError
+	}
+	return out
 }

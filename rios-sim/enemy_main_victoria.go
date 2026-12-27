@@ -43,6 +43,9 @@ type victoriaGunCtrlSpec struct {
 }
 
 type mainVictoriaConfig struct {
+	Bombs       *heroBombConfig       `json:"hero_bomb,omitempty"`
+	Wdslm       *wdslmConfig          `json:"wdslm,omitempty"`
+	H11         *h11Config            `json:"h11_4,omitempty"`
 	Enabled     bool                  `json:"enabled"`
 	Chapter     int                   `json:"chapter"`
 	StageCode   string                `json:"stage_code,omitempty"`
@@ -146,6 +149,36 @@ func buildMainVictoriaMechSpec(st *Stage, raw map[string]json.RawMessage, diffic
 		Chapter:   ch,
 		StageCode: st.Code,
 		HardMode:  hard,
+	}
+	if st.Code == "H11-4" {
+		h11, err := buildH11Config(st, raw)
+		if err != nil {
+			return err
+		}
+		cfg.H11 = h11
+	}
+	if (ch == 12 || ch == 11 && cfg.H11 == nil) && len(raw["enemyDbRefs"]) > 0 {
+		var refs []victoriaRef
+		if err := json.Unmarshal(raw["enemyDbRefs"], &refs); err != nil {
+			return err
+		}
+		for _, ref := range refs {
+			if ref.ID != steamKnightID && ref.ID != wdslmID {
+				continue
+			}
+			lib, err := LoadEnemyLibrary()
+			if err != nil {
+				return err
+			}
+			if ref.ID == steamKnightID {
+				cfg.Bombs, err = buildHeroBombConfig(ref, lib)
+			} else {
+				cfg.Wdslm, err = buildWdslmConfig(st, ref, refs, lib)
+			}
+			if err != nil {
+				return err
+			}
+		}
 	}
 	if ch == 12 {
 		cfg.InitMaxCost = 20
@@ -307,6 +340,7 @@ type victoriaEnemyState struct {
 	// Ch 12 sightSystem / spy / wdslm
 	Unrevealed       bool
 	CivilianEscorted bool
+	HardSummoned     bool
 	HalfHP1Triggered bool
 	HalfHP2Triggered bool
 	SyncAtkCD        float64
@@ -314,6 +348,7 @@ type victoriaEnemyState struct {
 	IsWdslmFragment  bool
 
 	// Ch 11 stmkgt
+	Knight          *steamKnightRuntime
 	BornWeak        bool
 	BoostCD         float64
 	BoostActive     bool
@@ -321,6 +356,7 @@ type victoriaEnemyState struct {
 	BoostPermanent  bool
 	ZantetsuSP      int
 	HeroBombing     bool
+	Bomb            *steamKnightRuntime
 	HeroBombAimRem  float64
 	HeroBombNextThr float64 // P1: 0.50; P2: 0.70 -> 0.40 -> 0.10
 
@@ -737,16 +773,24 @@ func (mainVictoriaBattleHook) OnEnemyInit(e *enemy) {
 
 	// ---- Ch 11 ----
 	case strings.HasPrefix(id, "enemy_1533_stmkgt") || strings.HasPrefix(id, "enemy_1534_stmkgt"):
+		if cs.Cfg.H11 != nil && id == steamKnightID {
+			setEnemyActState(e, mainVictoriaID, newSteamKnight(e, cs.Cfg.H11.Knight))
+			return
+		}
+		var bomb *steamKnightRuntime
+		if id == steamKnightID && cs.Cfg.Bombs != nil {
+			bomb = &steamKnightRuntime{cfg: steamKnightConfig{heroBombConfig: *cs.Cfg.Bombs, Threshold: [2]float64{0.5, 0.3}}, originalUnblockable: e.spec.Unblockable, originalUntargetable: e.targetFree&tfUntargetable != 0, palsyImmune: e.palsy.immune}
+		}
 		boostInit := 25.0
 		if cs.Cfg.HardMode {
 			boostInit = 40.0
 		}
 		setEnemyActState(e, mainVictoriaID, &victoriaEnemyState{
-			Kind:            "stmkgt",
-			IsP2:            strings.HasPrefix(id, "enemy_1534_stmkgt"),
-			Phase:           1,
-			BornWeak:        true,
-			BoostCD:         boostInit,
+			Kind:     "stmkgt",
+			IsP2:     strings.HasPrefix(id, "enemy_1534_stmkgt"),
+			Phase:    1,
+			BornWeak: true,
+			BoostCD:  boostInit, Bomb: bomb,
 			HeroBombNextThr: 0.50,
 		})
 	case strings.HasPrefix(id, "enemy_1276_telex"):
@@ -911,6 +955,17 @@ func (mainVictoriaBattleHook) EnemyMoveSpeedMul(e *enemy) float64 {
 	case "bmbcar":
 		return 1.0 + math.Min(2.0, st.BmbSP*0.05)
 	case "stmkgt":
+		if k := st.Knight; k != nil {
+			switch {
+			case st.BornWeak:
+				return 1 + k.cfg.WeakSpeed
+			case st.BoostPermanent:
+				return 1 + k.cfg.RebornSpeed
+			case st.BoostActive:
+				return 1 + k.cfg.BoostSpeed
+			}
+			return 1
+		}
 		base := e.spec.MoveSpeed
 		if base <= 0 {
 			base = 0.7
@@ -932,6 +987,17 @@ func (mainVictoriaBattleHook) EnemyAspdDelta(e *enemy) float64 {
 	}
 	switch st.Kind {
 	case "stmkgt":
+		if k := st.Knight; k != nil {
+			switch {
+			case st.BornWeak:
+				return k.cfg.WeakASPD
+			case st.BoostPermanent:
+				return k.cfg.RebornASPD
+			case st.BoostActive:
+				return k.cfg.BoostASPD
+			}
+			return 0
+		}
 		if st.BornWeak {
 			return -50.0
 		}
@@ -982,6 +1048,9 @@ func (mainVictoriaBattleHook) EnemyStatDeltas(e *enemy) (atkDelta, defDelta, res
 		}
 	case "stmkgt":
 		if st.Phase == 2 {
+			if k := st.Knight; k != nil {
+				return 0, k.cfg.DefDelta, k.cfg.ResDelta, 0
+			}
 			if e.sim != nil {
 				if cs, ok := getCtxActState[victoriaCtxState](e.sim, mainVictoriaID); ok && cs.Cfg.HardMode {
 					defDelta = -2000
@@ -1002,7 +1071,7 @@ func (mainVictoriaBattleHook) EnemyCanTargetOperator(e *enemy, op *operator) boo
 	if !ok {
 		return true
 	}
-	if st.Unrevealed {
+	if st.Unrevealed || (st.Knight != nil && e.routePaused) {
 		return false
 	}
 	if st.Kind == "mandra" && st.Phase == 1 {
@@ -1024,6 +1093,9 @@ func (mainVictoriaBattleHook) OnEnemyAttack(e *enemy, op *operator, ops []*opera
 	if hasSt {
 		switch st.Kind {
 		case "stmkgt":
+			if st.Knight != nil {
+				return st.Knight.attack(e, st, op, t)
+			}
 			// 斩铁剑 (Zantetsuken): spCost=4 on attack -> 3-hit 125% ATK physical burst
 			st.ZantetsuSP++
 			if st.ZantetsuSP >= 4 {
@@ -1135,7 +1207,14 @@ func (mainVictoriaBattleHook) FilterEnemyDamage(e *enemy, amount float64, src *o
 
 	// Ch 11 stmkgt Boost 30% DR
 	if st.Kind == "stmkgt" && (st.BoostActive || st.BoostPermanent) {
-		amount *= 0.70
+		resistance := 0.30
+		if k := st.Knight; k != nil {
+			resistance = k.cfg.BoostResistance
+			if st.BoostPermanent {
+				resistance = k.cfg.RebornResistance
+			}
+		}
+		amount *= 1 - resistance
 	}
 
 	// 致命伤害拦截（转阶段 / 血泉）
@@ -1160,19 +1239,56 @@ func (mainVictoriaBattleHook) FilterEnemyDamage(e *enemy, amount float64, src *o
 				return 0
 			}
 		case "wdslm":
-			if st.Phase == 1 && !st.IsWdslmFragment {
-				// P1 第一次死亡 -> 30s 重生 -> P2 (5s 无敌)
-				st.Phase = 2
-				st.Reborn = true
-				st.RebornEl = 0
-				st.RebornDu = 30.0
-				e.hp = 1
-				e.invincible = true
-				releaseEnemyBlock(e)
+			if st.Phase == 1 {
+				// P1 第一次死亡 -> 本体与全部同构碎片同步进入 30s 重生 -> P2 (5s 无敌)
+				enterReborn := func(u *enemy, ust *victoriaEnemyState) {
+					ust.Phase = 2
+					ust.Reborn = true
+					ust.RebornEl = 0
+					ust.RebornDu = 30.0
+					u.hp = 1
+					u.invincible = true
+					releaseEnemyBlock(u)
+				}
+				enterReborn(e, st)
+				if e.sim != nil && e.sim.enemies != nil {
+					for _, other := range *e.sim.enemies {
+						if other == nil || other == e || !other.alive() {
+							continue
+						}
+						if ost, ok := getEnemyActState[victoriaEnemyState](other, mainVictoriaID); ok && ost.Kind == "wdslm" && !ost.Reborn {
+							enterReborn(other, ost)
+						}
+					}
+				}
 				return 0
+			}
+			// P2 最终击倒：同步击倒共享生命值的全部同构碎片与本体
+			if e.sim != nil && e.sim.enemies != nil {
+				for _, other := range *e.sim.enemies {
+					if other == nil || other == e || !other.alive() {
+						continue
+					}
+					if ost, ok := getEnemyActState[victoriaEnemyState](other, mainVictoriaID); ok && ost.Kind == "wdslm" {
+						other.hp = 0
+						other.invincible = false
+						releaseEnemyBlock(other)
+						if other.deathTime < 0 {
+							other.deathTime = t
+							if e.sim.verdict != nil {
+								e.sim.verdict.Kills++
+								e.sim.verdict.Events = append(e.sim.verdict.Events, Event{T: t, Kind: "kill", Who: other.spec.Name})
+							}
+						}
+					}
+				}
 			}
 		case "stmkgt":
 			if st.Phase == 1 {
+				if st.Knight != nil {
+					st.Knight.rebirth(e, st, t)
+					return 0
+				}
 				// P1 -> P2: 8s 重生 (100% HP) + 15s 无敌 + 永久 Boost + DEF-1500/2000, RES-40
 				st.Phase = 2
 				st.Reborn = true
@@ -1290,6 +1406,9 @@ func (mainVictoriaBattleHook) OnEnemyDamagedTyped(e *enemy, dealt float64, dmgTy
 			e.invincibleUntil = math.Max(e.invincibleUntil, t+2.0)
 			victoriaSpawnWdslmFragment(e.sim, e, t)
 		}
+		if c := cs.Cfg.Wdslm; c != nil && c.Hard != nil {
+			c.trySummon(e, st, t)
+		}
 		// P2 <= 50% HP: halfHPSummon -> 20s 无敌 + 标记 1 名干员（15s 后强制撤退）
 		if st.Phase == 2 && !st.IsWdslmFragment && !st.HalfHP2Triggered && e.spec.HP > 0 && e.hp <= e.spec.HP*0.50 {
 			st.HalfHP2Triggered = true
@@ -1306,7 +1425,15 @@ func (mainVictoriaBattleHook) OnEnemyDamagedTyped(e *enemy, dealt float64, dmgTy
 
 	case "stmkgt":
 		// HeroBomb: P1 每损失 50% HP；P2 每损失 30% HP (70%, 40%, 10%)
-		if !st.HeroBombing && !st.Reborn && e.spec.HP > 0 && st.HeroBombNextThr > 0 && e.hp <= e.spec.HP*st.HeroBombNextThr {
+		if e.alive() && !e.leaked && !st.HeroBombing && !st.Reborn && e.spec.HP > 0 && st.HeroBombNextThr > 0 && e.hp <= e.spec.HP*st.HeroBombNextThr {
+			if st.Knight != nil {
+				st.Knight.ascend(e, st, t)
+				return
+			}
+			if st.Bomb != nil {
+				st.Bomb.ascend(e, st, t)
+				return
+			}
 			st.HeroBombing = true
 			st.HeroBombAimRem = 8.0
 			e.invincible = true
@@ -1446,7 +1573,9 @@ func (mainVictoriaBattleHook) TickEnemies(ctx *simCtx, dt, t float64) {
 		}
 	}
 	// Ch 11 trap_086_larva 污染侵蚀 (近战 50/s、远程 25/s 真实伤害，突袭/磨难翻倍)
-	if len(cs.Cfg.Larvas) > 0 && ctx.ops != nil {
+	if ctx.h11 != nil {
+		ctx.h11.tickLarvas(ctx, dt, t)
+	} else if len(cs.Cfg.Larvas) > 0 && ctx.ops != nil {
 		mul := 1.0
 		if cs.Cfg.HardMode {
 			mul = 2.0
@@ -1759,7 +1888,11 @@ func tickVictoriaWdslm(ctx *simCtx, cs *victoriaCtxState, e *enemy, st *victoria
 			if target := victoriaPickTargetOp(ctx, e.position, 0, false); target != nil && ctx.ops != nil {
 				for _, op := range *ctx.ops {
 					if op != nil && op.alive() && victoriaSameOrCross(op.cell, target.cell) {
-						victoriaApplyOpDamage(cs, op, 375, "ARTS")
+						damage := 375.0 // legacy hand-written specs without enemyDbRefs
+						if cs.Cfg.Wdslm != nil {
+							damage = cs.Cfg.Wdslm.Fixed
+						}
+						victoriaApplyOpDamage(cs, op, damage, "ARTS")
 					}
 				}
 			}
@@ -1767,7 +1900,25 @@ func tickVictoriaWdslm(ctx *simCtx, cs *victoriaCtxState, e *enemy, st *victoria
 	}
 }
 
+// H11-4 has no wave timeout. The knight stops holding the wave on its first defeat.
+func steamWaveCleared(enemies []*enemy) bool {
+	for _, e := range enemies {
+		if e == nil || !e.alive() || e.leaked || e.spec.EnemyID == larvaID || e.spec.EnemyID == victoriaCh11Nhapos {
+			continue
+		}
+		if st, ok := getEnemyActState[victoriaEnemyState](e, mainVictoriaID); ok && st.Kind == "stmkgt" && st.Phase == 2 {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
 func tickVictoriaStmkgt(ctx *simCtx, cs *victoriaCtxState, e *enemy, st *victoriaEnemyState, dt, t float64) {
+	if st.Knight != nil {
+		st.Knight.tick(ctx, e, st, t)
+		return
+	}
 	// P1 -> P2 重生 (8s)
 	if st.Reborn {
 		st.RebornEl += dt
@@ -1780,6 +1931,11 @@ func tickVictoriaStmkgt(ctx *simCtx, cs *victoriaCtxState, e *enemy, st *victori
 			st.BoostPermanent = true
 			st.BoostActive = true
 			// P2 入场立刻触发 HeroBomb，后续每损失 30% HP (70%, 40%, 10%)
+			if st.Bomb != nil {
+				steamEvent(ctx, t, "stmkgt_p2_enter", e.spec.Name)
+				st.Bomb.ascend(e, st, t)
+				return
+			}
 			st.HeroBombing = true
 			st.HeroBombAimRem = 8.0
 			st.HeroBombNextThr = 0.70
@@ -1795,6 +1951,10 @@ func tickVictoriaStmkgt(ctx *simCtx, cs *victoriaCtxState, e *enemy, st *victori
 
 	// HeroBomb 升空瞄准 8s -> 3x3 轰炸（至多 8 击，P1 50% / P2 40% ATK 法伤）
 	if st.HeroBombing {
+		if st.Bomb != nil {
+			st.Bomb.tickBomb(ctx, e, st, t)
+			return
+		}
 		st.HeroBombAimRem -= dt
 		if st.HeroBombAimRem <= 0 {
 			st.HeroBombing = false

@@ -8,11 +8,11 @@ import (
 // Sbell2RuntimeConfig 将圣聆初雪的所有机制黑板键映射为强类型配置。
 type Sbell2RuntimeConfig struct {
 	// 子职业特性
-	TraitDef              float64 `json:"trait_def"`               // def: 2.0 (未开启技能时 DEF +200%)
-	TraitMagicResistance  float64 `json:"trait_magic_resistance"`  // magic_resistance: 20.0 (未开启技能时 RES +20)
+	TraitDef             float64 `json:"trait_def"`              // def: 2.0 (未开启技能时 DEF +200%)
+	TraitMagicResistance float64 `json:"trait_magic_resistance"` // magic_resistance: 20.0 (未开启技能时 RES +20)
 
 	// Y 模组特性强化
-	TraitDamageScale      float64 `json:"trait_damage_scale"`      // 0.03 (每多1个敌人提升 3% 伤害)
+	TraitDamageScale      float64 `json:"trait_damage_scale"`        // 0.03 (每多1个敌人提升 3% 伤害)
 	TraitMaxValidStackCnt int     `json:"trait_max_valid_stack_cnt"` // 5 (最多叠加 5 层)
 
 	// 第一天赋【无垠的雪景】
@@ -46,19 +46,19 @@ type Sbell2RuntimeConfig struct {
 	S1TrigCnt  int     `json:"s1_trig_cnt"`  // 积雪向前扩散格数 (5)
 
 	// 技能二【霜涛覆岭】
-	S2AtkScaleS2        float64 `json:"s2_atk_scale_s2"`         // 攻击伤害倍率 (3.5 ~ 3.8)
-	S2TalentCold        float64 `json:"s2_talent_cold"`          // 离雪寒冷 (5.0)
+	S2AtkScaleS2         float64 `json:"s2_atk_scale_s2"`          // 攻击伤害倍率 (3.5 ~ 3.8)
+	S2TalentCold         float64 `json:"s2_talent_cold"`           // 离雪寒冷 (5.0)
 	S2TalentS2MagicScale float64 `json:"s2_talent_s2_magic_scale"` // 积雪上每秒受到法伤倍率 (0.2)
-	S2MaxCastTileCount  int     `json:"s2_max_cast_tile_count"`  // 积雪扩散上限 (20)
-	S2TokenKeyFreeze    bool    `json:"s2_token_key_freeze"`     // 满 5 层冻结 (talent@token_key)
+	S2MaxCastTileCount   int     `json:"s2_max_cast_tile_count"`   // 积雪扩散上限 (20)
+	S2TokenKey           string  `json:"s2_token_key"`
 
 	// 技能三【群山俯首】
-	S3Atk                     float64 `json:"s3_atk"`                       // 攻击力加成 (0.7 ~ 1.0)
-	S3AttackSpeed             float64 `json:"s3_attack_speed"`             // 攻速加成 (30.0)
+	S3Atk                       float64 `json:"s3_atk"`                          // 攻击力加成 (0.7 ~ 1.0)
+	S3AttackSpeed               float64 `json:"s3_attack_speed"`                 // 攻速加成 (30.0)
 	S3MagicResistPenetrateFixed float64 `json:"s3_magic_resist_penetrate_fixed"` // 法抗穿透 (10.0)
-	S3AttractTime             float64 `json:"s3_attract_time"`             // 诱导吸引持续时间 (10.0)
-	S3AtkScaleS3              float64 `json:"s3_atk_scale_s3"`              // 攻击伤害倍率 (2.1 ~ 2.6)
-	S3Interval                float64 `json:"s3_interval"`                  // 积雪生成加速间隔 (1.5)
+	S3AttractTime               float64 `json:"s3_attract_time"`                 // 诱导吸引持续时间 (10.0)
+	S3AtkScaleS3                float64 `json:"s3_atk_scale_s3"`                 // 攻击伤害倍率 (2.1 ~ 2.6)
+	S3Interval                  float64 `json:"s3_interval"`                     // 积雪生成加速间隔 (1.5)
 
 	// 键审计
 	ConsumedKeys []string `json:"consumed_keys"`
@@ -190,14 +190,14 @@ func decodeSbell2RuntimeConfig(s *Sbell2SourceSpec) (*Sbell2RuntimeConfig, error
 
 	// 3. 技能解析
 	var skRaw struct {
-		SkillType  string          `json:"skillType"`
-		SPData     struct {
-			SPType    string `json:"spType"`
-			LevelUpCost int  `json:"levelUpCost"`
-			MaxChargeTime int `json:"maxChargeTime"`
-			SPCost    int    `json:"spCost"`
-			InitSP    int    `json:"initSp"`
-			Increment float64 `json:"increment"`
+		SkillType string `json:"skillType"`
+		SPData    struct {
+			SPType        string  `json:"spType"`
+			LevelUpCost   int     `json:"levelUpCost"`
+			MaxChargeTime int     `json:"maxChargeTime"`
+			SPCost        int     `json:"spCost"`
+			InitSP        int     `json:"initSp"`
+			Increment     float64 `json:"increment"`
 		} `json:"spData"`
 		Duration   float64         `json:"duration"`
 		RangeID    string          `json:"rangeId"`
@@ -214,7 +214,10 @@ func decodeSbell2RuntimeConfig(s *Sbell2SourceSpec) (*Sbell2RuntimeConfig, error
 	cfg.Duration = skRaw.Duration
 	cfg.SkillRangeID = skRaw.RangeID
 
-	nums, _, _ := parseRawBlackboard(skRaw.Blackboard)
+	nums, strs, err := parseRawBlackboard(skRaw.Blackboard)
+	if err != nil {
+		return nil, err
+	}
 	for k, v := range nums {
 		switch k {
 		// S1 键
@@ -245,7 +248,7 @@ func decodeSbell2RuntimeConfig(s *Sbell2SourceSpec) (*Sbell2RuntimeConfig, error
 			cfg.S2MaxCastTileCount = int(v)
 			consumed["skill.talent@max_cast_tile_count"] = true
 		case "talent@token_key":
-			cfg.S2TokenKeyFreeze = true
+			cfg.S2TokenKey = strs[k]
 			consumed["skill.talent@token_key"] = true
 
 		// S3 键

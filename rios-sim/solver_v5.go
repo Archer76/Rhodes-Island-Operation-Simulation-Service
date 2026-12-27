@@ -1057,7 +1057,7 @@ func expandDepthStatesV5(
 		priorityStates = append(priorityStates, next)
 	}
 
-	for _, seedWrap := range seeds {
+	for si, seedWrap := range seeds {
 		seed := seedWrap.state
 		usedOp := make(map[string]bool, len(seed))
 		usedPos := make(map[[2]int]bool, len(seed))
@@ -1066,6 +1066,22 @@ func expandDepthStatesV5(
 			usedPos[c.Position] = true
 		}
 
+		// In low-cap stages the tail often lands after the first leak.
+		// Preserve the opener but give a ranged carry a turn before that
+		// tail. Only expand the leading seed to bound the extra branching.
+		if si == 0 && leakIdx != nil && leakIdx.initialMaxCost > 0 && leakIdx.initialMaxCost <= 35 && len(seed) > 1 && seedWrap.v != nil {
+			leak, _ := firstLeakInfo(seedWrap.v)
+			last := seed[len(seed)-1]
+			if leak > 0 && extractVerdictFacts(seedWrap.v).deployTime[last.Operator] > leak && !roles[last.Operator].IsMelee {
+				for _, c := range baseCands {
+					if usedOp[c.Operator] || usedPos[c.Position] || roles[c.Operator].IsMelee {
+						continue
+					}
+					next := append([]CandidateRow(nil), seed[:len(seed)-1]...)
+					pushState(append(next, c, last))
+				}
+			}
+		}
 		// 1) 阵亡驱动医疗/保活位前插到首位阵亡干员之前
 		if allyPool != nil {
 			if deathIdx := firstDeathOpIndex(seedWrap); deathIdx >= 0 {
@@ -2319,6 +2335,18 @@ func (b *lnsBatch) add(quota int, candidates []tacticalCandidate) {
 		if len(c.state) < b.minOps || len(c.state) > b.maxOps || c.plan.Validate() != nil {
 			continue
 		}
+		seenRetreat := map[core.RetreatOrder]bool{}
+		duplicate := false
+		for _, rt := range c.plan.Retreats {
+			if seenRetreat[rt] {
+				duplicate = true
+				break
+			}
+			seenRetreat[rt] = true
+		}
+		if duplicate {
+			continue
+		}
 		sig := planCacheSignature(c.plan)
 		if sig == "" || b.seen[sig] {
 			continue
@@ -2337,25 +2365,54 @@ func (pool *lnsBatch) addSeed(st *Stage, sd scoredState, baseCands, fallbackCand
 	if small {
 		q = lnsQuotas{finisher: 3, intercept: 4, order: 2, swap: 4, opt: 4, burst: 2, fastDrop: 2, save: 1, skill: 2, tactical: 2}
 	}
+	// Give every applicable repair one validated plan before filling quotas.
+	type group struct {
+		quota int
+		plans []tacticalCandidate
+	}
+	var groups []group
+	queue := func(q int, plans []tacticalCandidate) {
+		if len(plans) > 0 {
+			groups = append(groups, group{q, plans})
+		}
+	}
+	queue(2, releaseEscorts(sd))
 	// Generate beyond each allocation so a previously evaluated prefix
 	// doesn't spend the quota. Only validated, novel plans consume slots.
 	if sd.v != nil && sd.v.TimedOut && sd.v.Life > 0 && sd.v.clearableRemnants() > 0 && len(sd.state) < pool.maxOps {
-		pool.add(q.finisher, buildRemnantFinisherCandidates(st, sd, baseCands, roles, roster, pool.limit))
+		queue(q.finisher, buildRemnantFinisherCandidates(st, sd, baseCands, roles, roster, pool.limit))
 	}
 	if len(sd.state) < pool.maxOps {
-		pool.add(q.save, buildMedicRescueCandidates(st, sd, allyPool, roles, roster))
+		queue(q.save, buildMedicRescueCandidates(st, sd, allyPool, roles, roster))
 	}
 	if sd.v != nil && sd.v.Leaks > 0 {
-		pool.add(q.intercept, buildLeakInterceptAndMedicCandidates(st, sd, roles, allyPool, leakIdx, roster, pool.maxOps, pool.limit))
+		queue(q.intercept*2, reserveFire(sd, leakIdx, roster, pool.maxOps))
+		queue(q.order, frontVanguards(st, sd, baseCands, roles, roster, pool.maxOps))
+		queue(q.fastDrop*2, gapDrops(sd, leakIdx, respawnByOp, roles, pool.limit))
+		queue(q.fastDrop, routeReturns(sd, roles, leakIdx, respawnByOp, pool.limit))
+		if len(sd.v.LeakPaths) > 0 {
+			queue(q.burst, pairedFire(st, sd, roles, leakIdx, roster, pool.maxOps, pool.limit))
+		}
+		queue(q.intercept, buildLeakInterceptAndMedicCandidates(st, sd, roles, allyPool, leakIdx, roster, pool.maxOps, pool.limit))
 	}
-	pool.add(q.order, buildOrderSwapCandidates(st, sd, roles, roster, pool.limit))
-	pool.add(q.swap, buildOpAndSkillSwapCandidates(st, sd, baseCands, roles, altSkills, allyPool, leakIdx, roster, pool.limit))
-	pool.add(q.opt, buildOneOptLNSCandidates(st, sd, baseCands, fallbackCands, roles, altSkills, allyPool, leakIdx, roster, pool.limit))
-	pool.add(q.burst, buildCoordinatedBurstAndHealSkillCandidates(st, sd, roles, roster, pool.limit))
-	pool.add(q.fastDrop, buildLeakRouteFastDropCandidates(st, sd, roles, leakIdx, respawnByOp, roster, pool.maxOps, pool.limit))
-	pool.add(q.save, buildCrisisRetreatSaveCandidates(st, sd, roles, allyPool, respawnByOp, roster, pool.limit))
-	pool.add(q.skill, buildManualSkillTimingCandidates(st, sd, roles, roster, pool.limit))
-	pool.add(q.tactical, buildTacticalRefinements(st, sd, baseCands, fallbackCands, roles, respawnByOp, roster, pool.limit))
+	queue(q.order, buildOrderSwapCandidates(st, sd, roles, roster, pool.limit))
+	queue(q.swap, buildOpAndSkillSwapCandidates(st, sd, baseCands, roles, altSkills, allyPool, leakIdx, roster, pool.limit))
+	queue(q.opt, buildOneOptLNSCandidates(st, sd, baseCands, fallbackCands, roles, altSkills, allyPool, leakIdx, roster, pool.limit))
+	queue(q.burst, buildCoordinatedBurstAndHealSkillCandidates(st, sd, roles, roster, pool.limit))
+	queue(q.fastDrop, buildLeakRouteFastDropCandidates(st, sd, roles, leakIdx, respawnByOp, roster, pool.maxOps, pool.limit))
+	queue(q.save, buildCrisisRetreatSaveCandidates(st, sd, roles, allyPool, respawnByOp, roster, pool.limit))
+	queue(q.skill, buildManualSkillTimingCandidates(st, sd, roles, roster, pool.limit))
+	queue(q.tactical, buildTacticalRefinements(st, sd, baseCands, fallbackCands, roles, respawnByOp, roster, pool.limit))
+
+	for i, g := range groups {
+		before := len(pool.items)
+		pool.add(1, g.plans)
+		groups[i].quota -= len(pool.items) - before
+	}
+	for _, g := range groups {
+		pool.add(g.quota, g.plans)
+	}
+
 }
 
 // refineWithV5LNS 执行最多 3 轮递增局部邻域搜索（顺序重排 + 1-opt 换位/拦截/换技 + 手动技能轴 + 撤退再部署）。
@@ -2465,11 +2522,24 @@ func refineWithV5LNSWithBudget(
 			// newly discovered endgame one bounded pass, independent of depth.
 			pool.add(4, buildRemnantFinisherCandidates(st, best, baseCands, roles, roster, pool.limit))
 		} else {
+			reserved := false
 			for idx, sd := range curSeeds {
 				if len(pool.items) >= maxPerRound {
 					break
 				}
+				// Reserve a few slots for the alternate seed. Return unused slots
+				// to the primary seed without marking unevaluated plans as seen.
+				if idx == 0 && len(curSeeds) > 1 {
+					pool.limit = maxPerRound - maxPerRound/8
+				}
 				pool.addSeed(st, sd, baseCands, fallbackCands, roles, altSkills, allyPool, leakIdx, respawnByOp, roster, maxPerRound == slowPerRound || idx > 0)
+				if idx == 0 && len(pool.items) == pool.limit {
+					reserved = true
+				}
+				pool.limit = maxPerRound
+			}
+			if reserved && len(pool.items) < maxPerRound {
+				pool.addSeed(st, curSeeds[0], baseCands, fallbackCands, roles, altSkills, allyPool, leakIdx, respawnByOp, roster, maxPerRound == slowPerRound)
 			}
 		}
 		batch := pool.items
@@ -2547,6 +2617,11 @@ func refineWithV5LNSWithBudget(
 				continue
 			}
 			totalEvals++
+			// A failed timed order can incidentally improve the verdict.
+			// Do not select such a plan as a tactical improvement.
+			if len(r.v.CostDenied) > 0 || len(r.v.DeployRejected) > 0 {
+				continue
+			}
 			sc := scoredState{
 				key:   rankOf(r.v),
 				state: r.cand.state,

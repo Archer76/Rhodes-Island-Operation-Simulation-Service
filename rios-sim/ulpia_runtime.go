@@ -60,7 +60,7 @@ func ulpiaTalent1OnHit(op *operator, dealt float64, t float64, verdict *Verdict)
 	}
 
 	// 基础回复值判定：当前生命值百分比是否低于阈值 hp_ratio
-	// ⚠ 此时已经在 hurt 之后，op.hp 是扣减后的当前生命值
+	// PRTS 乌尔比安「本性的坚守」：在应用伤害前判定并治疗，包含被闪避或格挡的攻击。
 	maxHp := op.maxHP()
 	var baseHeal float64
 	if maxHp > 0 && (op.hp/maxHp) < cfg.Talent1HPRatio {

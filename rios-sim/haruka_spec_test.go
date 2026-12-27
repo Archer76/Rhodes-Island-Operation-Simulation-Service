@@ -131,12 +131,12 @@ func TestHarukaTalentsSkillsAndModule(t *testing.T) {
 		t.Fatalf("expected S3 BAT 1.6-0.6=1.0, got %.2f", bat)
 	}
 	rt3, _ := getOperatorState[HarukaRuntime](h3)
-	rt3.Bubbles[h3] = &harukaBubbleState{LastHP: h3.hp}
-	if dmg := (harukaHandler{}).ModifyIncomingDamage(h3, 1000); math.Abs(dmg-400) > 1e-6 {
+	rt3.Bubbles[h3] = &harukaBubbleState{GrantATK: h3.atk()}
+	if dmg := h3.takeWithMeta(1000, "MAGIC", nil, 0); math.Abs(dmg-400) > 1e-6 {
 		t.Fatalf("expected S3 60%% Shelter -> 400 dmg, got %.1f", dmg)
 	}
 	attacker := &enemy{spec: SpawnSpec{Name: "攻击怪", HP: 10000, RES: 0}, hp: 10000, position: [2]float64{2, 2}, deathTime: -1, rebornAt: -1}
-	(harukaHandler{}).OnEnemyAttackSegment(h3, attacker, "PHYSICAL", 500, []*operator{h3}, []*enemy{attacker}, 5.0, v)
+	h3.takeHit(500, "PHYSICAL", nil, 0, attacker, true)
 	if attacker.levitateTimer < 3.9 {
 		t.Fatalf("expected S3 4s Levitate on attacker, got %.2f", attacker.levitateTimer)
 	}

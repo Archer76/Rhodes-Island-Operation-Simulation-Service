@@ -73,7 +73,7 @@ type DeployOrder struct {
 	Elite       *int     `json:"elite"`
 	Level       *int     `json:"level"`
 	Potential   *int     `json:"potential"`
-	Trust       *int     `json:"trust"`
+	Trust       *float64 `json:"trust"`
 	Module      *string  `json:"module"`
 	ModuleLevel *int     `json:"module_level"`
 	Time        *float64 `json:"time"`
@@ -149,6 +149,16 @@ func pyIntOrNil(m map[string]json.RawMessage, key string) (*int, error) {
 }
 
 // pyFloatOrNil 复刻 `None if d.get(k) is None else float(d[k])`。
+// Skland stores display trust divided by two, so odd percentages have
+// a fractional component. Keep nil distinct from an explicit zero.
+func parseTrust(m map[string]json.RawMessage) (*float64, error) {
+	v, err := pyFloatOrNil(m, "trust")
+	if err == nil && v != nil && !(0 <= *v && *v <= 100) {
+		return nil, fmt.Errorf("信赖值 trust 须在 0–100 之间")
+	}
+	return v, err
+}
+
 func pyFloatOrNil(m map[string]json.RawMessage, key string) (*float64, error) {
 	raw, ok := m[key]
 	if !ok || strings.TrimSpace(string(raw)) == "null" {
@@ -351,7 +361,7 @@ func ParsePlanShape(obj map[string]json.RawMessage) (PlayPlan, error) {
 		if d.Potential, err = pyIntOrNil(m, "potential"); err != nil {
 			return plan, fmt.Errorf("%s 的%v", name, err)
 		}
-		if d.Trust, err = pyIntOrNil(m, "trust"); err != nil {
+		if d.Trust, err = parseTrust(m); err != nil {
 			return plan, fmt.Errorf("%s 的%v", name, err)
 		}
 		//: `module` 是**原样收下**：空串就是空串，**不是** None（与名册相反）。

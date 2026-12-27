@@ -414,6 +414,12 @@ func sampledExtraHealChain(bb map[string]any) bool {
 // policy by omitting the producer's placeholder list.
 func specMechanismGaps(spec *Spec) []mechanisms.Gap {
 	gaps := mechanisms.Merge(spec.Placeholders, countTimingGaps(spec))
+	if spec.Stage == "H11-4" {
+		var cfg mainVictoriaConfig
+		if err := json.Unmarshal(spec.MechConfig[mainVictoriaID], &cfg); err != nil || cfg.H11.missing() != "" {
+			gaps = append(gaps, mechanisms.Gap{ID: "victoria.h11_4.config", Status: "unimplemented", Source: "enemyDbRefs/predefines", Key: "h11_4", Reason: "H11-4 missing " + cfg.H11.missing()})
+		}
+	}
 	for _, reason := range spec.Unsupported {
 		gaps = mechanisms.Merge(gaps, []mechanisms.Gap{{ID: "spec.unsupported." + reason, Status: "unimplemented", Source: "spec", Key: "unsupported", RawValue: reason, Reason: reason}})
 	}

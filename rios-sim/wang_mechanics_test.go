@@ -386,13 +386,23 @@ func TestWangProductionS1DOTS2SlowS3AOEAndExitCleanup(t *testing.T) {
 		wing := &enemy{index: 2, hp: 50000, haste: 1.0, position: [2]float64{5, 2}, rebornAt: -1, spec: SpawnSpec{Name: "翼靶", HP: 50000, RES: 50, MoveSpeed: 1.0, Legs: []LegSpec{{Kind: "static"}}}}
 		t2 := 1.0
 		v2 := &Verdict{}
-		enemies2 := []*enemy{center, wing}
+		civilian := &enemy{hp: 1000, position: center.position, spec: SpawnSpec{EnemyID: act55EnemyUpeopl}}
+		spy := &enemy{hp: 1000, position: center.position, disguisedNeutral: true}
+		protected := []*enemy{civilian, spy}
+		wangSimTick([]*operator{op2}, protected, 0.1, t2, &spec2, v2)
+		if v2.DamageDealt != 0 || hasLiveEnemyAt(protected, [2]int{2, 2}, false) {
+			t.Fatal("neutral unit triggered or occupied a stone")
+		}
+		enemies2 := []*enemy{center, wing, civilian, spy}
 		sc2 := &simCtx{objs: &[]*operator{op2}, enemies: &enemies2, time: &t2, verdict: v2}
 		op2.sim = sc2
 		center.sim = sc2
 		wing.sim = sc2
 
 		wangSimTick([]*operator{op2}, enemies2, 0.1, t2, &spec2, v2)
+		if civilian.hp != 1000 || spy.hp != 1000 || civilian.wangSlows != nil || spy.wangSlows != nil {
+			t.Fatal("friendly or disguised unit hit by stone AoE")
+		}
 		wantS2, err := wangResolveMagicDamage(op2.atk(), op2.wangState.Skill.Config.DamageScale, 2, 0.15, 13, 50, 0)
 		if err != nil {
 			t.Fatal(err)

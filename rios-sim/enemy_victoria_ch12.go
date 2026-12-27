@@ -1,6 +1,8 @@
 package main
 
 import (
+	"encoding/json"
+	"fmt"
 	"math"
 )
 
@@ -253,6 +255,11 @@ func victoriaCh12RevealSpy(ctx *simCtx, e *enemy, st *victoriaCh12EnemyState, t 
 	}
 	st.SpyUnrevealed = false
 	st.SpyRevealed = true
+	if b := e.blockedBy; b != nil {
+		e.revealAt = t
+		e.revealCell = mrOpCell(b)
+		e.revealedBy = b.spec.Name
+	}
 	e.invincible = false
 	e.disguisedNeutral = false
 	switch {
@@ -994,4 +1001,108 @@ func (victoriaCh12BattleHook) TickEnemies(ctx *simCtx, dt, t float64) {
 			}
 		}
 	}
+}
+
+const wdslmID = "enemy_1542_wdslm"
+
+type wdslmConfig struct {
+	Fixed float64
+	Hard  *wdslmBranch
+}
+type wdslmBranch struct {
+	Threshold float64
+	Start     [2]int
+	Child     SpawnSpec
+}
+
+// P1SummonHLevel is independent of P1SummonStand. H12-1 explicitly
+// disables it, despite using the same enemy level as H12-3 and H12-4.
+func buildWdslmConfig(st *Stage, ref victoriaRef, refs []victoriaRef, lib *EnemyLibrary) (*wdslmConfig, error) {
+	es, err := lib.At(ref.ID, ref.Level)
+	if err != nil {
+		return nil, err
+	}
+	b := es.Clone().TalentBlackboard
+	for _, v := range ref.OverwrittenData.TalentBlackboard {
+		if v.ValueStr != "" {
+			b[v.Key] = v.ValueStr
+		} else {
+			b[v.Key] = v.Value
+		}
+	}
+	skills, err := h11Skills(es)
+	if err != nil {
+		return nil, err
+	}
+	cfg := &wdslmConfig{}
+	for _, s := range append(skills, ref.OverwrittenData.Skills...) {
+		if s.PrefabKey == "syncAttackWithSummon" {
+			for _, v := range s.Blackboard {
+				if v.Key != "fixedValueDamage" || v.ValueStr != "" {
+					return nil, fmt.Errorf("wdslm: invalid syncAttackWithSummon %s", v.Key)
+				}
+				cfg.Fixed = v.Value
+			}
+		}
+	}
+	if cfg.Fixed <= 0 {
+		return nil, fmt.Errorf("wdslm: invalid fixedValueDamage")
+	}
+	const prefix = "P1SummonHLevel."
+	mark, ok := toFloat(b[prefix+"hlevel_mark"])
+	if !ok || (mark != 0 && mark != 1) {
+		return nil, fmt.Errorf("wdslm: invalid hlevel_mark")
+	}
+	if mark == 0 {
+		return cfg, nil
+	}
+	branch, _ := b[prefix+"branch_id"].(string)
+	actions := st.Branches[branch]
+	idx, ok := toFloat(b[prefix+"action_index"])
+	threshold := bbFloat(b, prefix+"hp_ratio")
+	if !ok || idx != math.Trunc(idx) || idx < 0 || idx >= float64(len(actions)) || threshold <= 0 || threshold >= 1 {
+		return nil, fmt.Errorf("wdslm: invalid hard summon %s[%v]", branch, idx)
+	}
+	a := actions[int(idx)]
+	if a.EnemyKey != wdslmID+"_2" || a.Count != 1 || a.PreDelay != 0 || a.RouteIndex < 0 || a.RouteIndex >= len(st.ExtraRoutes) {
+		return nil, fmt.Errorf("wdslm: unsupported hard summon action %v", a)
+	}
+	for _, r := range refs {
+		if r.ID != a.EnemyKey {
+			continue
+		}
+		child, err := lib.At(r.ID, r.Level)
+		if err != nil {
+			return nil, err
+		}
+		muls := ParseRuneMuls(st.Runes, st.Difficulty)
+		child, _ = ApplyBBMuls(ApplyAttrMuls(child, muls), muls)
+		route := st.ExtraRoutes[a.RouteIndex]
+		h := &wdslmBranch{Threshold: threshold, Start: route.Start}
+		v := viewOf(child, r.ID, r.Level, st.LegsOf(route), nil, lib, false)
+		if err = json.Unmarshal(mustJSON(unitSpecOf(v, 0, nil)), &h.Child); err != nil {
+			return nil, err
+		}
+		cfg.Hard = h
+		return cfg, nil
+	}
+	return nil, fmt.Errorf("wdslm: missing %s", a.EnemyKey)
+}
+
+func (c *wdslmConfig) trySummon(e *enemy, st *victoriaEnemyState, t float64) {
+	h := c.Hard
+	if st.HardSummoned || st.Phase != 1 || e.spec.EnemyID != wdslmID || e.hp > e.spec.HP*h.Threshold || !e.alive() {
+		return
+	}
+	ctx := e.sim
+	st.HardSummoned = true
+	sp := h.Child
+	sp.Time = t
+	child := newEnemy(sp, ctx.nextEnemyIndex, [2]float64{float64(h.Start[0]), float64(h.Start[1])}, ctx)
+	ctx.nextEnemyIndex++
+	child.hp = e.hp
+	state, _ := getEnemyActState[victoriaEnemyState](child, mainVictoriaID)
+	state.IsWdslmFragment = true
+	*ctx.enemies = append(*ctx.enemies, child)
+	steamEvent(ctx, t, "wdslm_hard_summon", child.spec.Name)
 }

@@ -204,7 +204,7 @@ func roleOccupiedAt(ops []*operator, pos [2]int) bool {
 
 func hasLiveEnemyAt(enemies []*enemy, pos [2]int, groundOnly bool) bool {
 	for _, e := range enemies {
-		if e == nil || !e.alive() || e.leaked || e.offMap {
+		if e == nil || !e.alive() || e.leaked || e.offMap || e.isNeutralAlly() || e.disguisedNeutral {
 			continue
 		}
 		if groundOnly && e.spec.IsFlying {
@@ -560,7 +560,7 @@ func wangSimTick(ops []*operator, enemies []*enemy, dt, t float64, spec *Spec, v
 			}
 			var entering *enemy
 			for _, e := range enemies {
-				if e == nil || !e.alive() || e.leaked || e.offMap {
+				if e == nil || !e.alive() || e.leaked || e.offMap || e.isNeutralAlly() || e.disguisedNeutral {
 					continue
 				}
 				ex, ey := e.cell()
@@ -588,7 +588,7 @@ func wangSimTick(ops []*operator, enemies []*enemy, dt, t float64, spec *Spec, v
 				}
 				var targets []*enemy
 				for _, e := range enemies {
-					if e == nil || !e.alive() || e.leaked || e.offMap {
+					if e == nil || !e.alive() || e.leaked || e.offMap || e.isNeutralAlly() || e.disguisedNeutral {
 						continue
 					}
 					ex, ey := e.cell()

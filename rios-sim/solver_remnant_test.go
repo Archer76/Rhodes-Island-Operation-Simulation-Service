@@ -160,3 +160,29 @@ func TestLateRepairFinisherBudget(t *testing.T) {
 		t.Fatal("ignored remnant triggered extra pass")
 	}
 }
+
+func TestShouldBreakBeamForRemnantFinisher(t *testing.T) {
+	pos := []RemnantPosRecord{{Name: "a", Cell: [2]int{5, 5}}}
+	// Shallow stall with many remnants and deaths (e.g. H14-4 depth=3) must NOT break Beam Search.
+	shallowStall := &Verdict{
+		TimedOut: true, Leaks: 0, Life: 3, OperatorDeaths: 1,
+		RemnantPositions: pos,
+		Remnants:         [][2]any{{"a", false}, {"b", false}, {"c", false}, {"d", false}},
+	}
+	if shouldBreakBeamForRemnantFinisher(3, 0, 10, 3, shallowStall) {
+		t.Fatal("shallow stall with 4 remnants and 1 death should continue Beam Search")
+	}
+	// Clean near-clear (<=2 remnants, 0 deaths) SHOULD break for LNS finisher.
+	nearClear := &Verdict{
+		TimedOut: true, Leaks: 0, Life: 3, OperatorDeaths: 0,
+		RemnantPositions: pos,
+		Remnants:         [][2]any{{"a", false}, {"b", false}, {"static", true}},
+	}
+	if !shouldBreakBeamForRemnantFinisher(3, 0, 10, 3, nearClear) {
+		t.Fatal("clean 2-remnant timeout should hand off to LNS finisher")
+	}
+	// Near operator cap SHOULD break even with more remnants.
+	if !shouldBreakBeamForRemnantFinisher(8, 0, 10, 3, shallowStall) {
+		t.Fatal("near-cap timeout should hand off to LNS finisher")
+	}
+}

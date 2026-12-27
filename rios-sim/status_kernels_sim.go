@@ -76,7 +76,7 @@ func (e *enemy) hasAntiStealth() bool {
 // enemySelectableByOperator 判我方干员此刻能否选中该敌人（stealth.go 接线入口）。
 // 我方索敌者恒为地面行动方式（stealth.go:57）。被阻挡时无视隐匿/迷彩等限制。
 func enemySelectableByOperator(e *enemy, kind selectorKind) bool {
-	if e == nil || e.disguisedNeutral {
+	if e == nil || e.isNeutralAlly() || e.disguisedNeutral {
 		return false
 	}
 	blocked := e.blockedBy != nil && e.blockedBy.alive()

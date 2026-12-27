@@ -114,9 +114,8 @@ type victoriaCh11PollutedZone struct {
 
 // victoriaCh11BleedState 表示逐腐兽施加在干员身上的非致命法术流血状态。
 type victoriaCh11BleedState struct {
-	DPS    float64
-	Rem    float64
-	LastHP float64
+	DPS float64
+	Rem float64
 }
 
 type victoriaCh11EnemyState struct {
@@ -389,7 +388,7 @@ func victoriaCh11ComputeNhaposScale(ctx *simCtx, self *enemy) float64 {
 	processed := 0
 	if ctx.enemies != nil {
 		for _, other := range *ctx.enemies {
-			if other == nil || other == self {
+			if other == nil || other == self || (ctx.h11 != nil && other.index >= total) {
 				continue
 			}
 			if !other.alive() || other.leaked {
@@ -488,6 +487,8 @@ func (victoriaCh11BattleHook) OnEnemyInit(e *enemy) {
 	id := e.spec.EnemyID
 
 	switch {
+	case isVictoriaCh11Nhtank(id) && e.sim.h11 != nil:
+		getOrInitVictoriaCh11State(cs, e).TankSP = e.sim.h11.cfg.TankInitial
 	case id == victoriaCh11Nhapos:
 		st := getOrInitVictoriaCh11State(cs, e)
 		if !st.NhaposScaled {
@@ -632,7 +633,7 @@ func (victoriaCh11BattleHook) EnemyCanTargetOperator(e *enemy, op *operator) boo
 	}
 	// 6. 萨卡兹枯朽战车：未被阻挡时只攻击低地单位（高台 BlockCnt <= 0 不可作为目标）
 	if isVictoriaCh11Nhtank(e.spec.EnemyID) && e.blockedBy == nil {
-		return op.spec.BlockCnt > 0
+		return !ch11Highland(e.sim, op)
 	}
 	return true
 }
@@ -671,15 +672,18 @@ func (victoriaCh11BattleHook) OnEnemyAttack(e *enemy, op *operator, ops []*opera
 			return false
 		}
 		// 秽蚀轰击 (PollutedRangedAtk, spCost=2)：SP 满且目标在 2.2 格内低地时释放
-		if st.TankSP >= 2 && op.spec.BlockCnt > 0 && math.Hypot(op.cell[0]-e.position[0], op.cell[1]-e.position[1]) <= 2.2+1e-9 {
+		if st.TankSP >= 2 && !ch11Highland(e.sim, op) && math.Hypot(op.cell[0]-e.position[0], op.cell[1]-e.position[1]) <= 2.2+1e-9 {
 			st.TankSP = 0
+			p := ch11Pollution{50, 25}
+			if e.sim.h11 != nil {
+				p = e.sim.h11.cfg.Tank
+			}
 			victoriaCh11ApplyOpDamage(e.sim, op, e.atk(), "PHYSICAL", t)
 			cs.PollutedZones = append(cs.PollutedZones, victoriaCh11PollutedZone{
 				Center: op.cell,
 				Radius: 1.7,
 				Rem:    10.0,
-				LowDPS: 50.0,
-				HiDPS:  25.0,
+				LowDPS: p.Low, HiDPS: p.High,
 			})
 			if verdict != nil {
 				verdict.Events = append(verdict.Events, Event{
@@ -736,12 +740,10 @@ func (victoriaCh11BattleHook) OnEnemyAttackHit(e *enemy, op *operator, ops []*op
 				cur.DPS = dps
 			}
 			cur.Rem = 10.0
-			cur.LastHP = op.hp
 		} else {
 			cs.Bleeds[op] = &victoriaCh11BleedState{
-				DPS:    dps,
-				Rem:    10.0,
-				LastHP: op.hp,
+				DPS: dps,
+				Rem: 10.0,
 			}
 		}
 		return
@@ -819,12 +821,15 @@ func (victoriaCh11BattleHook) OnEnemyDeath(e *enemy, ctx *simCtx, life *int, t f
 	// 2. 萨卡兹枯朽战士 / 组长：被击倒时（非漏怪）释放半径 2.0、持续 8s 的【污染秽蚀】
 	if isVictoriaCh11Nhpbr(id) && !e.leaked && !st.PollutedDieTriggered {
 		st.PollutedDieTriggered = true
+		p := ch11Pollution{50, 25}
+		if ctx.h11 != nil {
+			p = ctx.h11.cfg.Warrior
+		}
 		cs.PollutedZones = append(cs.PollutedZones, victoriaCh11PollutedZone{
 			Center: e.position,
 			Radius: 2.0,
 			Rem:    8.0,
-			LowDPS: 50.0,
-			HiDPS:  25.0,
+			LowDPS: p.Low, HiDPS: p.High,
 		})
 		if ctx.verdict != nil {
 			ctx.verdict.Events = append(ctx.verdict.Events, Event{
@@ -868,16 +873,6 @@ func (victoriaCh11BattleHook) TickEnemies(ctx *simCtx, dt, t float64) {
 			delete(cs.Bleeds, op)
 			continue
 		}
-		// 检测干员是否在上一帧与本帧之间受到治疗（HP 上升）
-		if op.hp > bl.LastHP+1e-6 {
-			delete(cs.Bleeds, op)
-			if ctx.verdict != nil {
-				ctx.verdict.Events = append(ctx.verdict.Events, Event{
-					T: t, Kind: "ch11_bleed_cleansed", Who: op.spec.Name,
-				})
-			}
-			continue
-		}
 		step := math.Min(dt, bl.Rem)
 		if step > 0 {
 			raw := bl.DPS * step
@@ -893,7 +888,6 @@ func (victoriaCh11BattleHook) TickEnemies(ctx *simCtx, dt, t float64) {
 				}
 			}
 		}
-		bl.LastHP = op.hp
 		bl.Rem -= dt
 		if bl.Rem <= 1e-9 {
 			delete(cs.Bleeds, op)
@@ -907,6 +901,11 @@ func (victoriaCh11BattleHook) TickEnemies(ctx *simCtx, dt, t float64) {
 				continue
 			}
 			lowDmg, hiDmg := 0.0, 0.0
+			aura := ch11Pollution{50, 25}
+			if ctx.h11 != nil {
+				lowDmg, hiDmg = ctx.h11.larvaExposure(op.cell, dt)
+				aura = ctx.h11.cfg.Apostle
+			}
 			// 检查地面污染区域（按本帧有效持续时间 min(dt, z.Rem) 结算）
 			for i := range cs.PollutedZones {
 				z := cs.PollutedZones[i]
@@ -930,10 +929,10 @@ func (victoriaCh11BattleHook) TickEnemies(ctx *simCtx, dt, t float64) {
 						continue
 					}
 					if math.Hypot(op.cell[0]-e.position[0], op.cell[1]-e.position[1]) <= 1.1+1e-9 {
-						if d := 50.0 * dt; d > lowDmg {
+						if d := aura.Low * dt; d > lowDmg {
 							lowDmg = d
 						}
-						if d := 25.0 * dt; d > hiDmg {
+						if d := aura.High * dt; d > hiDmg {
 							hiDmg = d
 						}
 						break
@@ -942,7 +941,7 @@ func (victoriaCh11BattleHook) TickEnemies(ctx *simCtx, dt, t float64) {
 			}
 			// 同名效果不叠加：每名干员每帧至多结算一次（低地 50/s，高地 25/s 真实伤害）
 			dmg := lowDmg
-			if op.spec.BlockCnt <= 0 {
+			if ch11Highland(ctx, op) {
 				dmg = hiDmg
 			}
 			if dmg > 0 {

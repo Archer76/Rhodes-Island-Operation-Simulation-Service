@@ -77,13 +77,14 @@ type enemy struct {
 	countClock           float64
 	spec                 SpawnSpec
 
-	hp        float64
-	position  [2]float64
-	progress  float64
-	legIndex  int
-	legU      float64
-	offMap    bool
-	blockedBy *operator
+	hp          float64
+	position    [2]float64
+	progress    float64
+	legIndex    int
+	legU        float64
+	offMap      bool
+	routePaused bool
+	blockedBy   *operator
 
 	//: ---- 天桩-乙（`spec.Diver`；原版 `_pile_diver_tick`，帧序 3.9）
 	//:
@@ -116,7 +117,11 @@ type enemy struct {
 
 	//: 第 12 章伪装成平民的未显形单位（密探 / 变形者集群）：身份确认前视作中立平民，
 	//: 不可被我方干员索敌，且免疫寒冷/冻结/积雪冻结等控制；但仍可被地面干员阻挡核查以显形。
+	visits           []routeVisit
 	disguisedNeutral bool
+	revealAt         float64
+	revealCell       [2]int
+	revealedBy       string
 
 	attackTimer float64
 	attackClock timing.Accumulator
@@ -292,6 +297,7 @@ type enemy struct {
 
 	disp *displacementState //: 通用位移状态（推拉失衡 / 诱导牵引 / 重接平滑目标）
 
+	civilian        bool
 	friendlyNeutral bool
 	blockConsume    int
 	downedTimer     float64
@@ -672,6 +678,11 @@ func newEnemy(spec SpawnSpec, index int, position [2]float64, c *simCtx) *enemy 
 			e.rebornSummonAt[i] = -1.0
 		}
 	}
+	if isCivilianID(spec.EnemyID) {
+		e.civilian = true
+		e.friendlyNeutral = true
+		e.spec.Unblockable = true
+	}
 	initAct56Enemy(e)
 	initAct55Enemy(e)
 	dispatchActivityEnemyInit(e)
@@ -759,11 +770,12 @@ type operator struct {
 	//: 的贡献 = `self.atk × aura_atk_pct`，其中 `self.atk` 是**底子**（不含技能
 	//: 增益）。Go 侧 `spec.ATK` 正是那个底子——所以加成是**加上去**、
 	//: 不是在技能面板上**乘上去**（两者在有技能时不等价）。
-	auraAtkPct     float64
-	auraDefPct     float64
-	flwr2Buff      *flwr2Buff
-	allyBlockBonus int
-	retreated      bool
+	inspiredATK, inspiredDEF float64
+	auraAtkPct               float64
+	auraDefPct               float64
+	flwr2Buff                *flwr2Buff
+	allyBlockBonus           int
+	retreated                bool
 	//: 这一次部署**实际付出的**费用（`_do_deploy` 里扣多少就记多少）。
 	//: 只给特性「撤退时返还初始部署费用」那一族用（翎羽）——退的是**付出去的**，
 	//: 不是面板上的 `DeployCost`（潜能/信赖/天赋都会改它，两处取法迟早分叉）。
@@ -999,6 +1011,14 @@ func (o *operator) heal(amount float64) float64 {
 	before := o.hp
 	o.hp = math.Min(o.maxHP(), o.hp+math.Max(0, amount))
 	got := o.hp - before
+	if got > 0 && o.sim != nil {
+		if cs, ok := getCtxActState[victoriaCh11CtxState](o.sim, victoriaCh11ID); ok && cs.Bleeds[o] != nil {
+			delete(cs.Bleeds, o)
+			if o.sim.time != nil {
+				steamEvent(o.sim, *o.sim.time, "ch11_bleed_cleansed", o.spec.Name)
+			}
+		}
+	}
 	if traceOn && o.sim != nil && got > 0 {
 		trace("OPHEAL t=%.4f op=%s want=%.3f got=%.3f hp=%.3f max=%.3f",
 			*o.sim.time, o.spec.Name, amount, got, o.hp, o.maxHP())
@@ -1400,7 +1420,7 @@ func (o *operator) effectiveBlockLimit() int {
 
 // canBlock 对应 `OperatorUnit.can_block`：飞行单位挡不住，阻挡位满也挡不住。
 func (o *operator) canBlock(e *enemy) bool {
-	if e.spec.IsFlying || e.isDowned() || e.isLevitated() || o.dozeTimer > 0 || o.stunTimer > 0 {
+	if e.civilian || e.spec.IsFlying || e.isDowned() || e.isLevitated() || o.dozeTimer > 0 || o.stunTimer > 0 {
 		return false
 	}
 	limit := o.effectiveBlockLimit()
@@ -1468,12 +1488,27 @@ func runSimContext(cancelCtx context.Context, spec *Spec) (*Verdict, error) {
 
 	var ops []*operator
 	var enemies []*enemy
+
 	onField := map[string]*operator{} //: char_id → 当前在场的那一个（含已阵亡的）
 	leader := svrashSquad(spec)
 	lastLeft := map[string]int64{}              //: char_id → 最近一次离场时刻
 	lastLeftRedeployMul := map[string]float64{} //: char_id → 离场时的再部署冷却倍率（如 P3R 交接 0.2）
 
 	cursor := 0
+	steamWaveStart := -1.0
+	spawns := spec.Spawns
+	for _, sp := range spawns {
+		if sp.BlackSnakeWave > 0 || sp.AfterSteamWave {
+			spawns = append([]SpawnSpec(nil), spawns...)
+			sort.SliceStable(spawns, func(i, j int) bool {
+				if spawns[i].AfterSteamWave != spawns[j].AfterSteamWave {
+					return !spawns[i].AfterSteamWave
+				}
+				return spawns[i].BlackSnakeWave < spawns[j].BlackSnakeWave
+			})
+			break
+		}
+	}
 	spawnsPlaced := 0
 	verdict := &Verdict{
 		Life:           life,
@@ -1535,6 +1570,9 @@ func runSimContext(cancelCtx context.Context, spec *Spec) (*Verdict, error) {
 		return nil, startErr
 	}
 	dispatchActivityBattleStart(ctx, spec)
+	if cs, ok := getCtxActState[victoriaCtxState](ctx, mainVictoriaID); ok && cs.Cfg.H11 != nil {
+		ctx.initH11(cs.Cfg.H11)
+	}
 	won := false
 	for t < spec.MaxTime {
 		if err := cancelCtx.Err(); err != nil {
@@ -2015,6 +2053,10 @@ func runSimContext(cancelCtx context.Context, spec *Spec) (*Verdict, error) {
 				continue
 			}
 			op := findRetreatTarget(onField, objs, ops, r.Operator)
+			if op != nil && op.spec.CharID == iceGoalID {
+				verdict.DeployRejected = append(verdict.DeployRejected, [3]any{t, r.Operator, "冻结保护目标无法手动撤退"})
+				continue
+			}
 			if op == nil {
 				//: 找不到人（名字写错／这一关没这人）**什么也不发生**——
 				//: 撤退请求不是命令，与 `SkillUseSpec` 同一口径；但要记一笔，
@@ -2061,8 +2103,26 @@ func runSimContext(cancelCtx context.Context, spec *Spec) (*Verdict, error) {
 		}
 
 		// ---- 2. 出怪（1753-1760）
-		for cursor < len(spec.Spawns) && spec.Spawns[cursor].Time <= t {
-			sp := spec.Spawns[cursor]
+		for cursor < len(spawns) {
+			sp := spawns[cursor]
+			if sp.AfterSteamWave {
+				if steamWaveStart < 0 {
+					if !steamWaveCleared(enemies) {
+						break
+					}
+					steamWaveStart = t
+				}
+				sp.Time += steamWaveStart
+			}
+			if sp.BlackSnakeWave > 0 {
+				if sp.BlackSnakeWave > len(ctx.blackSnakeReleases) {
+					break
+				}
+				sp.Time += ctx.blackSnakeReleases[sp.BlackSnakeWave-1]
+			}
+			if sp.Time > t {
+				break
+			}
 			e := newEnemy(sp, cursor, [2]float64{}, ctx)
 			e.legIndex = 0
 			// 起点 = **第一段有点的腿**的第一个点。
@@ -2135,7 +2195,9 @@ func runSimContext(cancelCtx context.Context, spec *Spec) (*Verdict, error) {
 			// ——症状是"敌人莫名停住"，且只在挂过雪的那一局里出现。
 			e.frozenSnow = false
 			// 通用位移引擎（帧序 3 分支）：失衡推拉、持续诱导/恐惧与横向位移后重接优先级高于常规推进。
-			if e.clemntCarried {
+			if e.routePaused {
+				// The transition freezes forced movement and route timers alike.
+			} else if e.clemntCarried {
 				// The pod owns the passenger position until release.
 			} else if stepEnemyMotion(e, dt, t, spec, ctx, verdict) {
 				// 位移已在本帧执行（含失衡、诱导、坑洞即死与重接平滑移动），跳过常规 advance()
@@ -2165,13 +2227,13 @@ func runSimContext(cancelCtx context.Context, spec *Spec) (*Verdict, error) {
 				// 所以"敌人明明被雪冻住"的那一刻，`snow=` 恰好显示 `false`、
 				// 而 `latch=true`。**这不是矛盾，是顺序**——只看 `freeze`/`snow`
 				// 会得出"没有原因却不动"，我为此白追了一轮。
-				trace("POS t=%.4f idx=%d name=%s x=%.17g y=%.17g cell=%d,%d hp=%.1f blocked=%t pause=%.2f sluggish=%.2f freeze=%.4f snow=%t latch=%t leg=%d legu=%.17g",
+				trace("POS t=%.4f idx=%d name=%s x=%.17g y=%.17g cell=%d,%d hp=%.1f blocked=%t pause=%.2f sluggish=%.2f freeze=%.4f snow=%t latch=%t leg=%d legu=%.17g cold=%.4f invincible=%t",
 					*ctx.time, e.index, e.spec.Name, e.position[0], e.position[1],
 					int(math.RoundToEven(e.position[0])), int(math.RoundToEven(e.position[1])),
 					e.hp,
 					e.blockedBy != nil, e.attackPause, e.sluggishTimer, e.freezeTimer,
 					e.frozenSnow, e.frozenLatched,
-					e.legIndex, e.legU)
+					e.legIndex, e.legU, e.coldTimer, e.invincible || t < e.invincibleUntil)
 			}
 		}
 
@@ -2295,7 +2357,8 @@ func runSimContext(cancelCtx context.Context, spec *Spec) (*Verdict, error) {
 		if !mechanisms.Empty() {
 			mechanisms.SnowTickFrame(ctx)
 		}
-		blessingTick(ops, enemies, t, verdict)
+
+		blessingTick(ops, ctx.operatorEnemies(), t, verdict)
 		if !mechanisms.Empty() {
 			mechanisms.EnvTickFrame(ctx)
 			// ---- 3.9 天桩链（原版 3884，紧跟 `_device_tick` 之后）
@@ -2350,10 +2413,10 @@ func runSimContext(cancelCtx context.Context, spec *Spec) (*Verdict, error) {
 				op.skillReq = false
 			}
 			if op != nil && op.spec.CharID == snhuntCharID {
-				snhuntPrepare(op, enemies, t)
+				snhuntPrepare(op, ctx.operatorEnemies(), t)
 			}
 			if op != nil && op.spec.CharID == lieselCharID {
-				lieselPrepare(op, enemies, t)
+				lieselPrepare(op, ctx.operatorEnemies(), t)
 			}
 			if op != nil && op.spec.CharID == sariaID && op.skillReq && sariaAutomatic(op) {
 				op.skillReq = false
@@ -2442,7 +2505,7 @@ func runSimContext(cancelCtx context.Context, spec *Spec) (*Verdict, error) {
 			}
 		}
 		for _, tk := range operatorTickers {
-			tk.Tick(ops, enemies, dt, t, spec, verdict)
+			tk.Tick(ops, ctx.operatorEnemies(), dt, t, spec, verdict)
 		}
 		for _, cg := range operatorCostGenerators {
 			if delta := cg.GenerateCost(ops, dt, t, spec); delta != 0 {
@@ -2472,7 +2535,7 @@ func runSimContext(cancelCtx context.Context, spec *Spec) (*Verdict, error) {
 				}
 			}
 		}
-		if err := operatorsAttackFrame(ops, enemies, t, spec, verdict); err != nil {
+		if err := operatorsAttackFrame(ops, ctx.operatorEnemies(), t, spec, verdict); err != nil {
 			for i, op := range act55AspdOps {
 				op.shuAspd = savedAct55Aspd[i]
 			}
@@ -2512,6 +2575,9 @@ func runSimContext(cancelCtx context.Context, spec *Spec) (*Verdict, error) {
 
 		// ---- 8. 结算（1886 → 3720）
 		resolve(enemies, &cost, &life, t, verdict)
+		if ctx.h11 != nil && life > 0 {
+			ctx.h11.releaseLarvas(ctx, cursor == len(spawns), t)
+		}
 		asclnResolveDeaths(ops, enemies, t, verdict)
 		intrinsicCountTick(enemies, t)
 		if leader != nil && leader.nearby != 0 {
@@ -2562,10 +2628,17 @@ func runSimContext(cancelCtx context.Context, spec *Spec) (*Verdict, error) {
 	verdict.SpawnsPlaced = spawnsPlaced
 	verdict.Deployed = successfulDeploys
 	verdict.TimedOut = !won && life > 0
+
 	for _, e := range enemies {
 		// 等重生的既不算活也不算死（原版收尾结算里同样排除 `pending_reborn`）：
 		// 少排这一条，一只"重生过一次"的敌人会被记成两次击杀。
+		if e.spec.EnemyID == larvaID {
+			continue
+		}
 		if e.isNeutralAlly() {
+			if verdict.TimedOut && e.alive() && !e.leaked && e.blockedBy != nil && !e.cannotClear() {
+				verdict.escortBlockers = append(verdict.escortBlockers, e.blockedBy.spec.Name)
+			}
 			continue
 		}
 		if !e.alive() && !e.leaked && !e.pendingReborn() {
@@ -2626,8 +2699,13 @@ func runSimContext(cancelCtx context.Context, spec *Spec) (*Verdict, error) {
 // 每次现取，不能在第一帧把切片头存下来（否则机制看到的是一个冻结的、越用越旧的
 // 列表——这类错只在"敌人变多的那一刻"才现形）。
 type simCtx struct {
-	hasFlwr2        bool
-	aphrisAttackPen float64
+	h11                *h11Battle
+	blackSnakeReleases []float64
+	absentSnake        *enemy
+	targets            operatorTargets
+	hasFlwr2           bool
+	hasDolris          bool
+	aphrisAttackPen    float64
 
 	thumpy     *operator
 	countError error
@@ -2717,6 +2795,7 @@ func (c *simCtx) Operators() []mech.OpView {
 		}
 		if op.spec.CharID == sbell2CharID && op.sbell2Runtime != nil && op.sbell2Runtime.Config != nil {
 			cfg := op.sbell2Runtime.Config
+			v.SnowGroundOnly = cfg.Slot == 2
 			v.SnowIntervalOverride = cfg.T1Interval
 			v.SnowMaxLayersOverride = cfg.T1MaxCastCnt
 			v.SnowSlowOverride = math.Abs(cfg.T1MoveSpeed)
@@ -2761,7 +2840,9 @@ func (c *simCtx) Enemies() []mech.EnemyView {
 	for _, e := range enemies {
 		ex, ey := e.cell()
 		v := mech.EnemyView{
-			Index: e.index, Name: e.spec.Name, Position: e.position,
+			SnowExcluded: e.spec.IsFlying || e.isLevitated() || e.invincible || (c.time != nil && *c.time < e.invincibleUntil) || e.targetFree&(tfHidden|tfUntargetable|tfInvincible) != 0,
+			Neutral:      e.isNeutralAlly() || e.disguisedNeutral,
+			Index:        e.index, Name: e.spec.Name, Position: e.position,
 			Cell: [2]int{ex, ey},
 			HP:   e.hp, Alive: e.alive(), Blocked: e.blockedBy != nil,
 			Leaked: e.leaked, OffMap: e.offMap, Frozen: e.frozen(),
@@ -2827,7 +2908,7 @@ func (c *simCtx) DamageOperator(index int, raw float64, trueDamage bool) {
 	if trueDamage {
 		dmgType = "TRUE"
 	}
-	op.takeWithMeta(dealt, dmgType, nil, 0)
+	op.takeHit(dealt, dmgType, nil, 0, nil, false)
 }
 
 // HealOperator 施加机制请求的回血。
@@ -2892,7 +2973,7 @@ func (c *simCtx) DamageEnemyTrue(e *enemy, amount float64, t float64) float64 {
 
 func (c *simCtx) HitEnemy(index int, raw float64, damageType string, src int) float64 {
 	e := c.enemyAt(index)
-	if e == nil || raw <= 0 {
+	if e == nil || raw <= 0 || (src >= 0 && e.civilian) {
 		return 0
 	}
 	var source *operator
@@ -2969,7 +3050,7 @@ func (c *simCtx) IsGoalCell(cell [2]int) bool {
 // `freezeTimer` 是计时器那一半。读的地方一律用 `e.frozen()`（复合）。
 func (c *simCtx) SetEnemyFrozen(index int, on bool) {
 	if e := c.enemyAt(index); e != nil {
-		if on && (e.isNeutralAlly() || e.disguisedNeutral) {
+		if on && (e.isNeutralAlly() || e.disguisedNeutral || e.offMap || e.spec.Immunities["frozenImmune"]) {
 			e.frozenSnow = false
 			return
 		}
@@ -3802,9 +3883,9 @@ func updateBlocking(ops []*operator, enemies []*enemy) {
 		}
 		keep := op.blocking[:0]
 		for _, e := range op.blocking {
-			if e.hp > 0 && e.blockedBy == op && !e.isSleepingOrNightmare() {
+			if e.hp > 0 && e.blockedBy == op && !e.civilian && !e.isSleepingOrNightmare() {
 				keep = append(keep, e)
-			} else if e != nil && e.blockedBy == op && e.isSleepingOrNightmare() {
+			} else if e != nil && e.blockedBy == op && (e.civilian || e.isSleepingOrNightmare()) {
 				e.blockedBy = nil
 			}
 		}
@@ -3930,6 +4011,14 @@ func operatorsAttackMode(ops []*operator, enemies []*enemy, dt, t float64, spec 
 			op.logosState.Config.Slot == 2 {
 			continue
 		}
+		if op.spec.CharID == skadi2ID {
+			if _, ok := getOperatorState[bardS2](op); ok {
+				continue
+			}
+		}
+		if op.spec.CharID == iceGoalID {
+			continue
+		} // 无视野
 		// 阵法术师特性（圣聆初雪）：未开启技能时不攻击
 		if op.spec.CharID == sbell2CharID && op.sbell2Runtime != nil && !op.sbell2Runtime.CanNormalAttack(op.skillActive) {
 			continue
@@ -4913,7 +5002,7 @@ func pickTargets(op *operator, enemies []*enemy, n int, t float64) []*enemy {
 		if op.spec.CharID == aphrisCharID {
 			break
 		} // tile-based AoE includes the caster's own tile below
-		if e.hp > 0 && !e.leaked {
+		if e.hp > 0 && !e.leaked && !e.isNeutralAlly() && !e.disguisedNeutral {
 			out = append(out, e)
 			if len(out) >= n {
 				return out
@@ -4926,6 +5015,11 @@ func pickTargets(op *operator, enemies []*enemy, n int, t float64) []*enemy {
 			continue
 		}
 		if op.spec.CharID == juCharID && e.juWound != nil {
+			continue
+		}
+		// Crushers hit each target once per swing. A blocker was
+		// already selected before filling the remaining range slots.
+		if op.spec.CharID == ulpiaCharID && e.blockedBy == op {
 			continue
 		}
 		if op.spec.CharID == clemntID && (e.spec.IsFlying || e.blockedBy == op) {
@@ -5158,6 +5252,7 @@ func teamAuraTick(ops []*operator) {
 				allyBlock += bp.AllyBlockDeltaFor(owner, op)
 			}
 		}
+		op.inspiredATK, op.inspiredDEF = 0, 0
 		op.auraAtkPct = atk + op.infectionAtkPct
 		op.auraDefPct = def
 		if b := op.flwr2Buff; b != nil {
@@ -5626,7 +5721,7 @@ func resolveEnemyAttackHits(
 				dmg = am.ModifyAllyDamageFromEnemy(prov, op, e, dmgType, dmg)
 			}
 		}
-		dealt += op.takeWithMeta(dmg, dmgType, nil, 0)
+		dealt += op.takeHit(dmg, dmgType, nil, 0, e, true)
 		if traceOn && e != nil {
 			// `ecell` 不是装饰：同一个名字的敌人有好几只（HS-EX-8 上「勿玷」
 			// 一度同时有六七只），只记名字会把它们全归到同一个键上，于是
@@ -5658,7 +5753,7 @@ func resolveEnemyAttackHits(
 	if rebornBonus > 0.0 && op.alive() {
 		extra := resolveDamage(rebornBonus, "MAGIC", 1.0, op.defense(), op.res(),
 			op.dodgeVs("MAGIC"))
-		dmg := op.takeWithMeta(extra, "MAGIC", nil, 0)
+		dmg := op.takeHit(extra, "MAGIC", nil, 0, e, true)
 		if traceOn && e != nil {
 			trace("ENEMYATK-BONUS t=%.4f enemy=%s target=%s bonus=%.3f dmg=%.3f",
 				t, e.spec.Name, op.spec.Name, rebornBonus, dmg)
@@ -5698,6 +5793,9 @@ func (o *operator) hasCamouflage() bool {
 //
 // ① 挡住自己的干员最优先；② 否则射程内嘲讽等级最高且**最后部署**的那一个（同嘲讽值下后下优先）。
 func enemyTarget(e *enemy, ops []*operator, ranged bool) *operator {
+	if e.routePaused {
+		return nil
+	}
 	if e.blockedBy != nil && e.blockedBy.alive() {
 		return e.blockedBy
 	}
@@ -5741,6 +5839,19 @@ func enemyTarget(e *enemy, ops []*operator, ranged bool) *operator {
 func resolve(enemies []*enemy, cost *float64, life *int, t float64,
 	verdict *Verdict) {
 	for _, e := range enemies {
+		if e.spec.EnemyID == larvaID {
+			continue
+		}
+		if !e.isNeutralAlly() && !e.leaked && (e.alive() || e.pendingReborn() || !e.costAwarded) && !e.cannotClear() {
+			verdict.lastHostile = t
+		}
+		if e.hp > 0 && !e.leaked && !e.offMap && !e.spec.IsFlying && !e.isNeutralAlly() {
+			x, y := e.cell()
+			cell := [2]int{x, y}
+			if n := len(e.visits); n == 0 || e.visits[n-1].Cell != cell {
+				e.visits = append(e.visits, routeVisit{cell, t})
+			}
+		}
 		if e.hp <= 0 && !e.leaked && !e.costAwarded {
 			// 乌尔比安天赋二「血脉的哺养」：击倒敌人时叠加层数（Mod Y Lv2/3 下任意【深海猎人】击倒均叠加）
 			if e.lastHitBy != nil {
@@ -5805,6 +5916,8 @@ func resolve(enemies []*enemy, cost *float64, life *int, t float64,
 			verdict.LeakEvents = append(verdict.LeakEvents,
 				[3]any{t, e.spec.Name, e.spec.LifeCost})
 			verdict.LeakPaths = append(verdict.LeakPaths, LeakPathRecord{
+				HP: e.hp, MaxHP: e.spec.HP,
+				RevealAt: e.revealAt, RevealCell: e.revealCell, Blocker: e.revealedBy, Hidden: e.disguisedNeutral || e.targetFree&tfHidden != 0, Visits: e.visits,
 				Time:     t,
 				Name:     e.spec.Name,
 				IsFlying: e.spec.IsFlying,
@@ -5878,6 +5991,9 @@ func anyActive(enemies []*enemy) bool {
 // 只有用时等于时间上限**（这一局根本收不了场），而 Go 的判决里此前
 // 连"场上还剩谁"都不报，只能看到一个 +80 秒然后去猜。
 func (e *enemy) cannotClear() bool {
+	if e.routePaused {
+		return false
+	}
 	if !e.invincible {
 		return false
 	}
@@ -5996,7 +6112,7 @@ func (e *enemy) applyCold(secs float64, friendly bool) {
 // applyFreeze 施加【冻结】秒数。取较大值与既有那条来源（圣山的祝福 `blessingTick`）
 // 同款，免得"后到的短冻结把先到的长冻结顶掉"。
 func (e *enemy) applyFreeze(secs float64, friendly bool) {
-	if secs <= 0 || e.isNeutralAlly() || e.disguisedNeutral {
+	if secs <= 0 || e.spec.Immunities["frozenImmune"] || e.isNeutralAlly() || e.disguisedNeutral {
 		return
 	}
 	// 生效的是"剩得更久的那一笔"，所以来源形别也跟着那一笔走：
@@ -6020,6 +6136,10 @@ func (e *enemy) takeWithFlags(amount float64, src *operator, ignoresSleep bool) 
 }
 
 func (e *enemy) takeTyped(amount float64, dmgType string, src *operator, ignoresSleep bool) float64 {
+	// Enemy and map damage has no operator source and still applies.
+	if src != nil && e.civilian {
+		return 0
+	}
 	if ctx := e.sim; ctx != nil && ctx.aphrisAttackPen > 0 {
 		pen := ctx.aphrisAttackPen
 		ctx.aphrisAttackPen = 0
@@ -6062,6 +6182,7 @@ func (e *enemy) takeTyped(amount float64, dmgType string, src *operator, ignores
 		dealt = juLethal(e, src, dealt)
 	}
 	e.hp -= dealt
+
 	//: 记「最后打中它的是谁」——只给「击杀得费」那一族用（见 `enemy.lastHitBy`）。
 	//: ⚠ 只在 `dealt > 0` 时记：0 伤害（免疫/无敌窗口）不是一次"打中"。
 	//: ⚠ 机制伤害 `src == nil` 要**置空**，不是跳过：被机制打死的那一只不该
@@ -6508,10 +6629,18 @@ func (o *operator) rollTalentDodge(dmgType string) bool {
 }
 
 func (o *operator) takeWithMeta(amount float64, dmgType string, srcOp *operator, fromSkillSlot int) float64 {
+	// Typed enemy skills can have no individual attacker (e.g. pollution).
+	return o.takeHit(amount, dmgType, srcOp, fromSkillSlot, nil, srcOp == nil && (dmgType == "MAGIC" || dmgType == "ARTS" || dmgType == "PHYSICAL" || dmgType == "TRUE"))
+}
+
+func (o *operator) takeHit(amount float64, dmgType string, srcOp *operator, fromSkillSlot int, attacker *enemy, hostile bool) float64 {
 	if o.dozeTimer > 0 {
 		return 0
 	}
 	amount = math.Max(0, amount)
+	if dmgType != "LIFE_LOSS" {
+		o.beforeUlpiaHit(amount)
+	}
 	if amount > 0 && o.rollTalentDodge(dmgType) {
 		return 0
 	}
@@ -6527,6 +6656,10 @@ func (o *operator) takeWithMeta(amount float64, dmgType string, srcOp *operator,
 	// 地块效果是环境效果：施加者撤退后仍按地块结算（该口径登记在
 	// `ShuRuntimeConfig.Unresolved`，只有行为证据能定死）。
 	pProtect := o.sownProtect()
+	bubbles, bubble := harukaSelfBubble(o)
+	if bubble != nil && (dmgType == "MAGIC" || dmgType == "ARTS" || dmgType == "PHYSICAL") {
+		pProtect = max(pProtect, bubbles.effectiveShelter(o))
+	}
 	if o.sim != nil && o.sim.hasFlwr2 && (dmgType == "MAGIC" || dmgType == "PHYSICAL") {
 		pProtect = max(pProtect, flwr2Protection(o))
 	}
@@ -6575,20 +6708,20 @@ func (o *operator) takeWithMeta(amount float64, dmgType string, srcOp *operator,
 		}
 	}
 	// 机械师【生命方程】屏障吸收与超额防护
-	if o.spec.CharID == mcnistTokenID && o.owner != nil && o.owner.mcnistRuntime != nil {
-		amount = o.owner.mcnistRuntime.AbsorbDamageWithBarrier(o, amount)
-		if o.owner.mcnistRuntime.Config.Slot == 2 && o.sim != nil && o.sim.enemies != nil {
-			o.owner.mcnistRuntime.CheckAndHandleS2BarrierBurst(false, o.owner, *o.sim.enemies)
+	owner := o
+	if o.spec.CharID == mcnistTokenID {
+		owner = o.owner
+	}
+	if owner != nil && owner.mcnistRuntime != nil {
+		rt := owner.mcnistRuntime
+		holder := &rt.OwnerBarrier
+		if owner != o {
+			holder = &rt.TokenBarrier
 		}
-	} else if o.sim != nil && o.sim.objs != nil {
-		for _, other := range *o.sim.objs {
-			if other != nil && other.spec.CharID == mcnistCharID && other.mcnistRuntime != nil {
-				amount = other.mcnistRuntime.AbsorbDamageWithBarrier(o, amount)
-				if other.mcnistRuntime.Config.Slot == 2 && o.sim.enemies != nil {
-					isOwner := (o.spec.CharID == mcnistCharID)
-					other.mcnistRuntime.CheckAndHandleS2BarrierBurst(isOwner, other, *o.sim.enemies)
-				}
-				break
+		if holder.Barrier > 0 && amount > 0 {
+			amount = rt.AbsorbDamageWithBarrier(o, amount)
+			if holder.Barrier <= 0 && o.sim != nil && o.sim.enemies != nil {
+				rt.CheckAndHandleS2BarrierBurst(owner == o, owner, *o.sim.enemies)
 			}
 		}
 	}
@@ -6601,6 +6734,14 @@ func (o *operator) takeWithMeta(amount float64, dmgType string, srcOp *operator,
 	}
 	if im, ok := operatorHandlerFor(o.spec.CharID).(IncomingDamageModifier); ok {
 		amount = math.Max(0, im.ModifyIncomingDamage(o, amount))
+	}
+	if o.spec.CharID != gladyCharID && o.sim != nil && o.sim.ops != nil && isAbyssalHunter(o) && (dmgType == "MAGIC" || dmgType == "PHYSICAL") {
+		for _, ally := range *o.sim.ops {
+			if ally != nil && ally.spec.CharID == gladyCharID && ally.alive() {
+				amount = (gladyHandler{}).ModifyIncomingDamageTyped(ally, amount, dmgType, nil, 0, nil)
+				break
+			}
+		}
 	}
 	if tim, ok := operatorHandlerFor(o.spec.CharID).(TypedIncomingDamageModifier); ok {
 		var ops []*operator
@@ -6620,9 +6761,32 @@ func (o *operator) takeWithMeta(amount float64, dmgType string, srcOp *operator,
 	if o.formState != nil {
 		amount = math.Max(0, o.formState.ModifyIncomingDamage(amount, dmgType))
 	}
+	// Dolris can save a lethal hit. Resolve her heal before clamping overkill.
+	if amount > 0 && dmgType != "LIFE_LOSS" && o.sim != nil && o.sim.hasDolris {
+		dolrisBeforeDamage(o)
+	}
+	before := o.hp
 	dealt := math.Min(o.hp, amount)
 	o.hurtWithMeta(dealt, dmgType, srcOp, fromSkillSlot)
+	if hostile && bubble != nil && o.hp < before && o.alive() {
+		bubble.damaged(o, bubbles, attacker)
+	}
 	return dealt
+}
+
+func (o *operator) beforeUlpiaHit(amount float64) {
+	// 乌尔比安第一天赋「本性的坚守」：每次受到伤害时治疗自身
+	if o.spec.CharID == ulpiaCharID && o.ulpiaState != nil && o.alive() {
+		var tm float64
+		var v *Verdict
+		if o.sim != nil {
+			if o.sim.time != nil {
+				tm = *o.sim.time
+			}
+			v = o.sim.verdict
+		}
+		ulpiaTalent1OnHit(o, amount, tm, v)
+	}
 }
 
 // hurt 是干员**受击入账的唯一入口**：扣血、累计承伤、阵亡留痕，一次做完。
@@ -6633,6 +6797,10 @@ func (o *operator) takeWithMeta(amount float64, dmgType string, srcOp *operator,
 // 要看的量：HS-EX-8 第 2 手原版机械师 56.3s 倒、怒潮凛冬 70.3s 倒，Go 只报
 // "阵亡 2"，看不出是谁先塌的，也就找不到那 21% 的输出缺口。
 func (o *operator) hurt(dealt float64) {
+	o.beforeUlpiaHit(dealt)
+	if dealt > 0 && o.sim != nil && o.sim.hasDolris {
+		dolrisBeforeDamage(o)
+	}
 	o.hurtWithMeta(dealt, "", nil, 0)
 }
 
@@ -6669,25 +6837,19 @@ func (o *operator) hurtWithMeta(dealt float64, dmgType string, srcOp *operator, 
 			}
 		}
 	}
+	hpBefore := o.hp
 	o.hp = math.Max(0, o.hp-dealt)
 	o.damageTaken += dealt
+	if o.spec.CharID == fartthID && dmgType != "LIFE_LOSS" {
+		if rt, ok := getOperatorState[fartthRuntime](o); ok {
+			rt.remaining = rt.delay
+		}
+	}
 	if o.alive() && o.blockCamo != nil {
 		o.blockCamo.OnDamaged(o)
 	}
 	if !o.alive() && o.sim != nil && o.sim.enemies != nil {
 		cancelAttractFrom(o, *o.sim.enemies)
-	}
-	// 乌尔比安第一天赋「本性的坚守」：每次受到伤害时治疗自身
-	if o.spec.CharID == ulpiaCharID && o.ulpiaState != nil && o.alive() {
-		var tm float64
-		var v *Verdict
-		if o.sim != nil {
-			if o.sim.time != nil {
-				tm = *o.sim.time
-			}
-			v = o.sim.verdict
-		}
-		ulpiaTalent1OnHit(o, dealt, tm, v)
 	}
 	// 赤刃明霄陈第二天赋「寒暑觉知」：受到伤害时重置未受伤计时；阵亡时即时清理场内剑气与沉默
 	if o.spec.CharID == chen3CharID && o.chen3State != nil {
@@ -6787,6 +6949,9 @@ func (o *operator) hurtWithMeta(dealt float64, dmgType string, srcOp *operator, 
 		}
 	}
 	//: 同上：撤退过的人**不许被记成阵亡**（`retreat()` 把 `hp` 清零了）。
+	if o.spec.CharID == tanyaCharID && dmgType != "LIFE_LOSS" && o.hp < hpBefore {
+		tanyaAfterHPLoss(o)
+	}
 	if !o.alive() && !o.retreated && !o.deathLogged && o.sim != nil {
 		if o.spec.CharID == wangCharID && o.wangState != nil {
 			o.wangState.CleanupOnExit()
@@ -6834,7 +6999,7 @@ func blessingTick(ops []*operator, enemies []*enemy, t float64, verdict *Verdict
 				continue
 			}
 			cx, cy := e.cell()
-			if !cells[[2]int{cx, cy}] {
+			if !cells[[2]int{cx, cy}] || e.spec.Immunities["frozenImmune"] {
 				continue
 			}
 			// **取更大值**而不是覆盖：她已经冻着的敌人不该因为这次触发被缩短

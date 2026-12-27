@@ -42,13 +42,13 @@ var harukaClaimSpec = PluginClaimSpec{
 			"attack_speed": true,
 		},
 		2: {
-			"ability_range_radius":     true,
-			"atk":                      true,
-			"atk_scale_extra":          true,
+			"ability_range_radius":       true,
+			"atk":                        true,
+			"atk_scale_extra":            true,
 			"attack@max_target_heal_add": true,
-			"haruka_s_2[first].atk":    true,
-			"max_target_extra":         true,
-			"max_target_shield_add":    true,
+			"haruka_s_2[first].atk":      true,
+			"max_target_extra":           true,
+			"max_target_shield_add":      true,
 		},
 		3: {
 			"atk":                     true,
@@ -102,6 +102,8 @@ type harukaBubbleState struct {
 	Popping   bool
 	PopRemain float64
 	LastHP    float64
+	GrantATK  float64
+	ArmedAt   float64
 }
 
 type harukaS3DotState struct {
@@ -395,68 +397,30 @@ func (rt *HarukaRuntime) effectiveShelter(op *operator) float64 {
 	return math.Min(0.95, math.Max(0, s))
 }
 
-// T1 浮光泡影: Shelter on Haruka when she holds a bubble, and arm pop timer on damage.
-func (harukaHandler) ModifyIncomingDamage(op *operator, amount float64) float64 {
-	if op == nil || !op.alive() || amount <= 0 {
-		return amount
+// The bubble is a Shelter source. Its pop condition is independent of
+// mitigation: enemy true damage can pop a bubble but bypasses Shelter.
+func harukaSelfBubble(op *operator) (*HarukaRuntime, *harukaBubbleState) {
+	if op.spec.CharID != harukaCharID || !op.alive() {
+		return nil, nil
 	}
 	rt, ok := getOperatorState[HarukaRuntime](op)
 	if !ok {
-		return amount
+		return nil, nil
 	}
-	b, has := rt.Bubbles[op]
-	if !has || b == nil {
-		return amount
-	}
+	return rt, rt.Bubbles[op]
+}
+
+func (b *harukaBubbleState) damaged(op *operator, rt *HarukaRuntime, attacker *enemy) {
 	if !b.Popping {
 		b.Popping = true
 		b.PopRemain = rt.Config.T1PopDelay
-	}
-	return amount * (1.0 - rt.effectiveShelter(op))
-}
-
-// S3: enemies attacking bubbled Haruka are Levitated 4s + 80% ATK/s Arts DoT.
-func (harukaHandler) OnEnemyAttackSegment(op *operator, attacker *enemy, dmgType string, rawDmg float64, ops []*operator, enemies []*enemy, t float64, verdict *Verdict) (float64, bool) {
-	if op == nil || !op.alive() || attacker == nil || !attacker.alive() {
-		return rawDmg, false
-	}
-	rt, ok := getOperatorState[HarukaRuntime](op)
-	if !ok {
-		return rawDmg, false
-	}
-	if b, has := rt.Bubbles[op]; has && b != nil {
-		if !b.Popping {
-			b.Popping = true
-			b.PopRemain = rt.Config.T1PopDelay
-		}
-		if op.skillActive && rt.Config.Slot == 3 {
-			harukaTriggerS3Counter(op, rt, attacker)
+		if op.sim != nil && op.sim.time != nil {
+			b.ArmedAt = *op.sim.time
 		}
 	}
-	return rawDmg, false
-}
-
-// HarukaOnAllyAttacked handles an enemy attacking a bubbled ally (applies Shelter, starts pop timer, and triggers S3 Levitate+DoT).
-func HarukaOnAllyAttacked(harukaOp *operator, ally *operator, attacker *enemy, rawDmg float64) float64 {
-	if harukaOp == nil || !harukaOp.alive() || ally == nil || !ally.alive() {
-		return rawDmg
+	if op.skillActive && rt.Config.Slot == 3 && attacker != nil {
+		harukaTriggerS3Counter(op, rt, attacker)
 	}
-	rt, ok := getOperatorState[HarukaRuntime](harukaOp)
-	if !ok {
-		return rawDmg
-	}
-	b, has := rt.Bubbles[ally]
-	if !has || b == nil {
-		return rawDmg
-	}
-	if !b.Popping {
-		b.Popping = true
-		b.PopRemain = rt.Config.T1PopDelay
-	}
-	if harukaOp.skillActive && rt.Config.Slot == 3 && attacker != nil && attacker.alive() {
-		harukaTriggerS3Counter(harukaOp, rt, attacker)
-	}
-	return rawDmg * (1.0 - rt.effectiveShelter(harukaOp))
 }
 
 func harukaTriggerS3Counter(op *operator, rt *HarukaRuntime, attacker *enemy) {
@@ -552,17 +516,18 @@ func harukaGrantBubbles(op *operator, rt *HarukaRuntime, ops []*operator, count 
 		cands = cands[:count]
 	}
 	for _, ally := range cands {
-		rt.Bubbles[ally] = &harukaBubbleState{LastHP: ally.hp}
+		rt.Bubbles[ally] = &harukaBubbleState{GrantATK: op.atk(), LastHP: ally.hp}
 	}
 }
 
 func harukaPopBubble(op *operator, rt *HarukaRuntime, ally *operator, ops []*operator, enemies []*enemy, t float64, verdict *Verdict) {
+	bubble := rt.Bubbles[ally]
 	delete(rt.Bubbles, ally)
-	if ally == nil || !ally.alive() {
+	if bubble == nil || ally == nil || !ally.alive() {
 		return
 	}
 	// T2 扶摇花火: heal ally for 25% (P6 28%) ATK; modY 20% chance +1 SP.
-	healAmt := op.atk() * rt.Config.T2HealScale
+	healAmt := bubble.GrantATK * rt.Config.T2HealScale
 	if healAmt > 0 && !ally.unhealable {
 		canHeal := true
 		if fh, hasFH := operatorHandlerFor(ally.spec.CharID).(FriendlyHealFilter); hasFH && !fh.AcceptsFriendlyHealing(ally) {
@@ -601,7 +566,7 @@ func harukaPopBubble(op *operator, rt *HarukaRuntime, ally *operator, ops []*ope
 			}
 		}
 		if best != nil {
-			rt.Bubbles[best] = &harukaBubbleState{LastHP: best.hp}
+			rt.Bubbles[best] = &harukaBubbleState{GrantATK: op.atk(), LastHP: best.hp}
 		}
 	}
 }
@@ -724,10 +689,14 @@ func (harukaHandler) Tick(ops []*operator, enemies []*enemy, dt, t float64, spec
 			harukaGrantBubbles(op, rt, ops, cnt)
 		}
 
-		// Update bubbles: detect ally damage for Shelter refund + pop countdown.
+		// Allies still use the existing per-tick HP accounting.
 		shelter := rt.effectiveShelter(op)
 		var toPop []*operator
-		for ally, b := range rt.Bubbles {
+		for _, ally := range ops {
+			b := rt.Bubbles[ally]
+			if b == nil {
+				continue
+			}
 			if ally == nil || !ally.alive() {
 				delete(rt.Bubbles, ally)
 				continue
@@ -764,7 +733,11 @@ func (harukaHandler) Tick(ops []*operator, enemies []*enemy, dt, t float64, spec
 			}
 			b.LastHP = ally.hp
 			if b.Popping {
-				b.PopRemain -= dt
+				if ally == op && op.sim != nil && op.sim.time != nil {
+					b.PopRemain = b.ArmedAt + rt.Config.T1PopDelay - t
+				} else {
+					b.PopRemain -= dt
+				}
 				if b.PopRemain <= 1e-9 {
 					toPop = append(toPop, ally)
 				}

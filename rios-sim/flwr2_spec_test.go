@@ -72,7 +72,8 @@ func TestFlwr2Production(t *testing.T) {
 					n = 2
 				}
 				protect := []float64{.14, .14, .18, .20}[level]
-				check("module ATK", o.ATK, []float64{420, 445, 460, 470}[level])
+				// The fixture specifies full trust (+50 ATK), on top of the module bonus.
+				check("module ATK", o.ATK, 420+50+[]float64{0, 25, 40, 50}[level])
 
 				spec.MaxTime = 7
 				spec.Deploys[0].AutoSkill = false

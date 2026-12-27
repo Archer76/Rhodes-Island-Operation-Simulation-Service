@@ -33,7 +33,7 @@ type opRoleInfo struct {
 // isUnstableGroundBlockerSubProf 判断子职业是否因起飞/替身/0阻挡特性而不适合充当稳定地面阻挡位。
 func isUnstableGroundBlockerSubProf(sub string) bool {
 	switch strings.ToLower(strings.TrimSpace(sub)) {
-	case "bearer", "skywalker", "dollkeeper", "stalker":
+	case "librator", "bearer", "skywalker", "dollkeeper", "stalker":
 		return true
 	default:
 		return false
@@ -125,7 +125,7 @@ func buildOpRoleIndex(cands []CandidateRow) map[string]opRoleInfo {
 			Block:                meta.baseBlock(),
 			IsVanguard:           prof == "PIONEER",
 			IsFlagBearer:         strings.EqualFold(meta.SubProfessionID, "bearer"),
-			NoGroundBlockOnSkill: isUnstableGroundBlockerSubProf(meta.SubProfessionID),
+			NoGroundBlockOnSkill: meta.baseBlock() <= 0 || isUnstableGroundBlockerSubProf(meta.SubProfessionID),
 			IsSupport:            prof == "MEDIC" || prof == "SUPPORT" || prof == "TANK",
 			IsMelee:              strings.EqualFold(meta.Position, "MELEE"),
 			DeployCost:           meta.maxDeployCost(),
@@ -563,6 +563,9 @@ func expandMultiSkillCandidates(base []CandidateRow, q SolveQuery, roster *core.
 		return base
 	}
 	priors := loadYituliuSkillPriors()
+	if q.directDefense {
+		priors = nil
+	}
 	skillTable, _ := LoadSkillTable()
 	byName := map[string]core.RosterEntry{}
 	if roster != nil {
@@ -747,6 +750,9 @@ func buildAltSkillsByOp(cands []CandidateRow, q SolveQuery, roster *core.RosterR
 		return out
 	}
 	priors := loadYituliuSkillPriors()
+	if q.directDefense {
+		priors = nil
+	}
 	skillTable, _ := LoadSkillTable()
 	byName := map[string]core.RosterEntry{}
 	if roster != nil {

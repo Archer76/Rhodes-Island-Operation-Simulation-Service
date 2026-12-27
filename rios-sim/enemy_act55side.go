@@ -830,9 +830,13 @@ func act55OnEnemyAttack(e *enemy, primary *operator, ops []*operator, enemies []
 		if e.sim == nil {
 			return false
 		}
-		pos := primary.cell
-		if p, ok := act55EmpPickTarget(e, ops, enemies); ok {
-			pos = p
+		// A civilian may be in range even when no operator was selected.
+		pos, ok := act55EmpPickTarget(e, ops, enemies)
+		if !ok {
+			if primary == nil {
+				return false
+			}
+			pos = primary.cell
 		}
 		bs := e.sim.ensureAct55State()
 		bs.empStrikes = append(bs.empStrikes, &act55EmpStrike{
@@ -1507,6 +1511,11 @@ func act55OnEnemyDeath(e *enemy, c *simCtx, life *int, t float64) {
 	if st.kind == act55EnemyUpeopl && life != nil {
 		*life -= 1
 		if c != nil && c.verdict != nil {
+			loss := CivilianLoss{Time: t, Cell: mrEnemyCell(e)}
+			if e.lastHitBy != nil {
+				loss.LastHit = e.lastHitBy.spec.Name
+			}
+			c.verdict.CivilianLosses = append(c.verdict.CivilianLosses, loss)
 			c.verdict.Events = append(c.verdict.Events, Event{T: t, Kind: "civilian_death", Who: e.spec.Name})
 		}
 		return

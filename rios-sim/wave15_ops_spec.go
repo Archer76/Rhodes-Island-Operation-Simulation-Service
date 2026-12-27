@@ -317,6 +317,10 @@ func init() {
 		},
 	} {
 		core.RegisterImplementedOperator(d.charID, d.name)
+		if d.charID == dolrisID {
+			registerOperatorHandler(dolrisHandler{d})
+			continue
+		}
 		registerOperatorHandler(d)
 	}
 }

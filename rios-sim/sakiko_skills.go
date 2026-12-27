@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"math"
 )
 
@@ -292,7 +293,7 @@ func (o *operator) sakikoOnSkillActivate(t float64, verdict *Verdict) {
 		var target *enemy
 		if o.sim != nil && o.sim.enemies != nil {
 			cells := o.targetRange()
-			for _, e := range *o.sim.enemies {
+			for _, e := range o.sim.operatorEnemies() {
 				if e == nil || !e.alive() || e.leaked || e.offMap {
 					continue
 				}
@@ -779,4 +780,64 @@ func sakikoTryPreventFatalDamage(o *operator, dealt float64) bool {
 		}
 	}
 	return false
+}
+
+const dolrisID = "char_4184_dolris"
+
+type dolrisHandler struct{ declarativePluginOp }
+type dolrisS1 struct {
+	cells [][2]int
+	heal  float64
+}
+
+func (h dolrisHandler) OnDeploy(o *operator, _ *Spec, _ float64, _ *Verdict) error {
+	src, ok, err := getOperatorSpecCustomSource[PluginSourceSpec](o.spec, h.sourceKey)
+	if err != nil {
+		return err
+	}
+	if !ok || src == nil {
+		return fmt.Errorf("dolris: missing %s", h.sourceKey)
+	}
+	if src.Slot != 1 {
+		return nil
+	}
+	if src.OperatorSkill == nil || len(src.SkillRangeAbsCells) == 0 {
+		return fmt.Errorf("dolris: missing S1 range or skill")
+	}
+	n, _, _ := extractRawBlackboardMap(src.OperatorSkill.Raw)
+	heal := n["attack@heal_value_s1"]
+	if heal <= 0 {
+		return fmt.Errorf("dolris: missing S1 heal")
+	}
+	setOperatorState(o, &dolrisS1{cells: src.SkillRangeAbsCells, heal: heal})
+	if o.sim != nil {
+		o.sim.hasDolris = true
+	}
+	return nil
+}
+
+// Redirect before checking heal immunity. A blocked heal never falls back
+// to the injured unit. Equal ratios keep deployment order.
+func dolrisBeforeDamage(victim *operator) {
+	ctx := victim.sim
+	if ctx.ops == nil || !victim.alive() {
+		return
+	}
+	for _, source := range *ctx.ops {
+		rt, ok := getOperatorState[dolrisS1](source)
+		if !ok || !source.alive() || !source.skillActive || !inCells(rt.cells, mrOpCell(victim)) {
+			continue
+		}
+		target := victim
+		lowest := 1.0
+		for _, ally := range *ctx.ops {
+			if ally == nil || ally.spec.CharID != "char_4182_oblvns" || !ally.alive() || !inCells(rt.cells, mrOpCell(ally)) {
+				continue
+			}
+			if ratio := ally.hp / ally.maxHP(); ratio < lowest {
+				target, lowest = ally, ratio
+			}
+		}
+		target.healFromCharacter(source, rt.heal, ctx.verdict)
+	}
 }

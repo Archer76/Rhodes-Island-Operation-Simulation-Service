@@ -644,7 +644,7 @@ func (lingHandler) OnSkillActivate(op *operator, t float64, passive bool, verdic
 	case 2:
 		var enemies []*enemy
 		if op.sim != nil && op.sim.enemies != nil {
-			enemies = *op.sim.enemies
+			enemies = op.sim.operatorEnemies()
 		}
 		st.ExecuteSkill2WithOwner(op, t, enemies, verdict)
 		syncLingSPToOperator(op)
@@ -1266,7 +1266,7 @@ func (typhonHandler) OnSkillActivate(op *operator, t float64, passive bool, verd
 	if op.typhonRuntime != nil {
 		var enemies []*enemy
 		if op.sim != nil && op.sim.enemies != nil {
-			enemies = *op.sim.enemies
+			enemies = op.sim.operatorEnemies()
 		}
 		op.typhonRuntime.OnSkillActivate(t, op, enemies, verdict)
 		op.typhonRuntime.LastSkillActive = true
@@ -1667,6 +1667,14 @@ func (ulpiaHandler) RemainingGaps(op OperatorSpec, instance int) []mechanisms.Ga
 	}
 	return nil
 }
+
+// 强攻特性按当前阻挡上限取目标。S2 不应被通用技能面板的 MaxTarget=1 覆盖。
+func (ulpiaHandler) MaxTarget(o *operator) (int, bool) {
+	if o.ulpiaState == nil || o.ulpiaState.Config == nil || o.ulpiaState.Config.Slot != 2 {
+		return 0, false
+	}
+	return max(1, o.effectiveBlockLimit()), true
+}
 func (ulpiaHandler) TargetRange(o *operator) ([][2]int, bool) {
 	if o.skillActive && o.spec.UlpiaSource != nil && o.spec.UlpiaSource.Slot == 1 && len(o.spec.UlpiaSource.SkillRangeAbsCells) > 0 {
 		return o.spec.UlpiaSource.SkillRangeAbsCells, true
@@ -1679,7 +1687,7 @@ func (ulpiaHandler) OnSkillActivate(op *operator, t float64, passive bool, verdi
 	}
 	var enemies []*enemy
 	if op.sim != nil && op.sim.enemies != nil {
-		enemies = *op.sim.enemies
+		enemies = op.sim.operatorEnemies()
 	}
 	switch op.ulpiaState.Config.Slot {
 	case 1:
@@ -2124,7 +2132,7 @@ func (sbell2Handler) OnSkillActivate(op *operator, t float64, passive bool, verd
 	case 1:
 		var enemies []*enemy
 		if op.sim != nil && op.sim.enemies != nil {
-			enemies = *op.sim.enemies
+			enemies = op.sim.operatorEnemies()
 		}
 		rangeSet := make(map[[2]int]bool, len(op.targetRange()))
 		for _, c := range op.targetRange() {
@@ -2205,13 +2213,13 @@ func (sbell2Handler) OnSkillActivate(op *operator, t float64, passive bool, verd
 	case 3:
 		rt.S3AttractRemaining = cfg.S3AttractTime
 		if cfg.S3AttractTime > 0 && op.sim != nil && op.sim.enemies != nil {
-			sbell2ApplyS3Attract(op, *op.sim.enemies, cfg.S3AttractTime)
+			sbell2ApplyS3Attract(op, op.sim.operatorEnemies(), cfg.S3AttractTime)
 		}
 	}
 }
 func (sbell2Handler) OnSkillDeactivate(op *operator) {
 	if op != nil && op.sim != nil && op.sim.enemies != nil {
-		cancelAttractFrom(op, *op.sim.enemies)
+		cancelAttractFrom(op, op.sim.operatorEnemies())
 	}
 }
 func sbell2AttractTargetPos(op *operator, e *enemy) [2]float64 {
