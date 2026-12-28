@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"math"
 	"strings"
 
@@ -16,6 +17,8 @@ import (
 //   - Ch  9 (main_9  风暴瞭望): 蔓德拉 (mandra), 破碎支柱 (trap_043_dupilr), 爆破装置 (trap_045_dublst), 深池石像鬼 (dugago)
 
 const mainVictoriaID = "main_victoria"
+
+const blord2ID = "enemy_1547_blord_2"
 
 type victoriaMechMarker struct{}
 
@@ -43,6 +46,8 @@ type victoriaGunCtrlSpec struct {
 }
 
 type mainVictoriaConfig struct {
+	BlordAttackHPRatio float64 `json:"blord_attack_hp_ratio,omitempty"`
+
 	Bombs       *heroBombConfig       `json:"hero_bomb,omitempty"`
 	Wdslm       *wdslmConfig          `json:"wdslm,omitempty"`
 	H11         *h11Config            `json:"h11_4,omitempty"`
@@ -134,21 +139,73 @@ func victoriaParseDir(raw any) [2]int {
 	return [2]int{1, 0}
 }
 
+// Bad Blood is a talent on form 2, distinct from BloodFog.hp_ratio on form 1.
+func blordAttackHPRatio(raw json.RawMessage) (float64, error) {
+	if len(raw) == 0 {
+		return 0, nil
+	}
+	var refs []struct {
+		ID              string
+		OverwrittenData struct {
+			TalentBlackboard []struct {
+				Key   string
+				Value *float64
+			}
+		}
+	}
+	if err := json.Unmarshal(raw, &refs); err != nil {
+		return 0, err
+	}
+	var ratio *float64
+	for _, ref := range refs {
+		if ref.ID != blord2ID {
+			continue
+		}
+		for _, v := range ref.OverwrittenData.TalentBlackboard {
+			if v.Key != "Attack.attack@hp_ratio" {
+				continue
+			}
+			if ratio != nil || v.Value == nil || *v.Value < 0 || *v.Value > 1 {
+				return 0, fmt.Errorf("%s: invalid or duplicate %s", ref.ID, v.Key)
+			}
+			ratio = v.Value
+		}
+	}
+	if ratio == nil {
+		return 0, nil
+	}
+	return *ratio, nil
+}
+
 func buildMainVictoriaMechSpec(st *Stage, raw map[string]json.RawMessage, difficulty string, out *MechOut) error {
 	if st == nil || out == nil {
 		return nil
 	}
 	ch := matchVictoriaChapter(st.LevelID, st.Code)
+	lid := strings.ToLower(st.LevelID)
+	var ratio float64
+	if ch == 13 || lid == "main_14-18" || lid == "tough_14-18" {
+		var err error
+		ratio, err = blordAttackHPRatio(raw["enemyDbRefs"])
+		if err != nil {
+			return err
+		}
+		// Both 14-20 variants explicitly set zero. Don't enable Victoria
+		// mechanics on a chapter 14 stage for a disabled threshold.
+		if ch == 0 && ratio > 0 {
+			ch = 14
+		}
+	}
 	if ch == 0 {
 		return nil
 	}
-	lid := strings.ToLower(st.LevelID)
 	hard := difficulty == "FOUR_STAR" || strings.HasPrefix(lid, "tough_") || strings.HasPrefix(lid, "hard_") || strings.HasPrefix(strings.ToUpper(st.Code), "H")
 	cfg := mainVictoriaConfig{
-		Enabled:   true,
-		Chapter:   ch,
-		StageCode: st.Code,
-		HardMode:  hard,
+		BlordAttackHPRatio: ratio,
+		Enabled:            true,
+		Chapter:            ch,
+		StageCode:          st.Code,
+		HardMode:           hard,
 	}
 	if st.Code == "H11-4" {
 		h11, err := buildH11Config(st, raw)
@@ -279,9 +336,10 @@ type victoriaPillarState struct {
 
 type victoriaOpEffect struct {
 	// Ch 13 BloodFog (-40 ASPD) & Blord2 Attack DoT (10s, 50->200/s)
-	BloodFogRem float64
-	AttackDotEl float64 // elapsed in [0, 10]
-	AttackDotOn bool
+	BloodFogRem      float64
+	AttackDotEl      float64 // elapsed in [0, 10]
+	AttackDotOn      bool
+	AttackDotHPRatio float64
 
 	// Ch 12 wdslm P2 halfHPSummon mark (15s later force-retreat)
 	RetreatMarkRem float64
@@ -704,6 +762,9 @@ func (mainVictoriaBattleHook) OnEnemyInit(e *enemy) {
 		return
 	}
 	id := e.spec.EnemyID
+	if cs.Cfg.Chapter == 14 && id != blord2ID {
+		return
+	}
 	switch {
 	// ---- Ch 13 ----
 	case strings.HasPrefix(id, "enemy_1547_blord"):
@@ -1167,9 +1228,52 @@ func (mainVictoriaBattleHook) OnEnemyAttackHit(e *enemy, op *operator, ops []*op
 	}
 	// Ch 13 blord_2: 近战法术攻击附加 10s 递增 DoT (50 -> 200/s)
 	if st.Kind == "blord" && st.IsP2 {
+		if cs.Cfg.BlordAttackHPRatio > 0 && !op.alive() {
+			return
+		}
 		ef := cs.opEff(op)
 		ef.AttackDotOn = true
 		ef.AttackDotEl = 0
+		ef.AttackDotHPRatio = 0
+		if e.spec.EnemyID == blord2ID && cs.Cfg.BlordAttackHPRatio > 0 {
+			ef.AttackDotHPRatio = cs.Cfg.BlordAttackHPRatio
+			ef.checkBadBlood(op, t, verdict)
+		}
+	}
+}
+
+func (mainVictoriaBattleHook) OnOperatorExit(op *operator, reason string, ctx *simCtx, t float64) {
+	cs, ok := getCtxActState[victoriaCtxState](ctx, mainVictoriaID)
+	if !ok || cs.Cfg.BlordAttackHPRatio == 0 {
+		return
+	}
+	if ef := cs.OpEffects[op]; ef != nil && ef.AttackDotHPRatio > 0 {
+		ef.AttackDotOn = false
+		ef.AttackDotHPRatio = 0
+	}
+}
+
+// Forced death is not another damage packet. Do not consume shields, roll
+// dodge, or add the remaining HP to damage taken.
+func (ef *victoriaOpEffect) checkBadBlood(op *operator, t float64, verdict *Verdict) {
+	if !op.alive() || op.hp >= op.maxHP()*ef.AttackDotHPRatio {
+		return
+	}
+	ef.AttackDotOn = false
+	op.hp = 0
+	op.deathTime = t
+	op.clearBlockingTargets()
+	op.removeSummonFromOnField()
+	if op.wangState != nil {
+		op.wangState.CleanupOnExit()
+	}
+	op.runExitCleanup(t, verdict)
+	if op.sim != nil {
+		dispatchActivityOperatorExit(op, "death", op.sim, t)
+	}
+	op.deathLogged = true
+	if verdict != nil {
+		verdict.Events = append(verdict.Events, Event{T: t, Kind: "death", Who: op.spec.Name})
 	}
 }
 
@@ -1512,9 +1616,9 @@ func (mainVictoriaBattleHook) TickEnemies(ctx *simCtx, dt, t float64) {
 	}
 
 	// ---- 1. 干员身上的持续效果结算 ----
-	for op, ef := range cs.OpEffects {
-		if op == nil || !op.alive() {
-			continue
+	tickEffect := func(op *operator, ef *victoriaOpEffect) {
+		if ef == nil || op == nil || !op.alive() {
+			return
 		}
 		if ef.BloodFogRem > 0 {
 			ef.BloodFogRem = math.Max(0, ef.BloodFogRem-dt)
@@ -1535,6 +1639,9 @@ func (mainVictoriaBattleHook) TickEnemies(ctx *simCtx, dt, t float64) {
 			ratio := math.Min(1.0, ef.AttackDotEl/10.0)
 			dps := 50.0 + 150.0*ratio
 			victoriaApplyOpDamage(cs, op, dps*dt, "ARTS")
+			if ef.AttackDotHPRatio > 0 {
+				ef.checkBadBlood(op, t, ctx.verdict)
+			}
 			if ef.AttackDotEl >= 10.0 {
 				ef.AttackDotOn = false
 			}
@@ -1549,6 +1656,16 @@ func (mainVictoriaBattleHook) TickEnemies(ctx *simCtx, dt, t float64) {
 					ctx.verdict.Events = append(ctx.verdict.Events, Event{T: t, Kind: "wdslm_force_retreat", Who: op.spec.Name})
 				}
 			}
+		}
+	}
+	if cs.Cfg.BlordAttackHPRatio > 0 && ctx.ops != nil {
+		// Simultaneous executions and exit hooks must follow deployment order.
+		for _, op := range *ctx.ops {
+			tickEffect(op, cs.OpEffects[op])
+		}
+	} else {
+		for op, ef := range cs.OpEffects {
+			tickEffect(op, ef)
 		}
 	}
 
