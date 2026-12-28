@@ -208,8 +208,9 @@ func TestBlackSnakeFireballLogosS3SlowAndClear(t *testing.T) {
 		t.Fatalf("expected 1 tracked linear fireball on row 1, got %d", len(logos.logosState.S3Projectiles))
 	}
 
-	// Advance 2.0s: fireball reaches x=4..6 and stalls at 0.05x speed (0.4 cells/s) inside Logos S3.
-	for i := 0; i < 60; i++ {
+	// Advance 2.5s: at real client speed 2.5 cells/s, fireball reaches x=3.5 at 1.8s
+	// and stalls at 0.05x speed (0.125 cells/s) inside Logos S3 [4..6, 1].
+	for i := 0; i < 75; i++ {
 		now += gameLogicDT
 		logosTick(ops, enemies, gameLogicDT, now, verdict)
 	}
@@ -239,8 +240,9 @@ func TestBlackSnakeFireballLogosS3SlowAndClear(t *testing.T) {
 	if len(logos.logosState.S3Projectiles) != 1 {
 		t.Fatalf("expected 1 projectile spawned, got %d", len(logos.logosState.S3Projectiles))
 	}
-	// Advance until it passes x=7 (outside S3 cells [4..6, 1]), then end S3.
-	for i := 0; i < 400 && len(logos.logosState.S3Projectiles) > 0 && logos.logosState.S3Projectiles[0].Pos[0] < 7.5; i++ {
+	// Advance until it passes x=7 (outside S3 cells [4..6, 1]; at 2.5*0.05=0.125 cells/s,
+	// crossing 3 cells takes ~24s -> ~720 frames), then end S3.
+	for i := 0; i < 1000 && len(logos.logosState.S3Projectiles) > 0 && logos.logosState.S3Projectiles[0].Pos[0] < 7.5; i++ {
 		now += gameLogicDT
 		logosTick(ops, enemies, gameLogicDT, now, verdict)
 	}

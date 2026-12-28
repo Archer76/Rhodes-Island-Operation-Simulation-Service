@@ -2344,14 +2344,22 @@ func (cs *mainReunionCtxState) snakeRay(ctx *simCtx, ops []*operator, origin, di
 		c.takeTyped(resolveDamage(atk, "MAGIC", 1, c.def(), c.res(), 0), "MAGIC", nil, false)
 	}
 	maxSpan := float64(max(max(cs.MapW, cs.MapH), 16) + 2)
-	if logosTrySpawnLinearProjectile(
+	projKey := "projectile_enemy_bsnake"
+	abilityHint := "ScreenAttack"
+	if burn {
+		projKey = "projectile_flame"
+		abilityHint = ""
+	}
+	projSpec, _ := resolveEnemyAbilityProjectile(mrBossBsnake, abilityHint, projKey)
+	if logosTrySpawnLinearProjectileSpec(
 		ops,
+		projSpec,
 		[2]float64{float64(origin[0]), float64(origin[1])},
 		[2]float64{float64(dir[0]), float64(dir[1])},
 		best,
 		maxSpan,
 		defaultEnemyProjectileSpeed,
-		"bsnake_fireball",
+		projKey,
 		ctx.Time(),
 		ctx.verdict,
 		hitOp,
