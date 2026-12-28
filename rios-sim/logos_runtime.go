@@ -56,8 +56,10 @@ type LogosBattleState struct {
 	T1Procs int
 
 	// ---- 技能三「延异视阈」敌方弹道追踪 ----
-	S3WasActive   bool
-	S3Projectiles []*logosEnemyProjectile
+	S3WasActive      bool
+	S3Projectiles    []*logosEnemyProjectile
+	S3ClearEpoch     int
+	S3LastClearCells [][2]int
 }
 
 func newLogosBattleState(cfg *LogosRuntimeConfig, seed uint64) *LogosBattleState {

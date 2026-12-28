@@ -591,19 +591,29 @@ func (act2MainBattleHook) TickEnemies(ctx *simCtx, dt, t float64) {
 					}
 				}
 				if center != nil {
-					for _, op := range *ctx.ops {
-						if op == nil || !op.alive() {
-							continue
+					dest := center.cell
+					atkVal := e.atk()
+					deliver := func(_ float64, _ *Verdict) {
+						if ctx.ops == nil {
+							return
 						}
-						d := math.Hypot(op.cell[0]-center.cell[0], op.cell[1]-center.cell[1])
-						if d <= 1.5 {
-							scale := 2.4 - 1.4*(d/1.5)
-							if scale < 1.0 {
-								scale = 1.0
+						for _, op := range *ctx.ops {
+							if op == nil || !op.alive() {
+								continue
 							}
-							dmg := resolveDamage(e.atk()*scale, "MAGIC", 1.0, op.defense(), op.res(), op.dodgeVs("MAGIC"))
-							op.takeWithMeta(dmg, "MAGIC", nil, 0)
+							d := math.Hypot(op.cell[0]-dest[0], op.cell[1]-dest[1])
+							if d <= 1.5 {
+								scale := 2.4 - 1.4*(d/1.5)
+								if scale < 1.0 {
+									scale = 1.0
+								}
+								dmg := resolveDamage(atkVal*scale, "MAGIC", 1.0, op.defense(), op.res(), op.dodgeVs("MAGIC"))
+								op.takeWithMeta(dmg, "MAGIC", nil, 0)
+							}
 						}
+					}
+					if !logosTrySpawnHomingSkillProjectile(*ctx.ops, e, center, dest, true, "FireBall", "projectile_enemy_mpprme_ball", 2.0, e.spec.Name+"→FireBall", t, ctx.verdict, deliver) {
+						deliver(t, ctx.verdict)
 					}
 				}
 			}

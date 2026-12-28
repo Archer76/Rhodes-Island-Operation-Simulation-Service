@@ -20,12 +20,12 @@ func init() {
 }
 
 type act4MainMechConfig struct {
-	Enabled        bool     `json:"enabled"`
-	StageCode      string   `json:"stage_code,omitempty"`
-	IsH174         bool     `json:"is_h174,omitempty"`
-	RiftCells      [][2]int `json:"rift_cells,omitempty"`
-	SnakeTimeout   float64  `json:"snake_timeout,omitempty"` // 默认 999s，测试可覆写
-	FirewallDR     float64  `json:"firewall_dr,omitempty"`   // 默认 0.9
+	Enabled      bool     `json:"enabled"`
+	StageCode    string   `json:"stage_code,omitempty"`
+	IsH174       bool     `json:"is_h174,omitempty"`
+	RiftCells    [][2]int `json:"rift_cells,omitempty"`
+	SnakeTimeout float64  `json:"snake_timeout,omitempty"` // 默认 999s，测试可覆写
+	FirewallDR   float64  `json:"firewall_dr,omitempty"`   // 默认 0.9
 }
 
 func buildAct4MainMechSpec(st *Stage, raw map[string]json.RawMessage, difficulty string, out *MechOut) error {
@@ -133,11 +133,11 @@ type act4MainEnemyState struct {
 	HealCount        int
 
 	// 泄漏源 (murad)
-	MuradRevealed     bool
-	MuradChannelTime  float64
-	MuradTickAccum    float64
-	MuradCompleted    bool
-	MuradChannelOp    *operator
+	MuradRevealed    bool
+	MuradChannelTime float64
+	MuradTickAccum   float64
+	MuradCompleted   bool
+	MuradChannelOp   *operator
 }
 
 type act4MainBattleHook struct{}
@@ -449,9 +449,12 @@ func act4MainFireLineAttack(ctx *simCtx, cs *act4MainCtxState, e *enemy, horizon
 			}
 		}
 	}
-	for _, op := range targets {
+	applyLineHit := func(op *operator, atkVal float64) {
+		if op == nil || !op.alive() {
+			return
+		}
 		if physScale > 0 {
-			dmg := resolveDamage(e.atk()*physScale, "PHYSICAL", 1.0, op.defense(), op.res(), op.dodgeVs("PHYSICAL"))
+			dmg := resolveDamage(atkVal*physScale, "PHYSICAL", 1.0, op.defense(), op.res(), op.dodgeVs("PHYSICAL"))
 			op.takeWithMeta(dmg, "PHYSICAL", nil, 0)
 		}
 		if op.alive() {
@@ -462,6 +465,40 @@ func act4MainFireLineAttack(ctx *simCtx, cs *act4MainCtxState, e *enemy, horizon
 				act4MainAddOpDot(cs, op, trueDPS, dotDur)
 			}
 		}
+	}
+	atkVal := e.atk()
+	hint := "VerticalLine"
+	fallbackKey := "projectile_enemy_muama_line_v"
+	dirs := [][2]float64{{0, 1}, {0, -1}}
+	if horizontal {
+		hint = "HorizontalLineAttack"
+		fallbackKey = "projectile_enemy_muama_line_h"
+		dirs = [][2]float64{{1, 0}, {-1, 0}}
+	}
+	if strings.Contains(e.spec.EnemyID, "mutwin") {
+		if horizontal {
+			fallbackKey = "projectile_enemy_mutwin_line_h"
+		} else {
+			fallbackKey = "projectile_enemy_mutwin_line_v"
+		}
+	}
+	ps, _ := resolveEnemyAbilityProjectile(e.spec.EnemyID, hint, fallbackKey)
+	if _, s3Cells, moveScale := findActiveLogosS3(*ctx.ops); len(s3Cells) > 0 && moveScale > 0 {
+		maxDist := 24.0
+		spawnedAny := false
+		for _, dir := range dirs {
+			if logosTrySpawnPiercingLinearProjectileSpec(*ctx.ops, ps, e.position, dir, maxDist, 10.0, e.spec.Name+"→"+hint, ctx.Now(), ctx.verdict, func(op *operator, _ float64, _ *Verdict) {
+				applyLineHit(op, atkVal)
+			}) {
+				spawnedAny = true
+			}
+		}
+		if spawnedAny {
+			return
+		}
+	}
+	for _, op := range targets {
+		applyLineHit(op, atkVal)
 	}
 }
 

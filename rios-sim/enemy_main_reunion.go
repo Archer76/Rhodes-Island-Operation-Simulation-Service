@@ -2160,9 +2160,20 @@ func (cs *mainReunionCtxState) tickFaust(ctx *simCtx, e *enemy, st *mainReunionE
 			}
 		}
 		if target != nil {
-			dmg := resolveDamage(e.atk(), "PHYSICAL", scale, target.defense(), target.res(), target.dodgeVs("PHYSICAL"))
-			target.hurt(target.take(dmg))
-			mrEmitEvent(ctx, t, "main_reunion_faust_crit", target.spec.Name)
+			tgt := target
+			atkVal := e.atk()
+			sc := scale
+			deliver := func(hitT float64, _ *Verdict) {
+				if tgt == nil || !tgt.alive() {
+					return
+				}
+				dmg := resolveDamage(atkVal, "PHYSICAL", sc, tgt.defense(), tgt.res(), tgt.dodgeVs("PHYSICAL"))
+				tgt.hurt(tgt.take(dmg))
+				mrEmitEvent(ctx, hitT, "main_reunion_faust_crit", tgt.spec.Name)
+			}
+			if !logosTrySpawnHomingSkillProjectile(ops, e, tgt, [2]float64{}, false, "CriticalHit", "projectile_faust_s1", 10.0, e.spec.Name+"→"+tgt.spec.Name, t, ctx.verdict, deliver) {
+				deliver(t, ctx.verdict)
+			}
 		}
 	}
 }

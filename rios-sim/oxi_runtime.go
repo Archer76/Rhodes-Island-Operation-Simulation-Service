@@ -582,16 +582,21 @@ func (rt *OxiRuntime) TickS3(t, dt float64, op *operator, enemies []*enemy, verd
 		w.Pos[0] = w.Origin[0] + float64(w.DX)*w.Dist
 		w.Pos[1] = w.Origin[1] + float64(w.DY)*w.Dist
 
+		// 使用统一弹道引擎的条带碰撞判定内核
+		waveProj := BattleProjectile{
+			Origin:     w.Origin,
+			Pos:        w.Pos,
+			Dir:        [2]float64{float64(w.DX), float64(w.DY)},
+			Traveled:   w.Dist,
+			HalfWidth:  w.HalfWidth + 0.5,
+			ProjRadius: w.ProjR,
+		}
 		// 检测沿途碰撞
 		for _, e := range enemies {
 			if e.hp <= 0 || e.leaked || e.offMap {
 				continue
 			}
-			// 投影距离与横向距离
-			projDist := (e.position[0]-w.Origin[0])*float64(w.DX) + (e.position[1]-w.Origin[1])*float64(w.DY)
-			lateralDist := math.Abs((e.position[0]-w.Origin[0])*float64(-w.DY) + (e.position[1]-w.Origin[1])*float64(w.DX))
-
-			if math.Abs(projDist-w.Dist) <= w.ProjR && lateralDist <= (w.HalfWidth+0.5) {
+			if projectileLinearHitsPoint(&waveProj, e.position) {
 				// 发生碰撞！以火浪前锋位置引发爆炸
 				explodeCenter := w.Pos
 				for _, victim := range enemies {

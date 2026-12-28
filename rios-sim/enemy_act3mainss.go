@@ -110,14 +110,14 @@ type act3MainEnemyState struct {
 	FearRem float64
 
 	// enemy_1571_mirbst 狂躁异质裂兽
-	Phase              int
-	AliveTime          float64
-	Transitioning      bool
-	TransitionRem      float64
-	FrenzyRem          float64
-	ThrowStoneCD       float64
-	ThrowStoneRem      float64
-	IncreasedDmgUntil  map[*operator]float64
+	Phase             int
+	AliveTime         float64
+	Transitioning     bool
+	TransitionRem     float64
+	FrenzyRem         float64
+	ThrowStoneCD      float64
+	ThrowStoneRem     float64
+	IncreasedDmgUntil map[*operator]float64
 
 	// enemy_1572_folchr 圣愚
 	BaseInterval   float64
@@ -611,15 +611,29 @@ func (act3MainBattleHook) TickEnemies(ctx *simCtx, dt, t float64) {
 						}
 					}
 					if tgt != nil {
-						scale := 1.0
-						if until, has := st.IncreasedDmgUntil[tgt]; has && t < until {
-							scale = 2.0
+						target := tgt
+						atkVal := e.atk()
+						deliver := func(hitT float64, _ *Verdict) {
+							if target == nil || !target.alive() {
+								return
+							}
+							scale := 1.0
+							if until, has := st.IncreasedDmgUntil[target]; has && hitT < until {
+								scale = 2.0
+							}
+							dmg := resolveDamage(atkVal*1.50*scale, "PHYSICAL", 1.0, target.defense(), target.res(), target.dodgeVs("PHYSICAL"))
+							target.takeWithMeta(dmg, "PHYSICAL", nil, 0)
+							if target.alive() {
+								target.applyStun(10.0)
+								st.IncreasedDmgUntil[target] = hitT + 20.0
+							}
 						}
-						dmg := resolveDamage(e.atk()*1.50*scale, "PHYSICAL", 1.0, tgt.defense(), tgt.res(), tgt.dodgeVs("PHYSICAL"))
-						tgt.takeWithMeta(dmg, "PHYSICAL", nil, 0)
-						if tgt.alive() {
-							tgt.applyStun(10.0)
-							st.IncreasedDmgUntil[tgt] = t + 20.0
+						var ops []*operator
+						if ctx.ops != nil {
+							ops = *ctx.ops
+						}
+						if !logosTrySpawnHomingSkillProjectile(ops, e, target, [2]float64{}, false, "ThrowStone", "projectile_enemy_mirbst_s", 5.0, e.spec.Name+"→ThrowStone", t, ctx.verdict, deliver) {
+							deliver(t, ctx.verdict)
 						}
 					}
 				}
@@ -654,17 +668,31 @@ func (act3MainBattleHook) TickEnemies(ctx *simCtx, dt, t float64) {
 							}
 						}
 					}
-					act3MainCastArtsAOE(ctx, center, 1.7, e.atk()*0.50)
-					// 恐惧半径 1.7 内的 mcreep
-					for _, cand := range *ctx.enemies {
-						if cand == nil || !cand.alive() {
-							continue
+					dest := center
+					atkVal := e.atk()
+					deliver := func(_ float64, _ *Verdict) {
+						act3MainCastArtsAOE(ctx, dest, 1.7, atkVal*0.50)
+						// 恐惧半径 1.7 内的 mcreep
+						if ctx.enemies == nil {
+							return
 						}
-						if cst, ok2 := getEnemyActState[act3MainEnemyState](cand, act3MainID); ok2 && cst.Kind == "mcreep" {
-							if math.Hypot(cand.position[0]-center[0], cand.position[1]-center[1]) <= 1.7 {
-								cst.FearRem = math.Max(cst.FearRem, 8.0)
+						for _, cand := range *ctx.enemies {
+							if cand == nil || !cand.alive() {
+								continue
+							}
+							if cst, ok2 := getEnemyActState[act3MainEnemyState](cand, act3MainID); ok2 && cst.Kind == "mcreep" {
+								if math.Hypot(cand.position[0]-dest[0], cand.position[1]-dest[1]) <= 1.7 {
+									cst.FearRem = math.Max(cst.FearRem, 8.0)
+								}
 							}
 						}
+					}
+					var ops []*operator
+					if ctx.ops != nil {
+						ops = *ctx.ops
+					}
+					if !logosTrySpawnHomingSkillProjectile(ops, e, nil, dest, true, "PowerAttack", "projectile_enemy_folchr_power", 8.0, e.spec.Name+"→PowerAttack", t, ctx.verdict, deliver) {
+						deliver(t, ctx.verdict)
 					}
 				}
 			}

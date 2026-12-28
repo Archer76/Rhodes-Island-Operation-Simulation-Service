@@ -113,7 +113,8 @@ func isAct1MainMobTarget(id string) bool {
 }
 
 type act1MainFireball struct {
-	Angle float64 // rad, 逆时针 50°/s
+	Angle          float64 // rad, 逆时针 50°/s
+	LastClearEpoch int     // 追踪最近一次 Logos S3 弹道清除纪元
 }
 
 type act1MainDustOrb struct {
@@ -873,23 +874,36 @@ func (act1MainMobsBattleHook) TickEnemies(ctx *simCtx, dt, t float64) {
 				if e.spec.EnemyID == act1MainMobLrmzrd2 {
 					atkScale = 1.2
 				}
-				angSpd := 50.0 * math.Pi / 180.0
+				ps, _ := resolveEnemyAbilityProjectile(e.spec.EnemyID, "summonFireball", "projectile_enemy_lrmzrd")
+				baseAngSpd := 50.0 * math.Pi / 180.0
+				var ops []*operator
+				if ctx.ops != nil {
+					ops = *ctx.ops
+				}
 				kept := st.Fireballs[:0]
 				for _, fb := range st.Fireballs {
+					curPos := [2]float64{
+						e.position[0] + 0.9*math.Cos(fb.Angle),
+						e.position[1] + 0.9*math.Sin(fb.Angle),
+					}
+					if cleared, ep := logosS3CheckClearedAt(ops, curPos, ps, fb.LastClearEpoch); cleared {
+						continue
+					} else {
+						fb.LastClearEpoch = ep
+					}
+					angSpd := baseAngSpd * logosS3SpeedScaleAt(ops, curPos, ps)
 					fb.Angle = math.Mod(fb.Angle+angSpd*dt, 2.0*math.Pi)
 					fx := e.position[0] + 0.9*math.Cos(fb.Angle)
 					fy := e.position[1] + 0.9*math.Sin(fb.Angle)
 					hit := false
-					if ctx.ops != nil {
-						for _, op := range *ctx.ops {
-							if op == nil || !op.alive() {
-								continue
-							}
-							if math.Hypot(op.cell[0]-fx, op.cell[1]-fy) <= 0.45+1e-9 {
-								act1MainMobApplyMagicOp(op, e.atk()*atkScale)
-								hit = true
-								break
-							}
+					for _, op := range ops {
+						if op == nil || !op.alive() {
+							continue
+						}
+						if math.Hypot(op.cell[0]-fx, op.cell[1]-fy) <= 0.45+1e-9 {
+							act1MainMobApplyMagicOp(op, e.atk()*atkScale)
+							hit = true
+							break
 						}
 					}
 					if !hit {

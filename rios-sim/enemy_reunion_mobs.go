@@ -429,25 +429,36 @@ func (reunionMobsBattleHook) TickEnemies(ctx *simCtx, dt, t float64) {
 			}
 			st.BombUsed = true
 			// 对主目标及其周围八格（3×3）造成 100% 物理伤害，无视迷彩
-			for _, op := range ops {
-				if op == nil || !op.alive() {
-					continue
-				}
-				if math.Abs(op.cell[0]-mainTarget.cell[0]) <= 1.05 &&
-					math.Abs(op.cell[1]-mainTarget.cell[1]) <= 1.05 {
-					dmg := resolveDamage(e.atk(), "PHYSICAL", 1.0, op.defense(), op.res(), 0)
-					if dmg > 0 {
-						op.hp -= dmg
-						if op.hp <= 0 {
-							op.hp = 0
-							if ctx.verdict != nil {
-								ctx.verdict.Events = append(ctx.verdict.Events, Event{
-									T: t, Kind: "death", Who: op.spec.Name,
-								})
+			dest := mainTarget.cell
+			atkVal := e.atk()
+			fallbackKey := "projectile_bombd"
+			if id == reunionMobBombd2 {
+				fallbackKey = "projectile_bombd_2"
+			}
+			deliver := func(hitT float64, v *Verdict) {
+				for _, op := range ops {
+					if op == nil || !op.alive() {
+						continue
+					}
+					if math.Abs(op.cell[0]-dest[0]) <= 1.05 &&
+						math.Abs(op.cell[1]-dest[1]) <= 1.05 {
+						dmg := resolveDamage(atkVal, "PHYSICAL", 1.0, op.defense(), op.res(), 0)
+						if dmg > 0 {
+							op.hp -= dmg
+							if op.hp <= 0 {
+								op.hp = 0
+								if v != nil {
+									v.Events = append(v.Events, Event{
+										T: hitT, Kind: "death", Who: op.spec.Name,
+									})
+								}
 							}
 						}
 					}
 				}
+			}
+			if !logosTrySpawnHomingSkillProjectile(ops, e, mainTarget, dest, true, "Boomb", fallbackKey, 5.0, e.spec.Name+"→bomb", t, ctx.verdict, deliver) {
+				deliver(t, ctx.verdict)
 			}
 			continue
 		}
@@ -474,28 +485,35 @@ func (reunionMobsBattleHook) TickEnemies(ctx *simCtx, dt, t float64) {
 			}
 			st.BombUsed = true
 			genCS := ensureGenericEnemyMechCtx(ctx)
-			for _, op := range ops {
-				if op == nil || !op.alive() {
-					continue
-				}
-				if math.Abs(op.cell[0]-mainTarget.cell[0]) <= 1.05 &&
-					math.Abs(op.cell[1]-mainTarget.cell[1]) <= 1.05 {
-					dmg := resolveDamage(e.atk(), "MAGIC", 1.0, op.defense(), op.res(), 0)
-					if dmg > 0 {
-						op.hp -= dmg
-						if op.hp <= 0 {
-							op.hp = 0
-							if ctx.verdict != nil {
-								ctx.verdict.Events = append(ctx.verdict.Events, Event{
-									T: t, Kind: "death", Who: op.spec.Name,
-								})
+			dest := mainTarget.cell
+			atkVal := e.atk()
+			deliver := func(hitT float64, v *Verdict) {
+				for _, op := range ops {
+					if op == nil || !op.alive() {
+						continue
+					}
+					if math.Abs(op.cell[0]-dest[0]) <= 1.05 &&
+						math.Abs(op.cell[1]-dest[1]) <= 1.05 {
+						dmg := resolveDamage(atkVal, "MAGIC", 1.0, op.defense(), op.res(), 0)
+						if dmg > 0 {
+							op.hp -= dmg
+							if op.hp <= 0 {
+								op.hp = 0
+								if v != nil {
+									v.Events = append(v.Events, Event{
+										T: hitT, Kind: "death", Who: op.spec.Name,
+									})
+								}
 							}
 						}
-					}
-					if op.alive() {
-						applyGenericOperatorCold(ctx, genCS, op, 10.0)
+						if op.alive() {
+							applyGenericOperatorCold(ctx, genCS, op, 10.0)
+						}
 					}
 				}
+			}
+			if !logosTrySpawnHomingSkillProjectile(ops, e, mainTarget, dest, true, "Bomb", "projectile_iced", 5.0, e.spec.Name+"→icebomb", t, ctx.verdict, deliver) {
+				deliver(t, ctx.verdict)
 			}
 		}
 	}

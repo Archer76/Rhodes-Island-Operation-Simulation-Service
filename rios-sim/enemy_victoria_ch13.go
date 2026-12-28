@@ -963,17 +963,25 @@ func (victoriaCh13BattleHook) OnEnemyAttack(e *enemy, op *operator, ops []*opera
 		if op == nil {
 			return true
 		}
-		cs.PendingBombs = append(cs.PendingBombs, victoriaCh13PendingBomb{
-			Pos:    op.cell,
-			Timer:  4.0,
-			Radius: 1.1,
-			RawATK: e.atk(),
-			Source: e.spec.Name,
-		})
-		if verdict != nil {
-			verdict.Events = append(verdict.Events, Event{
-				T: t, Kind: "dthrow_bomb_launch", Who: e.spec.Name,
+		dest := op.cell
+		rawATK := e.atk()
+		srcName := e.spec.Name
+		deliver := func(hitT float64, v *Verdict) {
+			cs.PendingBombs = append(cs.PendingBombs, victoriaCh13PendingBomb{
+				Pos:    dest,
+				Timer:  4.0,
+				Radius: 1.1,
+				RawATK: rawATK,
+				Source: srcName,
 			})
+			if v != nil {
+				v.Events = append(v.Events, Event{
+					T: hitT, Kind: "dthrow_bomb_launch", Who: srcName,
+				})
+			}
+		}
+		if !logosTrySpawnHomingSkillProjectile(ops, e, op, dest, true, "OtherAttack", "projectile_enemy_dthrow", 8.0, srcName+"→bomb", t, verdict, deliver) {
+			deliver(t, verdict)
 		}
 		return true
 

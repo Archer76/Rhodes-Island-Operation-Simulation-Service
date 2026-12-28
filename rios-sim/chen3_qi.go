@@ -27,6 +27,8 @@ func rotateRight(dx, dy int) (int, int) {
 	return -dy, dx
 }
 
+// chen3Qi wraps a unified ProjMoveGridBounce BattleProjectile for Chen3 S3
+// ("赤刃明宵陈" 剑气), keeping its public fields synced for existing callers/tests.
 type chen3Qi struct {
 	Owner       string
 	Atk         float64
@@ -38,11 +40,14 @@ type chen3Qi struct {
 	DX          int
 	DY          int
 	Hit         map[int]bool // enemy index -> hit during current straight segment
+
+	engine *ProjectileEngine
+	proj   *BattleProjectile
 }
 
 func newChen3Qi(owner string, pos Cell, dir string, atk, minAtkScale, hpRatio, speed float64) *chen3Qi {
 	dx, dy := dirToDelta(dir)
-	return &chen3Qi{
+	q := &chen3Qi{
 		Owner:       owner,
 		Atk:         atk,
 		MinAtkScale: minAtkScale,
@@ -53,7 +58,22 @@ func newChen3Qi(owner string, pos Cell, dir string, atk, minAtkScale, hpRatio, s
 		DX:          dx,
 		DY:          dy,
 		Hit:         make(map[int]bool),
+		engine:      newProjectileEngine(),
 	}
+	q.proj = q.engine.Spawn(&BattleProjectile{
+		Label:         "chen3_s3_qi",
+		Faction:       ProjectileFactionOperator,
+		Mode:          ProjMoveGridBounce,
+		ProjectileKey: "projectile_chr_chen3_s3",
+		Pos:           [2]float64{q.X, q.Y},
+		Origin:        [2]float64{q.X, q.Y},
+		Dir:           [2]float64{float64(dx), float64(dy)},
+		DX:            dx,
+		DY:            dy,
+		Speed:         speed,
+		HitEnemies:    q.Hit,
+	})
+	return q
 }
 
 type chen3QiDamageEvent struct {
@@ -62,73 +82,59 @@ type chen3QiDamageEvent struct {
 	Now        float64
 }
 
-// Tick moves qi, turns right when blocked, and collects hits
+// Tick moves qi, turns right when blocked, and collects hits via the unified
+// ProjectileEngine (ProjMoveGridBounce).
 func (q *chen3Qi) Tick(dt float64, walkable func(x, y int) bool, enemies []*enemy, now float64) ([]chen3QiDamageEvent, error) {
 	if dt < 0 {
 		return nil, fmt.Errorf("invalid dt for chen3 qi")
 	}
-	step := q.Speed * dt
-	remain := step
-	var events []chen3QiDamageEvent
-
-	for remain > 0 {
-		move := math.Min(remain, 1.0)
-		nx := q.X + float64(q.DX)*move
-		ny := q.Y + float64(q.DY)*move
-
-		tx := int(math.Round(nx))
-		ty := int(math.Round(ny))
-
-		if walkable != nil && !walkable(tx, ty) {
-			// 前方不可走，向右转弯（最多试4次防死循环）
-			turned := false
-			curDX, curDY := q.DX, q.DY
-			for i := 0; i < 4; i++ {
-				curDX, curDY = rotateRight(curDX, curDY)
-				if walkable(int(math.Round(q.X))+curDX, int(math.Round(q.Y))+curDY) {
-					q.DX = curDX
-					q.DY = curDY
-					q.Hit = make(map[int]bool) // 拐弯刷新命中记录！
-					turned = true
-					break
-				}
-			}
-			if !turned {
-				// 四周皆不可走，停留在原处
-				remain = 0
-				break
-			}
-			remain -= move
-			continue
+	if q.engine == nil || q.proj == nil {
+		q.engine = newProjectileEngine()
+		if q.Hit == nil {
+			q.Hit = make(map[int]bool)
 		}
-
-		q.X = nx
-		q.Y = ny
-		remain -= move
-
-		// 检查穿过的敌人
-		curCell := Cell{int(math.Round(q.X)), int(math.Round(q.Y))}
-		for _, e := range enemies {
-			if e == nil || e.hp <= 0 || e.leaked || e.offMap {
-				continue
-			}
-			ex, ey := e.cell()
-			if ex == curCell[0] && ey == curCell[1] {
-				if !q.Hit[e.index] {
-					q.Hit[e.index] = true
-					// 伤害：相当于其当前生命值 hp_ratio 的法术伤害，保底自身攻击力 min_atk_scale
-					hpDmg := e.hp * q.HPRatio
-					minDmg := q.Atk * q.MinAtkScale
-					dmg := math.Max(hpDmg, minDmg)
-					events = append(events, chen3QiDamageEvent{
-						EnemyIndex: e.index,
-						Damage:     dmg,
-						Now:        now,
-					})
-				}
-			}
-		}
+		q.proj = q.engine.Spawn(&BattleProjectile{
+			Label:         "chen3_s3_qi",
+			Faction:       ProjectileFactionOperator,
+			Mode:          ProjMoveGridBounce,
+			ProjectileKey: "projectile_chr_chen3_s3",
+			Pos:           [2]float64{q.X, q.Y},
+			Origin:        [2]float64{q.X, q.Y},
+			Dir:           [2]float64{float64(q.DX), float64(q.DY)},
+			DX:            q.DX,
+			DY:            q.DY,
+			Speed:         q.Speed,
+			HitEnemies:    q.Hit,
+		})
+	}
+	// Sync any external field mutations before stepping.
+	q.proj.Pos[0] = q.X
+	q.proj.Pos[1] = q.Y
+	q.proj.DX = q.DX
+	q.proj.DY = q.DY
+	q.proj.Speed = q.Speed
+	if q.Hit != nil {
+		q.proj.HitEnemies = q.Hit
 	}
 
+	var events []chen3QiDamageEvent
+	q.proj.OnHitEnemy = func(_ *BattleProjectile, e *enemy, t float64, _ *Verdict) {
+		hpDmg := e.hp * q.HPRatio
+		minDmg := q.Atk * q.MinAtkScale
+		dmg := math.Max(hpDmg, minDmg)
+		events = append(events, chen3QiDamageEvent{
+			EnemyIndex: e.index,
+			Damage:     dmg,
+			Now:        t,
+		})
+	}
+	if err := q.engine.Tick(dt, now, nil, enemies, walkable, nil); err != nil {
+		return nil, err
+	}
+	q.X = q.proj.Pos[0]
+	q.Y = q.proj.Pos[1]
+	q.DX = q.proj.DX
+	q.DY = q.proj.DY
+	q.Hit = q.proj.HitEnemies
 	return events, nil
 }

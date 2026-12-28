@@ -30,13 +30,22 @@ type logosEnemyProjectile struct {
 	NotSlowable    bool
 	NotClearable   bool
 
-	// Linear projectile fields (e.g. Black Snake ScreenAttack / Flame cross fireballs).
+	// Linear projectile fields (e.g. Black Snake ScreenAttack / Flame cross fireballs,
+	// Muama/Mutwin line attacks, Telex InfiniteAttack).
 	Linear   bool
+	Piercing bool
 	Dir      [2]float64
 	MaxDist  float64
 	Traveled float64
+	HitOps   map[*operator]bool
 	OnHitOp  func(op *operator, t float64, verdict *Verdict)
 	OnHitCiv func(civ *enemy, t float64, verdict *Verdict)
+
+	// Skill homing / destination-impact fields (e.g. Faust crit, Bombd/Iced bomb,
+	// Dthrow bomb, Mpprme FireBall, Mirbst ThrowStone, Folchr PowerAttack).
+	UseDestPos bool
+	DestPos    [2]float64
+	OnArrive   func(t float64, verdict *Verdict)
 }
 
 // logosS3Range returns Logos's S3 absolute cell footprint (independent of
@@ -147,6 +156,196 @@ func logosTrySpawnEnemyProjectile(ops []*operator, e *enemy, target *operator, t
 			t, e.spec.Name, ps.Key, ps.MovementClass, proj.Speed, slowable, clearable, target.spec.Name, e.position[0], e.position[1])
 	}
 	return true
+}
+
+// logosTrySpawnHomingSkillProjectile intercepts an enemy homing/parabolic skill
+// projectile (targeting either a live operator or a fixed destination cell)
+// when an active Logos S3 field intersects its path AND the client
+// ProjectileSpec allows slowing or clearing. Returns true when deferred.
+func logosTrySpawnHomingSkillProjectile(
+	ops []*operator,
+	e *enemy,
+	target *operator,
+	destPos [2]float64,
+	useDestPos bool,
+	abilityHint, fallbackKey string,
+	fallbackSpeed float64,
+	label string,
+	t float64,
+	verdict *Verdict,
+	onArrive func(t float64, verdict *Verdict),
+) bool {
+	if e == nil || onArrive == nil {
+		return false
+	}
+	if !useDestPos && (target == nil || !target.alive()) {
+		return false
+	}
+	logosOp, s3Cells, moveScale := findActiveLogosS3(ops)
+	if logosOp == nil || moveScale <= 0 {
+		return false
+	}
+	ps, ok := resolveEnemyAbilityProjectile(e.spec.EnemyID, abilityHint, fallbackKey)
+	if !ok || ps == nil {
+		return false
+	}
+	slowable := ps.EffectiveSlowable()
+	clearable := ps.EffectiveClearable()
+	if !slowable && !clearable {
+		return false
+	}
+	endPos := destPos
+	if !useDestPos {
+		endPos = target.cell
+	}
+	if !logosSegmentIntersectsCells(e.position, endPos, s3Cells) {
+		return false
+	}
+	speed := ps.EffectiveSpeed(fallbackSpeed)
+	if speed <= 0 {
+		speed = defaultEnemyProjectileSpeed
+	}
+	proj := &logosEnemyProjectile{
+		Pos:            e.position,
+		Source:         e,
+		Target:         target,
+		UseDestPos:     useDestPos,
+		DestPos:        destPos,
+		ProjectileKey:  ps.Key,
+		MovementClass:  ps.MovementClass,
+		Speed:          speed,
+		ColliderRadius: ps.ColliderRadius,
+		LifeTime:       ps.LifeTime,
+		NotSlowable:    !slowable,
+		NotClearable:   !clearable,
+		OnArrive:       onArrive,
+	}
+	logosOp.logosState.S3Projectiles = append(logosOp.logosState.S3Projectiles, proj)
+	if verdict != nil {
+		verdict.Events = append(verdict.Events, Event{
+			T:    t,
+			Kind: "logos_s3_projectile_spawn",
+			Who:  label,
+		})
+	}
+	if traceOn {
+		trace("LOGOS-SKILL-PROJ-SPAWN t=%.4f label=%s proj=%s move=%s speed=%.2f pos=%.2f,%.2f dest=%.2f,%.2f",
+			t, label, ps.Key, ps.MovementClass, proj.Speed, e.position[0], e.position[1], endPos[0], endPos[1])
+	}
+	return true
+}
+
+// logosTrySpawnPiercingLinearProjectileSpec intercepts a piercing straight-line
+// enemy skill projectile (e.g. Muama/Mutwin HorizontalLineAttack/VerticalLine)
+// that can hit multiple operators along its path while still being slowed and
+// cleared by Logos S3.
+func logosTrySpawnPiercingLinearProjectileSpec(
+	ops []*operator,
+	ps *ProjectileSpec,
+	start, dir [2]float64,
+	maxDist, fallbackSpeed float64,
+	label string,
+	t float64,
+	verdict *Verdict,
+	onHitOp func(op *operator, t float64, verdict *Verdict),
+) bool {
+	logosOp, s3Cells, moveScale := findActiveLogosS3(ops)
+	if logosOp == nil || moveScale <= 0 {
+		return false
+	}
+	slowable := true
+	clearable := true
+	if ps != nil {
+		slowable = ps.EffectiveSlowable()
+		clearable = ps.EffectiveClearable()
+		if !slowable && !clearable {
+			return false
+		}
+	}
+	dirLen := math.Hypot(dir[0], dir[1])
+	if dirLen <= 1e-9 || maxDist <= 0 {
+		return false
+	}
+	ndir := [2]float64{dir[0] / dirLen, dir[1] / dirLen}
+	end := [2]float64{start[0] + ndir[0]*maxDist, start[1] + ndir[1]*maxDist}
+	if !logosSegmentIntersectsCells(start, end, s3Cells) {
+		return false
+	}
+	speed := fallbackSpeed
+	if ps != nil && ps.Speed > 0 {
+		speed = ps.Speed
+	}
+	if speed <= 0 {
+		speed = defaultEnemyProjectileSpeed
+	}
+	proj := &logosEnemyProjectile{
+		Pos:          start,
+		Linear:       true,
+		Piercing:     true,
+		Dir:          ndir,
+		MaxDist:      maxDist,
+		Speed:        speed,
+		NotSlowable:  !slowable,
+		NotClearable: !clearable,
+		HitOps:       make(map[*operator]bool),
+		OnHitOp:      onHitOp,
+	}
+	if ps != nil {
+		proj.ProjectileKey = ps.Key
+		proj.MovementClass = ps.MovementClass
+		proj.ColliderRadius = ps.ColliderRadius
+		proj.LifeTime = ps.LifeTime
+	}
+	logosOp.logosState.S3Projectiles = append(logosOp.logosState.S3Projectiles, proj)
+	if verdict != nil {
+		verdict.Events = append(verdict.Events, Event{
+			T:    t,
+			Kind: "logos_s3_projectile_spawn",
+			Who:  label,
+		})
+	}
+	return true
+}
+
+// logosS3SpeedScaleAt returns the active Logos S3 projectile movement multiplier
+// at pos for a projectile governed by ps (1.0 when unaffected).
+func logosS3SpeedScaleAt(ops []*operator, pos [2]float64, ps *ProjectileSpec) float64 {
+	if ps != nil && !ps.EffectiveSlowable() {
+		return 1.0
+	}
+	_, s3Cells, moveScale := findActiveLogosS3(ops)
+	if len(s3Cells) == 0 || moveScale <= 0 {
+		return 1.0
+	}
+	if inCells(s3Cells, cellOf(pos)) {
+		return moveScale
+	}
+	return 1.0
+}
+
+// logosS3ConsumeClearedAt reports whether any Logos S3 clear event since lastEpoch
+// covered pos for a clearable projectile, returning (cleared, latestEpoch).
+func logosS3CheckClearedAt(ops []*operator, pos [2]float64, ps *ProjectileSpec, lastEpoch int) (bool, int) {
+	if ps != nil && !ps.EffectiveClearable() {
+		return false, lastEpoch
+	}
+	maxEpoch := lastEpoch
+	cleared := false
+	for _, op := range ops {
+		if op == nil || op.spec.CharID != logosCharID || op.logosState == nil {
+			continue
+		}
+		st := op.logosState
+		if st.S3ClearEpoch > lastEpoch {
+			if st.S3ClearEpoch > maxEpoch {
+				maxEpoch = st.S3ClearEpoch
+			}
+			if inCells(st.S3LastClearCells, cellOf(pos)) {
+				cleared = true
+			}
+		}
+	}
+	return cleared, maxEpoch
 }
 
 // logosTrySpawnLinearProjectile intercepts a straight-line enemy skill
@@ -285,6 +484,36 @@ func tickLogosS3Projectiles(op *operator, st *LogosBattleState, ops []*operator,
 			}
 			hitHalfWidth := projRad + defaultUnitHitboxRadius
 			step := speed * dt
+			if p.Piercing {
+				for _, o := range ops {
+					if o == nil || !o.alive() {
+						continue
+					}
+					if p.HitOps != nil && p.HitOps[o] {
+						continue
+					}
+					dx := o.cell[0] - p.Pos[0]
+					dy := o.cell[1] - p.Pos[1]
+					d := dx*p.Dir[0] + dy*p.Dir[1]
+					perp := math.Abs(dx*p.Dir[1] - dy*p.Dir[0])
+					if d >= -projRad && d <= step+projRad && perp <= hitHalfWidth {
+						if p.HitOps == nil {
+							p.HitOps = make(map[*operator]bool)
+						}
+						p.HitOps[o] = true
+						if p.OnHitOp != nil {
+							p.OnHitOp(o, t, verdict)
+						}
+					}
+				}
+				p.Pos[0] += p.Dir[0] * step
+				p.Pos[1] += p.Dir[1] * step
+				p.Traveled += step
+				if p.Traveled < p.MaxDist {
+					remaining = append(remaining, p)
+				}
+				continue
+			}
 			bestD := step + 1e-9
 			var hitOp *operator
 			var hitCiv *enemy
@@ -336,7 +565,7 @@ func tickLogosS3Projectiles(op *operator, st *LogosBattleState, ops []*operator,
 			}
 			continue
 		}
-		if p.Target == nil || !p.Target.alive() {
+		if !p.UseDestPos && (p.Target == nil || !p.Target.alive()) {
 			continue
 		}
 		speed := p.Speed
@@ -346,12 +575,20 @@ func tickLogosS3Projectiles(op *operator, st *LogosBattleState, ops []*operator,
 		if s3Active && !p.NotSlowable && inCells(s3Cells, cellOf(p.Pos)) {
 			speed *= moveScale
 		}
-		dx := p.Target.cell[0] - p.Pos[0]
-		dy := p.Target.cell[1] - p.Pos[1]
+		dest := p.DestPos
+		if !p.UseDestPos {
+			dest = p.Target.cell
+		}
+		dx := dest[0] - p.Pos[0]
+		dy := dest[1] - p.Pos[1]
 		dist := math.Hypot(dx, dy)
 		step := speed * dt
 		if dist <= step || dist <= 1e-6 || (p.LifeTime > 0 && p.Elapsed >= p.LifeTime) {
-			resolveEnemyAttackHits(p.Source, p.Target, ops, enemies, p.EnemyATK, p.AttackTimes, p.DamageType, p.RebornBonus, t, verdict)
+			if p.OnArrive != nil {
+				p.OnArrive(t, verdict)
+			} else {
+				resolveEnemyAttackHits(p.Source, p.Target, ops, enemies, p.EnemyATK, p.AttackTimes, p.DamageType, p.RebornBonus, t, verdict)
+			}
 			continue
 		}
 		p.Pos[0] += (dx / dist) * step
@@ -365,11 +602,16 @@ func tickLogosS3Projectiles(op *operator, st *LogosBattleState, ops []*operator,
 // currently inside Logos's S3 range (dealing 0 damage). Out-of-range or
 // non-clearable projectiles are kept.
 func clearLogosS3ProjectilesInRange(op *operator, st *LogosBattleState, t float64, verdict *Verdict) {
-	if st == nil || len(st.S3Projectiles) == 0 {
+	if st == nil {
 		return
 	}
 	s3Cells := logosS3Range(op)
 	if len(s3Cells) == 0 {
+		return
+	}
+	st.S3ClearEpoch++
+	st.S3LastClearCells = s3Cells
+	if len(st.S3Projectiles) == 0 {
 		return
 	}
 	remaining := st.S3Projectiles[:0]
