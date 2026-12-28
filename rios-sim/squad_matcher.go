@@ -53,6 +53,14 @@ type StageProfile struct {
 	LevitateImmuneCount int          `json:"levitate_immune_count"`
 	StatusImmuneRatio   float64      `json:"status_immune_ratio"`
 	BossCount           int          `json:"boss_count"`
+	BossMaxHP           float64      `json:"boss_max_hp,omitempty"`
+	BossMaxDEF          float64      `json:"boss_max_def,omitempty"`
+	BossMaxRES          float64      `json:"boss_max_res,omitempty"`
+	BossMaxEpRes        float64      `json:"boss_max_ep_res,omitempty"`
+	HeavyEnemyMaxDEF    float64      `json:"heavy_enemy_max_def,omitempty"`
+	HeavyEnemyMaxRES    float64      `json:"heavy_enemy_max_res,omitempty"`
+	ThreatPhysATK       float64      `json:"threat_phys_atk,omitempty"`
+	ThreatArtsATK       float64      `json:"threat_arts_atk,omitempty"`
 	StealthCount        int          `json:"stealth_count"`
 	HasSpyDisguise      bool         `json:"has_spy_disguise"`
 	HasElementalDamage  bool         `json:"has_elemental_damage"`
@@ -72,13 +80,17 @@ type SquadMatchQuery struct {
 }
 
 type SquadPick struct {
-	Operator string   `json:"operator"`
-	CharID   string   `json:"char_id"`
-	Role     string   `json:"role"`
-	Cost     int      `json:"cost"`
-	Power    float64  `json:"power"`
-	Tags     []string `json:"tags,omitempty"`
-	Reason   string   `json:"reason"`
+	Operator       string   `json:"operator"`
+	CharID         string   `json:"char_id"`
+	Role           string   `json:"role"`
+	Cost           int      `json:"cost"`
+	Power          float64  `json:"power"`
+	BossCycleDmg   float64  `json:"boss_cycle_dmg,omitempty"`
+	BossPenRatio   float64  `json:"boss_pen_ratio,omitempty"`
+	SelfSurviveSec float64  `json:"self_survive_sec,omitempty"`
+	SelfHardness   float64  `json:"self_hardness,omitempty"`
+	Tags           []string `json:"tags,omitempty"`
+	Reason         string   `json:"reason"`
 }
 
 // Keep placement search focused on damage dealers that can affect a crowd.
@@ -121,14 +133,41 @@ type matcherCharMeta struct {
 	} `json:"skills"`
 	Phases []struct {
 		AttributesKeyFrames []struct {
-			Data struct {
-				Cost     int     `json:"cost"`
-				ATK      float64 `json:"atk"`
-				BlockCnt int     `json:"blockCnt"`
-				Respawn  float64 `json:"respawnTime"`
+			Level int `json:"level"`
+			Data  struct {
+				MaxHP           float64 `json:"maxHp"`
+				Cost            int     `json:"cost"`
+				ATK             float64 `json:"atk"`
+				Def             float64 `json:"def"`
+				MagicResistance float64 `json:"magicResistance"`
+				BaseAttackTime  float64 `json:"baseAttackTime"`
+				BlockCnt        int     `json:"blockCnt"`
+				Respawn         float64 `json:"respawnTime"`
 			} `json:"data"`
 		} `json:"attributesKeyFrames"`
 	} `json:"phases"`
+	FavorKeyFrames []struct {
+		Level int `json:"level"`
+		Data  struct {
+			MaxHP           float64 `json:"maxHp"`
+			ATK             float64 `json:"atk"`
+			Def             float64 `json:"def"`
+			MagicResistance float64 `json:"magicResistance"`
+		} `json:"data"`
+	} `json:"favorKeyFrames"`
+	Talents []struct {
+		Candidates []struct {
+			UnlockCondition struct {
+				Phase any `json:"phase"`
+				Level int `json:"level"`
+			} `json:"unlockCondition"`
+			Description string `json:"description"`
+			Blackboard  []struct {
+				Key   string  `json:"key"`
+				Value float64 `json:"value"`
+			} `json:"blackboard"`
+		} `json:"candidates"`
+	} `json:"talents"`
 }
 
 func (m matcherCharMeta) rarityStars() int {
@@ -344,11 +383,42 @@ func analyzeStageProfile(st *Stage, inputs *buildInputs, difficulty string) Stag
 					p.LevitateImmuneCount += cnt
 				}
 			}
-			if isEnemyBossLevelType(es.LevelType) {
-				p.BossCount += cnt
+			if def > p.HeavyEnemyMaxDEF {
+				p.HeavyEnemyMaxDEF = def
 			}
-			if atk := derefFloat(es.Atk); atk > p.MaxEnemyATK {
-				p.MaxEnemyATK = atk
+			if res > p.HeavyEnemyMaxRES {
+				p.HeavyEnemyMaxRES = res
+			}
+			isBoss := isEnemyBossLevelType(es.LevelType)
+			if isBoss {
+				p.BossCount += cnt
+				if hp := derefFloat(es.MaxHP); hp > p.BossMaxHP {
+					p.BossMaxHP = hp
+				}
+				if def > p.BossMaxDEF {
+					p.BossMaxDEF = def
+				}
+				if res > p.BossMaxRES {
+					p.BossMaxRES = res
+				}
+				if epDR := derefFloat(es.EpDamageResistance); epDR > p.BossMaxEpRes {
+					p.BossMaxEpRes = epDR
+				}
+			}
+			if atk := derefFloat(es.Atk); atk > 0 {
+				if atk > p.MaxEnemyATK {
+					p.MaxEnemyATK = atk
+				}
+				if strings.EqualFold(es.ApplyWay, "MELEE") || strings.EqualFold(es.ApplyWay, "ALL") || es.ApplyWay == "" {
+					if atk > p.ThreatPhysATK {
+						p.ThreatPhysATK = atk
+					}
+				}
+				if isBoss || strings.EqualFold(es.ApplyWay, "RANGED") {
+					if atk > p.ThreatArtsATK {
+						p.ThreatArtsATK = atk
+					}
+				}
 			}
 			if strings.HasPrefix(sp.EnemyID, "enemy_1020_obsv") ||
 				strings.HasPrefix(sp.EnemyID, "enemy_1175_dushdo") ||
@@ -500,6 +570,8 @@ type scoredRosterOp struct {
 	globalSkillSlot int
 	tags            map[string]bool
 	skillText       string
+	bossDmg         bossDamageEstimate
+	durability      groundDurabilityEstimate
 }
 
 func (m matcherCharMeta) maxBlock() int {
@@ -859,6 +931,12 @@ func MatchSquadForStage(st *Stage, inputs *buildInputs, roster *core.RosterRead,
 		maxSquad = len(cands)
 	}
 
+	skillTable, _ := LoadSkillTable()
+	for i := range cands {
+		cands[i].bossDmg = estimateOpBossDamage(cands[i], prof, skillTable)
+		cands[i].durability = estimateGroundSelfDurability(cands[i], prof, skillTable)
+	}
+
 	picked := map[string]bool{}
 	type probeKey struct {
 		charID, module     string
@@ -889,13 +967,17 @@ func MatchSquadForStage(st *Stage, inputs *buildInputs, roster *core.RosterRead,
 		sort.Strings(tags)
 		res.Operators = append(res.Operators, c.entry.Name)
 		res.Picks = append(res.Picks, SquadPick{
-			Operator: c.entry.Name,
-			CharID:   c.entry.CharID,
-			Role:     role,
-			Cost:     c.cost,
-			Power:    math.Round(c.power*10) / 10,
-			Tags:     tags,
-			Reason:   reason,
+			Operator:       c.entry.Name,
+			CharID:         c.entry.CharID,
+			Role:           role,
+			Cost:           c.cost,
+			Power:          math.Round(c.power*10) / 10,
+			BossCycleDmg:   math.Round(c.bossDmg.CycleDmg),
+			BossPenRatio:   math.Round(c.bossDmg.PenRatio*100) / 100,
+			SelfSurviveSec: math.Round(c.durability.SurviveSec*10) / 10,
+			SelfHardness:   math.Round(c.durability.HardnessScore*10) / 10,
+			Tags:           tags,
+			Reason:         reason,
 		})
 	}
 
@@ -980,9 +1062,9 @@ func MatchSquadForStage(st *Stage, inputs *buildInputs, roster *core.RosterRead,
 			if !c.tags["tank"] {
 				return 0, false
 			}
-			bonus := 0.0
+			bonus := c.durability.HardnessScore * 0.40
 			if c.tags["heal_tank"] {
-				bonus += 35.0
+				bonus += 25.0
 			}
 			return c.power + bonus - float64(c.cost)*2.0, true
 		})
@@ -1076,19 +1158,18 @@ func MatchSquadForStage(st *Stage, inputs *buildInputs, roster *core.RosterRead,
 
 	for t := 0; t < tankTarget; t++ {
 		wantHealTank := t == 0 && (prof.SurvivalPressure == "high" || prof.SurvivalPressure == "extreme" || prof.OpenerPolicy != OpenerTankFirst)
-		pickBest("tank", "地面阻挡与承伤", func(c scoredRosterOp) (float64, bool) {
+		pickBest("tank", "地面阻挡与承伤（含自身硬度评估）", func(c scoredRosterOp) (float64, bool) {
 			if !c.tags["tank"] {
 				return 0, false
 			}
-			bonus := 0.0
-			if wantHealTank && c.tags["heal_tank"] {
-				bonus += 20.0
-			} else if !wantHealTank && c.tags["main_tank"] {
-				bonus += 20.0
+			// 基于干员自身血量/防御/法抗/减伤/自疗/护盾计算的硬度分
+			hardnessWeight := 0.45
+			if t > 0 {
+				hardnessWeight = 0.65
 			}
-			// 全局环境伤害或极限生存压力关的第 2 个重装位优先不屈者（护盾/自回），可无医疗单守侧路或硬扛弹幕
-			if (prof.HasGlobalHazard || prof.SurvivalPressure == "extreme") && t > 0 && c.tags["self_sustain_tank"] {
-				bonus += 45.0
+			bonus := c.durability.HardnessScore * hardnessWeight
+			if wantHealTank && c.tags["heal_tank"] {
+				bonus += 18.0
 			}
 			if prof.MaxCost <= 35 {
 				bonus -= float64(c.cost) * 1.5
@@ -1215,7 +1296,14 @@ func MatchSquadForStage(st *Stage, inputs *buildInputs, roster *core.RosterRead,
 
 	dpsMechanismBonus := func(c scoredRosterOp) float64 {
 		b := 0.0
-		if dualHighRes {
+		if prof.BossCount > 0 && prof.BossMaxHP > 0 && c.bossDmg.CycleDmg > 0 {
+			// Boss 关定量有效伤害贡献：覆盖真伤/元素/高法穿/高 DPH 爆发，自动降权抛光区干员
+			dmgRatio := math.Min(1.0, c.bossDmg.CycleDmg/prof.BossMaxHP)
+			b += dmgRatio*80.0 + c.bossDmg.PenRatio*22.0
+			if c.bossDmg.PenRatio <= 0.12 && !c.tags["true_dmg"] && !c.tags["elemental"] && !c.tags["global_carry"] && !c.tags["weakness_dmg"] {
+				b -= 35.0
+			}
+		} else if dualHighRes {
 			extremeDual := prof.DualHighResCount >= 10
 			if c.tags["true_dmg"] {
 				if extremeDual {
@@ -1314,6 +1402,66 @@ func MatchSquadForStage(st *Stage, inputs *buildInputs, roster *core.RosterRead,
 			return c.power + bonus, true
 		}) {
 			break
+		}
+	}
+
+	// Boss 关配队总有效伤害兜底校验：若已选主力输出对 Boss 的单轮有效总伤偏低，
+	// 用板凳中最高有效 Boss 输出的干员替换最低有效输出的 flex_carry 补位。
+	if prof.BossCount > 0 && prof.BossMaxHP > 0 && len(res.Picks) > 0 {
+		var top4Dmg []float64
+		worstFlexIdx := -1
+		worstFlexDmg := math.MaxFloat64
+		for i, pk := range res.Picks {
+			if pk.BossCycleDmg > 0 {
+				top4Dmg = append(top4Dmg, pk.BossCycleDmg)
+			}
+			if pk.Role == "flex_carry" && pk.BossCycleDmg < worstFlexDmg {
+				worstFlexDmg = pk.BossCycleDmg
+				worstFlexIdx = i
+			}
+		}
+		sort.Slice(top4Dmg, func(i, j int) bool { return top4Dmg[i] > top4Dmg[j] })
+		sumTop4 := 0.0
+		for i := 0; i < len(top4Dmg) && i < 4; i++ {
+			sumTop4 += top4Dmg[i]
+		}
+		if worstFlexIdx >= 0 && sumTop4 < prof.BossMaxHP*0.75 {
+			bestBenchIdx := -1
+			bestBenchDmg := worstFlexDmg * 1.25
+			for i, c := range cands {
+				if picked[c.entry.Name] || !c.tags["dps"] || !isSimReady(c) {
+					continue
+				}
+				if c.bossDmg.CycleDmg > bestBenchDmg {
+					bestBenchDmg = c.bossDmg.CycleDmg
+					bestBenchIdx = i
+				}
+			}
+			if bestBenchIdx >= 0 {
+				c := cands[bestBenchIdx]
+				oldName := res.Picks[worstFlexIdx].Operator
+				delete(picked, oldName)
+				picked[c.entry.Name] = true
+				tags := make([]string, 0, len(c.tags))
+				for k := range c.tags {
+					tags = append(tags, k)
+				}
+				sort.Strings(tags)
+				res.Operators[worstFlexIdx] = c.entry.Name
+				res.Picks[worstFlexIdx] = SquadPick{
+					Operator:       c.entry.Name,
+					CharID:         c.entry.CharID,
+					Role:           "flex_carry",
+					Cost:           c.cost,
+					Power:          math.Round(c.power*10) / 10,
+					BossCycleDmg:   math.Round(c.bossDmg.CycleDmg),
+					BossPenRatio:   math.Round(c.bossDmg.PenRatio*100) / 100,
+					SelfSurviveSec: math.Round(c.durability.SurviveSec*10) / 10,
+					SelfHardness:   math.Round(c.durability.HardnessScore*10) / 10,
+					Tags:           tags,
+					Reason:         "Boss 关有效伤害补强",
+				}
+			}
 		}
 	}
 
