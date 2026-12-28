@@ -884,6 +884,13 @@ func (idx *leakRouteIndex) findInterceptCandidates(
 		directBlock bool
 		score       float64
 	}
+	// Sum in a fixed order. A map's iteration order can otherwise
+	// change the last bit of equal coverage scores and break beam ties.
+	cells := make([][2]int, 0, len(routeCells))
+	for cell := range routeCells {
+		cells = append(cells, cell)
+	}
+	cells = SortedSpots(cells)
 	threatScale := math.Min(2.5, math.Max(1.0, primaryThreat/2.0))
 	hits := make([]scoredIntercept, 0, 32)
 	for _, e := range idx.entries {
@@ -902,10 +909,10 @@ func (idx *leakRouteIndex) findInterceptCandidates(
 		directBlock := !isFlying && e.isMelee && !rOp.IsFlagBearer && !rOp.NoGroundBlockOnSkill && routeCells[e.cand.Position] > 0
 		coveredCells := 0
 		coveredDwell := 0.0
-		for c, dw := range routeCells {
+		for _, c := range cells {
 			if e.coverSet[c] {
 				coveredCells++
-				coveredDwell += dw
+				coveredDwell += routeCells[c]
 			}
 		}
 		hiCovered := 0
@@ -2376,6 +2383,17 @@ func (pool *lnsBatch) addSeed(st *Stage, sd scoredState, baseCands, fallbackCand
 			groups = append(groups, group{q, plans})
 		}
 	}
+	if len(sd.state) < pool.maxOps {
+		var gap []tacticalCandidate
+		for _, c := range openingGap(sd, roles, leakIdx) {
+			next := append([]CandidateRow{sd.state[0], c}, sd.state[1:]...)
+			p := planFromStatePreservingTactics(st.LevelID, next, sd.plan, roster)
+			gap = append(gap, tacticalCandidate{state: next, plan: p, label: "开局间隙拦截 " + c.Operator})
+		}
+		queue(len(gap), gap)
+	}
+	queue(10, hiddenCrossings(st, sd, roles, altSkills, leakIdx, roster, pool.maxOps))
+	queue(16, escortReturns(st, sd, roles, respawnByOp, allyPool))
 	queue(2, releaseEscorts(sd))
 	// Generate beyond each allocation so a previously evaluated prefix
 	// doesn't spend the quota. Only validated, novel plans consume slots.
@@ -2517,6 +2535,17 @@ func refineWithV5LNSWithBudget(
 		}
 		roundStart := time.Now()
 		pool := lnsBatch{limit: maxPerRound, minOps: minOps, maxOps: maxOps, seen: seenPlans}
+		if !finishOnly && maxLNSWallTime >= 30*time.Second && time.Since(lnsStart) < maxLNSWallTime*3/4 {
+			// Run this neighborhood under the same deadline and plan cache.
+			// Retain the normal quota for small repairs and alternate seeds.
+			if wave := waveRepairs(st, curSeeds[0], roles, leakIdx, roster); len(wave) > 0 {
+				const waveLimit = 160
+				pool.limit += waveLimit
+				pool.add(waveLimit, wave)
+			}
+		}
+		roundLimit := maxPerRound + len(pool.items)
+		pool.limit = roundLimit
 		if finishOnly {
 			// The final repair may have consumed the entire round. Give the
 			// newly discovered endgame one bounded pass, independent of depth.
@@ -2524,21 +2553,21 @@ func refineWithV5LNSWithBudget(
 		} else {
 			reserved := false
 			for idx, sd := range curSeeds {
-				if len(pool.items) >= maxPerRound {
+				if len(pool.items) >= roundLimit {
 					break
 				}
 				// Reserve a few slots for the alternate seed. Return unused slots
 				// to the primary seed without marking unevaluated plans as seen.
 				if idx == 0 && len(curSeeds) > 1 {
-					pool.limit = maxPerRound - maxPerRound/8
+					pool.limit = roundLimit - maxPerRound/8
 				}
 				pool.addSeed(st, sd, baseCands, fallbackCands, roles, altSkills, allyPool, leakIdx, respawnByOp, roster, maxPerRound == slowPerRound || idx > 0)
 				if idx == 0 && len(pool.items) == pool.limit {
 					reserved = true
 				}
-				pool.limit = maxPerRound
+				pool.limit = roundLimit
 			}
-			if reserved && len(pool.items) < maxPerRound {
+			if reserved && len(pool.items) < roundLimit {
 				pool.addSeed(st, curSeeds[0], baseCands, fallbackCands, roles, altSkills, allyPool, leakIdx, respawnByOp, roster, maxPerRound == slowPerRound)
 			}
 		}

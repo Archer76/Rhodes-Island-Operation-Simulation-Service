@@ -147,6 +147,7 @@ type SolveOut struct {
 // 在余命超时残局（TimedOut && Life > 0）中，优先比较剩余残兵数（越少越接近清场 3★），
 // 避免无限刷新召唤物导致的高击杀数掩盖真实清场进度。
 type rankKey struct {
+	escort               escortProgress
 	stars                int
 	life                 int
 	negClearableRemnants int
@@ -175,6 +176,15 @@ func (a rankKey) better(b rankKey) bool {
 	}
 	if a.leakProgress != b.leakProgress {
 		return a.leakProgress > b.leakProgress
+	}
+	if a.escort.waves != b.escort.waves {
+		return a.escort.waves > b.escort.waves
+	}
+	if a.escort.safeWaves != b.escort.safeWaves {
+		return a.escort.safeWaves > b.escort.safeWaves
+	}
+	if a.escort.survivors != b.escort.survivors {
+		return a.escort.survivors > b.escort.survivors
 	}
 	return cmp.Compare(a.damage, b.damage) > 0
 }
@@ -239,6 +249,7 @@ func rankOf(v *Verdict) rankKey {
 		negRem = -v.clearableRemnants()
 	}
 	return rankKey{
+		escort:               barrageProgress(v),
 		stars:                starsOf(v),
 		life:                 v.Life,
 		negClearableRemnants: negRem,
@@ -702,6 +713,13 @@ func SolveWithProgress(level, path string, q SolveQuery, notify func(progress.Sn
 	baseCands := expandMultiSkillCandidates(cands.Rows, q, roster)
 	baseCands = injectSafeCornerCandidatesForGlobalCarries(st, baseCands, roster, q.Operators)
 	roles := buildOpRoleIndex(baseCands)
+	if match, ok := out.Params["matched_squad"].(SquadMatchResult); ok {
+		for _, pick := range match.Picks {
+			r := roles[pick.Operator]
+			r.WaveClear = pick.waveClear()
+			roles[pick.Operator] = r
+		}
+	}
 	allyPool := buildAllyCoveragePool(st, q, roster, roles, baseCands)
 	leakIdx := buildLeakRouteIndex(st, inputs, q, roster, roles, baseCands)
 	baseCands = injectEarlyThreatInterceptCandidates(st, inputs, baseCands, roles, leakIdx)

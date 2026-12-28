@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"slices"
 	"sort"
 	"strings"
 
@@ -78,6 +79,26 @@ type SquadPick struct {
 	Power    float64  `json:"power"`
 	Tags     []string `json:"tags,omitempty"`
 	Reason   string   `json:"reason"`
+}
+
+// Keep placement search focused on damage dealers that can affect a crowd.
+func (p SquadPick) waveClear() bool {
+	return slices.Contains(p.Tags, "core_carry") && (slices.Contains(p.Tags, "multi_target") || slices.Contains(p.Tags, "range_aoe"))
+}
+
+// In an air-heavy wave blocking is of limited help. Prefer a ranged
+// multi-target carry to another single-target specialist in the flex slots.
+func airWaveBonus(prof StageProfile, tags map[string]bool) float64 {
+	if prof.TotalEnemies <= 0 || prof.FlyingCount*3 < prof.TotalEnemies || !tags["ranged"] || !tags["anti_air"] {
+		return 0
+	}
+	if tags["range_aoe"] {
+		return 16
+	}
+	if tags["multi_target"] {
+		return 10
+	}
+	return 0
 }
 
 type SquadMatchResult struct {
@@ -1256,7 +1277,7 @@ func MatchSquadForStage(st *Stage, inputs *buildInputs, roster *core.RosterRead,
 			if !c.tags["dps"] && !c.tags["support"] {
 				return 0, false
 			}
-			bonus := dpsMechanismBonus(c)
+			bonus := dpsMechanismBonus(c) + airWaveBonus(prof, c.tags)
 			if c.tags["core_carry"] {
 				bonus += 35.0
 			}

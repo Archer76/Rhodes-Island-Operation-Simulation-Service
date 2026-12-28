@@ -19,6 +19,7 @@ import (
 // solver_v2.go：求解器 v2 一期增强（故障驱动扩展 + 先锋/早漏前置 + 多技能候选 + 多样性 Beam + 3★ 反向删人精简）。
 
 type opRoleInfo struct {
+	WaveClear            bool
 	Block                int
 	Profession           string
 	IsVanguard           bool
