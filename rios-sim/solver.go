@@ -980,6 +980,33 @@ func SolveWithProgress(level, path string, q SolveQuery, notify func(progress.Sn
 			}
 		}
 	}
+	// Preserve explicit wall budgets and manual searches. Run this only on
+	// the final plan, so tactic reconstruction cannot undo a moved return.
+	if _, matched := out.Params["matched_squad"]; matched && q.MaxWallSec == 0 && overall != nil && overall.v.Leaks == 1 {
+		p, v, extra := refineSingleLeak(overall.plan, overall.v, st.Map.MeleeSpots(), roles, st.Options.CharacterLimit, minOps, func(p core.PlayPlan) *Verdict {
+			_, v, _, err := evalPlanWithInputsContext(context.Background(), level, path, q, st, p, inputs)
+			if err != nil {
+				return nil
+			}
+			return v
+		})
+		stats.Evaluated += extra
+		if p != overall.plan {
+			overall.plan, overall.v, overall.key = p, v, rankOf(v)
+			out.OK = starsOf(v) == 3
+			if out.OK {
+				stats.Stars3++
+			}
+			names := map[string]bool{}
+			for _, d := range p.Deploys {
+				names[d.Operator] = true
+			}
+			out.Depth = len(names)
+			out.Note = fmt.Sprintf("%s：%s", p.Title, verdictLine(v, maxLife))
+			snap.Evaluated, snap.BestStars, snap.BestLine = stats.Evaluated, starsOf(v), out.Note
+			emit("refining", out.Note)
+		}
+	}
 	out.Evaluated = stats.Evaluated
 	out.Covered = stats
 	if overall == nil && stats.Incomplete > 0 {
