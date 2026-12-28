@@ -309,20 +309,25 @@ func waveBenchSurvivalRepairs(
 			}
 		}
 		for _, c := range baseCands {
-			if len(bench) >= 8 {
+			if len(bench) >= 10 {
 				break
 			}
 			r := roles[c.Operator]
-			if !usedOp[c.Operator] && (r.Profession == "MEDIC" || r.Profession == "TANK") {
+			if !usedOp[c.Operator] && (r.Profession == "MEDIC" || r.Profession == "TANK" || r.WaveClear) {
 				add(c)
 			}
 		}
-		insertAt := min(prefix+2, len(rem))
+		insertPositions := []int{}
+		seenPos := map[int]bool{}
+		for _, pos := range []int{min(prefix+3, len(rem)), drop, min(prefix+2, len(rem)), prefix} {
+			if pos < 0 || pos > len(rem) || seenPos[pos] {
+				continue
+			}
+			seenPos[pos] = true
+			insertPositions = append(insertPositions, pos)
+		}
 		for _, bc := range bench {
-			for _, pos := range []int{prefix, insertAt} {
-				if pos < 0 || pos > len(rem) {
-					continue
-				}
+			for _, pos := range insertPositions {
 				next := make([]CandidateRow, 0, len(rem)+1)
 				next = append(next, rem[:pos]...)
 				next = append(next, bc)
@@ -333,7 +338,7 @@ func waveBenchSurvivalRepairs(
 					plan:  p,
 					label: fmt.Sprintf("高压替补保活 %s@%v", bc.Operator, bc.Position),
 				})
-				if len(out) >= 24 {
+				if len(out) >= 36 {
 					return out
 				}
 			}

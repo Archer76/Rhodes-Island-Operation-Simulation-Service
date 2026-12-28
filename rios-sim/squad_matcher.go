@@ -607,6 +607,9 @@ func buildRosterCandidatesForMatcher(roster *core.RosterRead) []scoredRosterOp {
 				tags["healer_support"] = true
 			} else {
 				tags["main_tank"] = true
+				if sub == "unyield" {
+					tags["self_sustain_tank"] = true
+				}
 			}
 		case "MEDIC":
 			tags["medic"] = true
@@ -683,10 +686,14 @@ func buildRosterCandidatesForMatcher(roster *core.RosterRead) []scoredRosterOp {
 			tags["dps"] = true
 			tags["range_aoe"] = true
 		}
-		// 伤害类型特征：真实伤害 / 元素与脆弱弱点伤害
+		// 伤害类型特征：真实伤害 / 元素与脆弱弱点伤害 / 敌方弹道拦截
 		fullDesc := descriptionMarkup.ReplaceAllString(skillText, "")
 		if strings.Contains(fullDesc, "真实伤害") {
 			tags["true_dmg"] = true
+		}
+		if (strings.Contains(fullDesc, "敌方子弹") || strings.Contains(fullDesc, "投射物")) &&
+			(strings.Contains(fullDesc, "飞行速度") || strings.Contains(fullDesc, "清除")) {
+			tags["projectile_intercept"] = true
 		}
 		if strings.Contains(fullDesc, "元素损伤") || strings.Contains(fullDesc, "元素伤害") || strings.Contains(fullDesc, "凋亡损伤") ||
 			strings.Contains(fullDesc, "灼燃损伤") || strings.Contains(fullDesc, "神经损伤") {
@@ -1079,6 +1086,10 @@ func MatchSquadForStage(st *Stage, inputs *buildInputs, roster *core.RosterRead,
 			} else if !wantHealTank && c.tags["main_tank"] {
 				bonus += 20.0
 			}
+			// 全局环境伤害或极限生存压力关的第 2 个重装位优先不屈者（护盾/自回），可无医疗单守侧路或硬扛弹幕
+			if (prof.HasGlobalHazard || prof.SurvivalPressure == "extreme") && t > 0 && c.tags["self_sustain_tank"] {
+				bonus += 45.0
+			}
 			if prof.MaxCost <= 35 {
 				bonus -= float64(c.cost) * 1.5
 				if prof.MaxCost > 0 && float64(c.cost) > prof.MaxCost {
@@ -1205,12 +1216,19 @@ func MatchSquadForStage(st *Stage, inputs *buildInputs, roster *core.RosterRead,
 	dpsMechanismBonus := func(c scoredRosterOp) float64 {
 		b := 0.0
 		if dualHighRes {
+			extremeDual := prof.DualHighResCount >= 10
 			if c.tags["true_dmg"] {
-				b += 28.0
+				if extremeDual {
+					b += 65.0
+				} else {
+					b += 28.0
+				}
 			}
 			if c.tags["weakness_dmg"] || c.tags["elemental"] {
 				if highEpRes && !c.tags["weakness_dmg"] {
 					b += 8.0
+				} else if extremeDual && c.tags["elemental"] {
+					b += 45.0
 				} else {
 					b += 20.0
 				}
@@ -1236,6 +1254,10 @@ func MatchSquadForStage(st *Stage, inputs *buildInputs, roster *core.RosterRead,
 		// 塑灵术士/召唤阻挡干员在多蓝门/鉴谍/高压图具备额外阻挡价值
 		if multiBlockNeed && !q.directDefense && c.tags["summon_blocker"] {
 			b += 22.0
+		}
+		// 全局环境/弹幕高压关：优先具备敌方弹道减速/清除能力的干员
+		if prof.HasGlobalHazard && c.tags["projectile_intercept"] {
+			b += 55.0
 		}
 		// 高硬控免疫关卡：仅对非核心输出的纯控场位降权，避免误伤附带异常效果的高倍率核心输出
 		if controlsResisted(prof, c.tags) && !c.tags["core_carry"] && !c.tags["true_dmg"] && !c.tags["range_aoe"] {

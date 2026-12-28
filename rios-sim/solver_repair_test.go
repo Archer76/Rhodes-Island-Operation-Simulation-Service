@@ -131,10 +131,25 @@ func TestSolverEscortProgress(t *testing.T) {
 	if !rankOf(&a).better(rankOf(&b)) {
 		t.Fatal("ignored total waves")
 	}
-	a.Leaks = 1
-	b.CivilianLosses = nil
-	if rankOf(&a).escort != (escortProgress{}) || rankOf(&b).escort != (escortProgress{}) {
+	// Surviving all barrage waves with zero civilian losses must beat dying to
+	// civilian losses during the barrage (even if a boss later leaks equal life).
+	survived := a
+	survived.CivilianLosses = nil
+	survived.Leaks = 1
+	survived.LeakEvents = [][3]any{{30.0, "boss", 1}}
+	if !rankOf(&survived).better(rankOf(&a)) {
+		t.Fatal("zero-civilian-loss barrage survival should outrank civilian-loss failure")
+	}
+	unrelated := Verdict{Deployed: 4, OperatorDeaths: 1, Leaks: 1}
+	if rankOf(&unrelated).escort != (escortProgress{}) {
 		t.Fatal("unrelated fight changed")
+	}
+	// Negative life from boss timeout self-destruct must clamp to 0 so a 0-leak
+	// 100-kill run outranks a 3-leak 92-kill failure with life=0.
+	negLife := Verdict{Won: false, Life: -96, Kills: 100, Leaks: 0}
+	zeroLife := Verdict{Won: false, Life: 0, Kills: 92, Leaks: 3, LeakEvents: [][3]any{{50.0, "a", 1}, {60.0, "b", 1}, {70.0, "c", 1}}}
+	if !rankOf(&negLife).better(rankOf(&zeroLife)) {
+		t.Fatal("clamped negative-life 0-leak run should outrank 3-leak failure")
 	}
 }
 
@@ -194,13 +209,17 @@ func TestSolverEscortProgressAndDynamicTileReuse(t *testing.T) {
 		t.Fatal("delaying second civilian loss should rank strictly higher")
 	}
 
-	// Freed tile from dead operator must be reusable and dual-row pairs generated.
+	// Escort returns must avoid already-used plan coordinates (to satisfy
+	// core.PlayPlan.Validate) and generate dual-row paired redeployments.
 	row := []Tile{{Buildable: "MELEE"}, {Buildable: "MELEE"}, {Buildable: "MELEE"}}
 	st := &Stage{Map: StageMap{Width: 3, Height: 2, Tiles: [][]Tile{row, row}}}
-	p := core.PlayPlan{Deploys: []core.DeployOrder{
-		{Operator: "tank", Position: [2]int{1, 0}},
-		{Operator: "guard", Position: [2]int{1, 1}},
-	}}
+	p := core.PlayPlan{
+		Stage: "test_escort",
+		Deploys: []core.DeployOrder{
+			{Operator: "tank", Position: [2]int{1, 0}, Direction: "Left", Skill: 1},
+			{Operator: "guard", Position: [2]int{1, 1}, Direction: "Left", Skill: 1},
+		},
+	}
 	v := &Verdict{
 		CivilianLosses: []CivilianLoss{{Time: 80, Cell: [2]int{2, 0}}, {Time: 82, Cell: [2]int{2, 1}}},
 		Events: []Event{
@@ -214,18 +233,17 @@ func TestSolverEscortProgressAndDynamicTileReuse(t *testing.T) {
 	roles := map[string]opRoleInfo{"tank": {IsMelee: true, Profession: "TANK"}, "guard": {IsMelee: true}}
 	cd := map[string]float64{"tank": 30, "guard": 30}
 	got := escortReturns(st, sd, roles, cd, nil)
-	reused := false
 	paired := false
 	for _, c := range got {
-		if len(c.plan.Deploys) == 3 && (c.plan.Deploys[2].Position == [2]int{1, 0} || c.plan.Deploys[2].Position == [2]int{1, 1}) {
-			reused = true
+		if err := c.plan.Validate(); err != nil {
+			t.Fatalf("escort candidate failed Validate(): %v", err)
 		}
 		if len(c.plan.Deploys) == 4 && c.plan.Deploys[2].Position[1] != c.plan.Deploys[3].Position[1] {
 			paired = true
 		}
 	}
-	if !reused || !paired {
-		t.Fatalf("expected dead-tile reuse (%v) and dual-row pair (%v), got %d candidates", reused, paired, len(got))
+	if !paired {
+		t.Fatalf("expected valid dual-row pair, got %d candidates", len(got))
 	}
 }
 

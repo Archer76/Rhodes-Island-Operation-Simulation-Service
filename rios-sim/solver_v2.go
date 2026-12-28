@@ -19,16 +19,19 @@ import (
 // solver_v2.go：求解器 v2 一期增强（故障驱动扩展 + 先锋/早漏前置 + 多技能候选 + 多样性 Beam + 3★ 反向删人精简）。
 
 type opRoleInfo struct {
-	WaveClear            bool
-	Block                int
-	Profession           string
-	IsVanguard           bool
-	IsFlagBearer         bool // 执旗手/投锋（开技能期间阻挡数为 0，不可作为早漏阻挡拦截位）
-	NoGroundBlockOnSkill bool // 技能/特性期间失去地面阻挡的子职业（执旗手/巡空者/傀儡师/伏击客）
-	IsSupport            bool // 医疗 / 辅助 / 重装等保活/功能位
-	IsMelee              bool // 地面近战位（可用于早漏阻挡前插与浅层多样性保护）
-	DeployCost           int  // 满阶段基础部署费用（来自 character_table.json）
-	IsAutoSkillEnabler   bool // 拥有令队友技能变为自动开启的赋能技能（如冻河 S2）
+	WaveClear                    bool
+	Block                        int
+	Profession                   string
+	IsVanguard                   bool
+	IsFlagBearer                 bool    // 执旗手/投锋（开技能期间阻挡数为 0，不可作为早漏阻挡拦截位）
+	NoGroundBlockOnSkill         bool    // 技能/特性期间失去地面阻挡的子职业（执旗手/巡空者/傀儡师/伏击客）
+	IsSupport                    bool    // 医疗 / 辅助 / 重装等保活/功能位
+	IsMelee                      bool    // 地面近战位（可用于早漏阻挡前插与浅层多样性保护）
+	DeployCost                   int     // 满阶段基础部署费用（来自 character_table.json）
+	IsAutoSkillEnabler           bool    // 拥有令队友技能变为自动开启的赋能技能（如冻河 S2）
+	ProjectileIntercept          bool    // 拥有减速/清除敌方弹道技能（如逻各斯 S3）
+	ProjectileInterceptSkill     int     // 弹道拦截技能槽位（1-based）
+	ProjectileInterceptChargeSec float64 // 该技能落地至就绪的基础自然回转秒数（spCost - initSp）
 }
 
 // isUnstableGroundBlockerSubProf 判断子职业是否因起飞/替身/0阻挡特性而不适合充当稳定地面阻挡位。
@@ -121,16 +124,20 @@ func buildOpRoleIndex(cands []CandidateRow) map[string]opRoleInfo {
 			continue
 		}
 		prof := meta.Profession
+		piSlot, piCharge := findProjectileInterceptSkill(skillTable, meta)
 		out[c.Operator] = opRoleInfo{
-			Profession:           prof,
-			Block:                meta.baseBlock(),
-			IsVanguard:           prof == "PIONEER",
-			IsFlagBearer:         strings.EqualFold(meta.SubProfessionID, "bearer"),
-			NoGroundBlockOnSkill: meta.baseBlock() <= 0 || isUnstableGroundBlockerSubProf(meta.SubProfessionID),
-			IsSupport:            prof == "MEDIC" || prof == "SUPPORT" || prof == "TANK",
-			IsMelee:              strings.EqualFold(meta.Position, "MELEE"),
-			DeployCost:           meta.maxDeployCost(),
-			IsAutoSkillEnabler:   findAutoSkillEnablerSlot(skillTable, meta, 2) > 0,
+			Profession:                   prof,
+			Block:                        meta.baseBlock(),
+			IsVanguard:                   prof == "PIONEER",
+			IsFlagBearer:                 strings.EqualFold(meta.SubProfessionID, "bearer"),
+			NoGroundBlockOnSkill:         meta.baseBlock() <= 0 || isUnstableGroundBlockerSubProf(meta.SubProfessionID),
+			IsSupport:                    prof == "MEDIC" || prof == "SUPPORT" || prof == "TANK",
+			IsMelee:                      strings.EqualFold(meta.Position, "MELEE"),
+			DeployCost:                   meta.maxDeployCost(),
+			IsAutoSkillEnabler:           findAutoSkillEnablerSlot(skillTable, meta, 2) > 0,
+			ProjectileIntercept:          piSlot > 0,
+			ProjectileInterceptSkill:     piSlot,
+			ProjectileInterceptChargeSec: piCharge,
 		}
 	}
 	return out
@@ -144,11 +151,50 @@ type skillTableBrief struct {
 		RangeID     string  `json:"rangeId"`
 		Duration    float64 `json:"duration"`
 		Description string  `json:"description"`
-		Blackboard  []struct {
+		SpData      struct {
+			InitSp int `json:"initSp"`
+			SpCost int `json:"spCost"`
+		} `json:"spData"`
+		Blackboard []struct {
 			Key   string  `json:"key"`
 			Value float64 `json:"value"`
 		} `json:"blackboard"`
 	} `json:"levels"`
+}
+
+// findProjectileInterceptSkill 从 skill_table 识别具备敌方弹道减速/清除能力的技能槽位与自然充能秒数。
+func findProjectileInterceptSkill(skillTable map[string]json.RawMessage, meta solverCharMeta) (int, float64) {
+	if len(skillTable) == 0 {
+		return 0, 0
+	}
+	for i, sk := range meta.Skills {
+		if sk.SkillID == "" {
+			continue
+		}
+		raw, ok := skillTable[sk.SkillID]
+		if !ok || len(raw) == 0 {
+			continue
+		}
+		var brief skillTableBrief
+		if err := json.Unmarshal(raw, &brief); err != nil || len(brief.Levels) == 0 {
+			continue
+		}
+		lvIdx := 6
+		if lvIdx >= len(brief.Levels) {
+			lvIdx = len(brief.Levels) - 1
+		}
+		lv := brief.Levels[lvIdx]
+		desc := descriptionMarkup.ReplaceAllString(lv.Description, "")
+		if (strings.Contains(desc, "敌方子弹") || strings.Contains(desc, "投射物")) &&
+			(strings.Contains(desc, "飞行速度") || strings.Contains(desc, "清除")) {
+			charge := float64(lv.SpData.SpCost - lv.SpData.InitSp)
+			if charge < 0 {
+				charge = 0
+			}
+			return i + 1, charge
+		}
+	}
+	return 0, 0
 }
 
 // isGlobalAutoSkillGrantor 检测某个技能是否能令其他干员的技能变为自动开启（如冻河 S2 `skchr_tocka_2`）。

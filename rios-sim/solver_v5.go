@@ -2409,12 +2409,17 @@ func (pool *lnsBatch) addSeed(st *Stage, sd scoredState, baseCands, fallbackCand
 	gap := buildOpeningGapCandidates(st, sd, roles, leakIdx, roster, pool.maxOps)
 	queue(len(gap), gap)
 	queue(10, hiddenCrossings(st, sd, roles, altSkills, leakIdx, roster, pool.maxOps))
-	queue(24, escortReturns(st, sd, roles, respawnByOp, allyPool))
+	queue(36, escortReturnsWithBench(st, sd, baseCands, roles, respawnByOp, allyPool, roster, pool.maxOps))
 	queue(2, releaseEscorts(sd))
 	// Generate beyond each allocation so a previously evaluated prefix
 	// doesn't spend the quota. Only validated, novel plans consume slots.
-	if sd.v != nil && sd.v.TimedOut && sd.v.Life > 0 && sd.v.clearableRemnants() > 0 && len(sd.state) < pool.maxOps {
+	timedOutRemnant := sd.v != nil && sd.v.TimedOut && sd.v.Life > 0 && sd.v.clearableRemnants() > 0
+	zeroLeakBossTimeout := sd.v != nil && !sd.v.Won && sd.v.Leaks == 0 && len(sd.v.CivilianLosses) == 0 && sd.v.Elapsed >= 300 && sd.v.clearableRemnants() > 0
+	if (timedOutRemnant || zeroLeakBossTimeout) && len(sd.state) < pool.maxOps {
 		queue(q.finisher, buildRemnantFinisherCandidates(st, sd, baseCands, roles, roster, pool.limit))
+	}
+	if zeroLeakBossTimeout {
+		queue(q.finisher, buildZeroLeakRemnantRedeployCandidates(st, sd, roles, respawnByOp, pool.limit))
 	}
 	if len(sd.state) < pool.maxOps {
 		queue(q.save, buildMedicRescueCandidates(st, sd, allyPool, roles, roster))
@@ -2552,17 +2557,18 @@ func refineWithV5LNSWithBudget(
 		roundStart := time.Now()
 		pool := lnsBatch{limit: maxPerRound, minOps: minOps, maxOps: maxOps, seen: seenPlans}
 		if !finishOnly && maxLNSWallTime >= 30*time.Second && time.Since(lnsStart) < maxLNSWallTime*3/4 {
-			// Run this neighborhood under the same deadline and plan cache.
-			// Retain the normal quota for small repairs and alternate seeds.
-			if wave := waveRepairs(st, curSeeds[0], roles, leakIdx, roster); len(wave) > 0 {
-				const waveLimit = 160
-				pool.limit += waveLimit
-				pool.add(waveLimit, wave)
-			}
+			// Run survival bench swaps ahead of wave repositioning and cap wave
+			// batch size so multi-round LNS can iterate instead of burning the
+			// entire wall budget in round 0.
 			if surv := waveBenchSurvivalRepairs(st, curSeeds[0], baseCands, roles, allyPool, roster); len(surv) > 0 {
-				const survLimit = 24
+				const survLimit = 32
 				pool.limit += survLimit
 				pool.add(survLimit, surv)
+			}
+			if wave := waveRepairs(st, curSeeds[0], roles, leakIdx, roster); len(wave) > 0 {
+				const waveLimit = 120
+				pool.limit += waveLimit
+				pool.add(waveLimit, wave)
 			}
 		}
 		roundLimit := maxPerRound + len(pool.items)
@@ -2668,8 +2674,9 @@ func refineWithV5LNSWithBudget(
 			}
 			totalEvals++
 			// A failed timed order can incidentally improve the verdict.
-			// Do not select such a plan as a tactical improvement.
-			if len(r.v.CostDenied) > 0 || len(r.v.DeployRejected) > 0 {
+			// Do not select a plan that introduces new cost/deploy rejections
+			// beyond what the seed already had.
+			if len(r.v.CostDenied) > len(best.v.CostDenied) || len(r.v.DeployRejected) > len(best.v.DeployRejected) {
 				continue
 			}
 			sc := scoredState{
@@ -2730,11 +2737,16 @@ func refineWithV5LNSWithBudget(
 		}
 		finisherPending = wasLeaking && needsFinisherPass(best, st.Options.MaxLifePoint, maxOps, maxRounds-round-1, maxLNSWallTime-time.Since(lnsStart))
 		nearThreeStar := best.v != nil && best.v.Life > 0 && best.v.Leaks > 0 && best.v.Leaks <= 2
-		if nearThreeStar && time.Since(lnsStart)+8*time.Second < maxLNSWallTime {
-			// 临门一脚（已过关仅差 1~2 漏）：保持完整批大小并预留至少 2 轮精修机会（受墙钟上限约束）
+		activeBarrage := best.v != nil && barrageProgress(best.v).waves > 0
+		if (nearThreeStar || activeBarrage) && time.Since(lnsStart)+8*time.Second < maxLNSWallTime {
+			// 临门一脚（已过关仅差 1~2 漏）或全屏弹幕护卫持续推进：保持完整批大小并预留后续接力轮次（受墙钟上限约束）
 			maxPerRound = defaultPerRound
-			if maxRounds-round-1 < 2 {
-				maxRounds = round + 3
+			roundCap := round + 3
+			if activeBarrage && roundCap > 8 {
+				roundCap = 8
+			}
+			if maxRounds < roundCap {
+				maxRounds = roundCap
 			}
 		} else if time.Since(roundStart) >= slowRoundThreshold {
 			maxPerRound = slowPerRound
@@ -2752,6 +2764,92 @@ const finisherBudget = 14 * time.Second
 
 func needsFinisherPass(best scoredState, maxLife, maxOps, roundsLeft int, remaining time.Duration) bool {
 	v := best.v
-	return (roundsLeft == 0 || remaining < finisherBudget) && len(best.state) < maxOps &&
-		v != nil && v.TimedOut && v.Leaks == 0 && v.Life == maxLife && v.clearableRemnants() > 0
+	if (roundsLeft != 0 && remaining >= finisherBudget) || len(best.state) >= maxOps || v == nil || v.clearableRemnants() <= 0 {
+		return false
+	}
+	if v.TimedOut && v.Leaks == 0 && v.Life == maxLife {
+		return true
+	}
+	return !v.Won && v.Leaks == 0 && len(v.CivilianLosses) == 0 && v.Elapsed >= 300
+}
+
+// buildZeroLeakRemnantRedeployCandidates redeploys dead DPS/wave-clear operators onto
+// unused tiles when all waves were cleared with zero leaks but a boss/remnant survived
+// until timeout or boss self-destruct.
+func buildZeroLeakRemnantRedeployCandidates(
+	st *Stage,
+	sd scoredState,
+	roles map[string]opRoleInfo,
+	respawnByOp map[string]float64,
+	limit int,
+) []tacticalCandidate {
+	if st == nil || sd.plan == nil || sd.v == nil || sd.v.Won || sd.v.Leaks > 0 || len(sd.v.CivilianLosses) > 0 {
+		return nil
+	}
+	facts := extractVerdictFacts(sd.v)
+	usedPos := map[[2]int]bool{}
+	pending := map[string]int{}
+	lastOrder := map[string]core.DeployOrder{}
+	for _, d := range sd.plan.Deploys {
+		usedPos[d.Position] = true
+		pending[d.Operator]++
+		lastOrder[d.Operator] = d
+	}
+	for _, ev := range sd.v.Events {
+		if ev.Kind == "deploy" {
+			pending[eventOperatorName(ev.Who)]--
+		}
+	}
+	var out []tacticalCandidate
+	for op, deathT := range facts.deathTime {
+		if pending[op] > 0 {
+			continue
+		}
+		cd := respawnByOp[op]
+		if cd <= 0 {
+			continue
+		}
+		redepT := deathT + cd + 1.0
+		if redepT >= sd.v.Elapsed-15.0 {
+			continue
+		}
+		r := roles[op]
+		if r.Profession == "MEDIC" || r.IsVanguard {
+			continue
+		}
+		spots := st.Map.RangedSpots()
+		if r.IsMelee {
+			spots = st.Map.MeleeSpots()
+		}
+		baseOrd, ok := lastOrder[op]
+		if !ok {
+			continue
+		}
+		added := 0
+		for _, pos := range spots {
+			if usedPos[pos] {
+				continue
+			}
+			at := redepT
+			ret := baseOrd
+			ret.Time = &at
+			ret.Position = pos
+			ret.Direction = "Left"
+			p := clonePlan(*sd.plan)
+			p.Deploys = append(p.Deploys, ret)
+			out = append(out, tacticalCandidate{
+				state: sd.state,
+				plan:  p,
+				label: fmt.Sprintf("残局再部署补刀 %s@%.1fs", op, at),
+			})
+			added++
+			if added >= 3 || len(out) >= limit {
+				break
+			}
+		}
+		if len(out) >= limit {
+			break
+		}
+	}
+	return out
 }

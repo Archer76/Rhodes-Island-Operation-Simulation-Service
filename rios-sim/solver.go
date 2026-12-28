@@ -241,7 +241,7 @@ func starsOf(v *Verdict) int {
 
 // rankOf encodes timeout progress once, independently of the comparison partner.
 func rankOf(v *Verdict) rankKey {
-	lost := 0.0
+	lost := float64(len(v.CivilianLosses))
 	for _, e := range v.LeakEvents {
 		if len(e) < 3 {
 			continue
@@ -254,10 +254,14 @@ func rankOf(v *Verdict) rankKey {
 	if !v.Won && v.TimedOut && v.Life > 0 {
 		negRem = -v.clearableRemnants()
 	}
+	clampedLife := v.Life
+	if clampedLife < 0 {
+		clampedLife = 0
+	}
 	return rankKey{
 		escort:               barrageProgress(v),
 		stars:                starsOf(v),
-		life:                 v.Life,
+		life:                 clampedLife,
 		negClearableRemnants: negRem,
 		kills:                v.Kills,
 		negLost:              -lost,
