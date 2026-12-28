@@ -224,6 +224,36 @@ func TestBuildManualSkillTimingCandidates_AlignsCrisisWindow(t *testing.T) {
 	}
 }
 
+func TestBuildManualSkillTimingCandidates_AlignsBarrageStart(t *testing.T) {
+	st := &Stage{LevelID: "test_barrage"}
+	seed := scoredState{
+		state: []CandidateRow{
+			{Operator: "逻各斯", Position: [2]int{5, 0}, Direction: "Down", Skill: 3},
+		},
+		v: &Verdict{
+			Events: []Event{
+				{T: 20.0, Kind: "deploy", Who: "逻各斯"},
+				{T: 180.0, Kind: "main_reunion_bsnake_screen_start", Who: "“不死的黑蛇”"},
+			},
+		},
+	}
+	roles := map[string]opRoleInfo{
+		"逻各斯": {DeployCost: 21},
+	}
+	cands := buildManualSkillTimingCandidates(st, seed, roles, nil, 4)
+	foundExact := false
+	for _, tc := range cands {
+		for _, so := range tc.plan.Skills {
+			if so.Operator == "逻各斯" && so.Slot == 3 && so.Time >= 179.8 && so.Time <= 180.2 {
+				foundExact = true
+			}
+		}
+	}
+	if !foundExact {
+		t.Fatalf("expected manual skill timing aligned at barrage start 180.0s, got %+v", cands)
+	}
+}
+
 func TestRefineWithV5LNS_MultiRoundImprovementAndEarlyStop(t *testing.T) {
 	st := &Stage{LevelID: "test_stage"}
 	roles := map[string]opRoleInfo{

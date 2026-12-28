@@ -1718,7 +1718,22 @@ func buildManualSkillTimingCandidates(
 			crisisTimes = append(crisisTimes, earliestDeath)
 		}
 	}
-	if len(crisisTimes) == 0 {
+	var barrageStarts []float64
+	for _, ev := range seed.v.Events {
+		if ev.Kind == "main_reunion_bsnake_screen_start" && ev.T > 12.0 {
+			dup := false
+			for _, prev := range barrageStarts {
+				if math.Abs(prev-ev.T) < 4.0 {
+					dup = true
+					break
+				}
+			}
+			if !dup {
+				barrageStarts = append(barrageStarts, ev.T)
+			}
+		}
+	}
+	if len(crisisTimes) == 0 && len(barrageStarts) == 0 {
 		return nil
 	}
 
@@ -1738,6 +1753,25 @@ func buildManualSkillTimingCandidates(
 	})
 
 	var out []tacticalCandidate
+	addTiming := func(c CandidateRow, depT, tFire float64) {
+		if len(out) >= maxOut {
+			return
+		}
+		tFire = math.Round(tFire*10) / 10
+		if tFire < depT+6.0 {
+			return
+		}
+		if dt, died := facts.deathTime[c.Operator]; died && tFire >= dt-0.5 {
+			return
+		}
+		p := clonePlan(basePlan)
+		if !addManualSkill(&p, core.SkillOrder{Operator: c.Operator, Time: tFire, Slot: c.Skill}) {
+			return
+		}
+		label := fmt.Sprintf("手动开技 %s S%d @%.1fs", c.Operator, c.Skill, tFire)
+		p.Title = fmt.Sprintf("%d 人（%s）", len(seed.state), label)
+		out = append(out, tacticalCandidate{label: label, state: seed.state, plan: p})
+	}
 	leads := []float64{4.0, 9.0}
 	for _, opIdx := range candOps {
 		if len(out) >= maxOut {
@@ -1745,25 +1779,14 @@ func buildManualSkillTimingCandidates(
 		}
 		c := seed.state[opIdx]
 		depT := facts.deployTime[c.Operator]
+		for _, bt := range barrageStarts {
+			for _, lead := range []float64{0.0, 2.0} {
+				addTiming(c, depT, bt-lead)
+			}
+		}
 		for _, ct := range crisisTimes {
 			for _, lead := range leads {
-				if len(out) >= maxOut {
-					break
-				}
-				tFire := math.Round((ct-lead)*10) / 10
-				if tFire < depT+6.0 {
-					continue
-				}
-				if dt, died := facts.deathTime[c.Operator]; died && tFire >= dt-0.5 {
-					continue
-				}
-				p := clonePlan(basePlan)
-				if !addManualSkill(&p, core.SkillOrder{Operator: c.Operator, Time: tFire, Slot: c.Skill}) {
-					continue
-				}
-				label := fmt.Sprintf("手动开技 %s S%d @%.1fs", c.Operator, c.Skill, tFire)
-				p.Title = fmt.Sprintf("%d 人（%s）", len(seed.state), label)
-				out = append(out, tacticalCandidate{label: label, state: seed.state, plan: p})
+				addTiming(c, depT, ct-lead)
 			}
 		}
 	}

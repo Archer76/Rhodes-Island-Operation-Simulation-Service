@@ -147,3 +147,188 @@ func TestBlackSnakeStageDroneCanTargetCivilianAlone(t *testing.T) {
 		t.Fatal("strike with no target")
 	}
 }
+
+func TestBlackSnakeFireballLogosS3SlowAndClear(t *testing.T) {
+	now := 10.0
+	verdict := &Verdict{}
+	s3Cells := [][2]int{{4, 1}, {5, 1}, {6, 1}, {4, 2}, {5, 2}, {6, 2}}
+	logos := &operator{
+		spec: OperatorSpec{
+			CharID: logosCharID,
+			Name:   "逻各斯",
+			MaxHP:  2000,
+			Range:  s3Cells,
+			LogosSource: &LogosSourceSpec{
+				Slot:               3,
+				SkillRangeAbsCells: s3Cells,
+			},
+		},
+		hp:          2000,
+		cell:        [2]float64{5, 0},
+		skillActive: true,
+		logosState: &LogosBattleState{
+			Config: &LogosRuntimeConfig{
+				Slot:                  3,
+				S3ProjectileMoveScale: 0.05,
+			},
+			S3WasActive: true,
+		},
+	}
+
+	// Row 1: covered by Logos S3, civilian at [12, 1]
+	// Row 5: NOT covered by Logos S3, civilian at [12, 5]
+	// Row 2: front blocker at [2, 2] BEFORE Logos S3 ([4..6, 2]), civilian at [12, 2]
+	civCovered := &enemy{hp: 3500, civilian: true, position: [2]float64{12, 1}, spec: SpawnSpec{Name: "平民上"}}
+	civUncovered := &enemy{hp: 3500, civilian: true, position: [2]float64{12, 5}, spec: SpawnSpec{Name: "平民下"}}
+	civBlocked := &enemy{hp: 3500, civilian: true, position: [2]float64{12, 2}, spec: SpawnSpec{Name: "平民中"}}
+	frontOp := &operator{hp: 4000, cell: [2]float64{2, 2}, spec: OperatorSpec{Name: "卡尔顿"}}
+
+	ops := []*operator{logos, frontOp}
+	enemies := []*enemy{civCovered, civUncovered, civBlocked}
+	ctx := &simCtx{time: &now, ops: &ops, enemies: &enemies, verdict: verdict}
+	cs := &mainReunionCtxState{Enabled: true, MapW: 13, MapH: 7}
+	setCtxActState(ctx, mainReunionID, cs)
+
+	// Fire a full-screen wall from x=-1
+	cs.snakeWall(ctx, ops, 1500)
+
+	// 1. Row 5 (uncovered) hits civUncovered immediately.
+	if civUncovered.hp != 2000 {
+		t.Fatalf("uncovered civilian should take immediate 1500 dmg, got hp=%g", civUncovered.hp)
+	}
+	// 2. Row 2 has frontOp at x=2 BEFORE Logos S3 (x=4..6): hits frontOp immediately, not intercepted.
+	if frontOp.hp != 2500 || civBlocked.hp != 3500 {
+		t.Fatalf("front blocker should absorb row 2 immediately: frontOp=%g civBlocked=%g", frontOp.hp, civBlocked.hp)
+	}
+	// 3. Row 1 passes through Logos S3: deferred as tracked linear projectile, civCovered untouched.
+	if civCovered.hp != 3500 {
+		t.Fatalf("covered civilian should not be hit immediately, got hp=%g", civCovered.hp)
+	}
+	if len(logos.logosState.S3Projectiles) != 1 {
+		t.Fatalf("expected 1 tracked linear fireball on row 1, got %d", len(logos.logosState.S3Projectiles))
+	}
+
+	// Advance 2.0s: fireball reaches x=4..6 and stalls at 0.05x speed (0.4 cells/s) inside Logos S3.
+	for i := 0; i < 60; i++ {
+		now += gameLogicDT
+		logosTick(ops, enemies, gameLogicDT, now, verdict)
+	}
+	if civCovered.hp != 3500 || len(logos.logosState.S3Projectiles) != 1 {
+		t.Fatalf("fireball should still be stalled inside Logos S3: civHP=%g projs=%d", civCovered.hp, len(logos.logosState.S3Projectiles))
+	}
+	posX := logos.logosState.S3Projectiles[0].Pos[0]
+	if posX < 3.5 || posX > 6.5 {
+		t.Fatalf("expected stalled fireball inside S3 range [4..6], got x=%.2f", posX)
+	}
+
+	// End Logos S3: stalled fireball inside range is cleared (0 damage to civCovered).
+	logos.skillActive = false
+	now += gameLogicDT
+	logosTick(ops, enemies, gameLogicDT, now, verdict)
+	if len(logos.logosState.S3Projectiles) != 0 || civCovered.hp != 3500 {
+		t.Fatalf("expected S3 end to clear stalled fireball: projs=%d civHP=%g", len(logos.logosState.S3Projectiles), civCovered.hp)
+	}
+	if !mrHasEvent(verdict, "logos_s3_projectile_clear") {
+		t.Fatal("expected logos_s3_projectile_clear event")
+	}
+
+	// 4. Negative control: fireball that exits S3 range before S3 ends survives and hits civCovered.
+	logos.skillActive = true
+	logos.logosState.S3WasActive = true
+	cs.snakeRay(ctx, ops, [2]int{-1, 1}, [2]int{1, 0}, 1500, false)
+	if len(logos.logosState.S3Projectiles) != 1 {
+		t.Fatalf("expected 1 projectile spawned, got %d", len(logos.logosState.S3Projectiles))
+	}
+	// Advance until it passes x=7 (outside S3 cells [4..6, 1]), then end S3.
+	for i := 0; i < 400 && len(logos.logosState.S3Projectiles) > 0 && logos.logosState.S3Projectiles[0].Pos[0] < 7.5; i++ {
+		now += gameLogicDT
+		logosTick(ops, enemies, gameLogicDT, now, verdict)
+	}
+	if len(logos.logosState.S3Projectiles) != 1 {
+		t.Fatalf("expected projectile still flying past S3 range, got %d", len(logos.logosState.S3Projectiles))
+	}
+	logos.skillActive = false
+	for i := 0; i < 60 && len(logos.logosState.S3Projectiles) > 0; i++ {
+		now += gameLogicDT
+		logosTick(ops, enemies, gameLogicDT, now, verdict)
+	}
+	if civCovered.hp != 2000 {
+		t.Fatalf("expected out-of-range fireball to resume full speed and hit civilian, got hp=%g", civCovered.hp)
+	}
+}
+
+func TestBlackSnakeH84LogosS3ProductionClear(t *testing.T) {
+	plan := json.RawMessage(`{
+		"stage":"H8-4",
+		"deploys":[
+			{"operator":"逻各斯","position":[6,1],"direction":"Down","elite":2,"level":90,"skill":3,"skill_level":10,"mastery":3,"potential":1,"trust":100,"auto_skill":false}
+		],
+		"skills":[
+			{"operator":"逻各斯","slot":3,"time":20.0}
+		]
+	}`)
+	out, err := BuildSpecFull("H8-4", "", BuildSpecQuery{
+		Plan:         plan,
+		AllowDevices: true,
+		AllowSkills:  true,
+		MaxTime:      60,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var spec Spec
+	if err := json.Unmarshal(mustJSON(out.Spec), &spec); err != nil {
+		t.Fatal(err)
+	}
+	// Keep only the first-wave civilians and one low-HP Black Snake that Logos immediately pushes into ScreenAttack.
+	var kept []SpawnSpec
+	for _, sp := range spec.Spawns {
+		if isCivilianID(sp.EnemyID) && sp.BlackSnakeWave == 0 {
+			sp.Time = 1.0
+			kept = append(kept, sp)
+		} else if sp.EnemyID == mrBossBsnake {
+			sp.Time = 14.0
+			sp.HP = 100 // Logos immediately triggers P1->P2 5s reborn (~14.5s) + 28s ScreenAttack (~19.5s..47.5s)
+			sp.MoveSpeed = 0.01
+			sp.Legs = []LegSpec{{Kind: "walk", Points: [][2]float64{{6, 2}, {6, 3}}, Length: 1}}
+			kept = append(kept, sp)
+		}
+	}
+	spec.Spawns = kept
+	spec.MaxTime = 70
+	spec.Life = 10 // Keep battle running past uncovered bottom-row civilian losses so Logos S3 finishes its full 30s duration.
+	// Ensure Logos deploys cleanly at t=0 and has full SP ready at t=20s.
+	spec.CostInit = 99
+	spec.Operators[0].Skill.InitSP = spec.Operators[0].Skill.SPCost
+	v, err := runSim(&spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spawns := mrCountEvents(v, "logos_s3_projectile_spawn")
+	clears := mrCountEvents(v, "logos_s3_projectile_clear")
+	if spawns < 20 || clears == 0 {
+		t.Fatalf("expected production H8-4 Logos S3 to intercept & clear Black Snake fireballs: spawns=%d clears=%d screen_waves=%d",
+			spawns, clears, mrCountEvents(v, "main_reunion_bsnake_screen_wave"))
+	}
+	// Top-row civilians (y=1,2) covered by Logos S3 [6,1] Down must be delayed
+	// significantly compared to uncovered bottom-row civilians (y=5,6), and
+	// projectiles still inside the S3 field when S3 ends must be cleared.
+	earliestTop, earliestBottom := 1e9, 1e9
+	for _, cl := range v.CivilianLosses {
+		if cl.Cell[1] == 1 || cl.Cell[1] == 2 {
+			if cl.Time < earliestTop {
+				earliestTop = cl.Time
+			}
+		} else if cl.Cell[1] == 5 || cl.Cell[1] == 6 {
+			if cl.Time < earliestBottom {
+				earliestBottom = cl.Time
+			}
+		}
+	}
+	if earliestTop < earliestBottom+8.0 {
+		t.Fatalf("expected Logos S3 to delay covered top-row fireball impacts by >=8s: top=%.2fs bottom=%.2fs losses=%+v",
+			earliestTop, earliestBottom, v.CivilianLosses)
+	}
+	t.Logf("H8-4 production Logos S3: spawns=%d clears=%d screen_waves=%d top=%.2fs bottom=%.2fs",
+		spawns, clears, mrCountEvents(v, "main_reunion_bsnake_screen_wave"), earliestTop, earliestBottom)
+}

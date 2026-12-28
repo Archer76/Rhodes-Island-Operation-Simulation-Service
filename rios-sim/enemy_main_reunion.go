@@ -254,6 +254,7 @@ type mainReunionTrapRuntime struct {
 
 type mainReunionCtxState struct {
 	FlameGroups     [][][2]int
+	MapW            int
 	MapH            int
 	Enabled         bool
 	HardMode        bool
@@ -588,7 +589,7 @@ func (mainReunionBattleHook) OnBattleStart(ctx *simCtx, spec *Spec) {
 
 	cs := &mainReunionCtxState{
 		Enabled: true,
-		MapH:    cfg.MapH, FlameGroups: cfg.FlameGroups, HardMode: cfg.StageCode == "H8-4" || strings.EqualFold(cfg.Difficulty, "FOUR_STAR") || strings.EqualFold(cfg.Difficulty, "HARD"),
+		MapW:    cfg.MapW, MapH: cfg.MapH, FlameGroups: cfg.FlameGroups, HardMode: cfg.StageCode == "H8-4" || strings.EqualFold(cfg.Difficulty, "FOUR_STAR") || strings.EqualFold(cfg.Difficulty, "HARD"),
 		HighGroundCells: make(map[[2]int]bool, len(cfg.HighGroundCells)),
 		DeployableCells: make(map[[2]int]bool, len(cfg.DeployableCells)),
 		SealedCells:     map[[2]int]bool{},
@@ -2323,14 +2324,44 @@ func (cs *mainReunionCtxState) snakeRay(ctx *simCtx, ops []*operator, origin, di
 			civ = e
 		}
 	}
-	if civ != nil {
-		mrEmitEvent(ctx, ctx.Time(), "main_reunion_fireball_hit", civ.spec.Name)
-		civ.takeTyped(resolveDamage(atk, "MAGIC", 1, civ.def(), civ.res(), 0), "MAGIC", nil, false)
-	} else if target != nil {
-		mrEmitEvent(ctx, ctx.Time(), "main_reunion_fireball_hit", target.spec.Name)
-		target.takeWithMeta(resolveDamage(atk, "MAGIC", 1, target.defense(), target.res(), target.dodgeVs("MAGIC")), "MAGIC", nil, 0)
-		if burn {
-			cs.applyDragonFire(target)
+	hitOp := func(o *operator, hitT float64, verdict *Verdict) {
+		if verdict != nil {
+			verdict.Events = append(verdict.Events, Event{T: hitT, Kind: "main_reunion_fireball_hit", Who: o.spec.Name})
+		} else {
+			mrEmitEvent(ctx, hitT, "main_reunion_fireball_hit", o.spec.Name)
 		}
+		o.takeWithMeta(resolveDamage(atk, "MAGIC", 1, o.defense(), o.res(), o.dodgeVs("MAGIC")), "MAGIC", nil, 0)
+		if burn {
+			cs.applyDragonFire(o)
+		}
+	}
+	hitCiv := func(c *enemy, hitT float64, verdict *Verdict) {
+		if verdict != nil {
+			verdict.Events = append(verdict.Events, Event{T: hitT, Kind: "main_reunion_fireball_hit", Who: c.spec.Name})
+		} else {
+			mrEmitEvent(ctx, hitT, "main_reunion_fireball_hit", c.spec.Name)
+		}
+		c.takeTyped(resolveDamage(atk, "MAGIC", 1, c.def(), c.res(), 0), "MAGIC", nil, false)
+	}
+	maxSpan := float64(max(max(cs.MapW, cs.MapH), 16) + 2)
+	if logosTrySpawnLinearProjectile(
+		ops,
+		[2]float64{float64(origin[0]), float64(origin[1])},
+		[2]float64{float64(dir[0]), float64(dir[1])},
+		best,
+		maxSpan,
+		defaultEnemyProjectileSpeed,
+		"bsnake_fireball",
+		ctx.Time(),
+		ctx.verdict,
+		hitOp,
+		hitCiv,
+	) {
+		return
+	}
+	if civ != nil {
+		hitCiv(civ, ctx.Time(), nil)
+	} else if target != nil {
+		hitOp(target, ctx.Time(), nil)
 	}
 }

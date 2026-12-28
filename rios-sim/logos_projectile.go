@@ -4,8 +4,8 @@ import "math"
 
 const defaultEnemyProjectileSpeed = 8.0
 
-// logosEnemyProjectile tracks an enemy ranged attack projectile spawned while
-// Logos S3 ("延异视阈") is active and intersecting the S3 field range.
+// logosEnemyProjectile tracks an enemy ranged attack or linear skill projectile
+// spawned while Logos S3 ("延异视阈") is active and intersecting the S3 field range.
 type logosEnemyProjectile struct {
 	Pos         [2]float64
 	Source      *enemy
@@ -14,6 +14,15 @@ type logosEnemyProjectile struct {
 	DamageType  string
 	AttackTimes int
 	RebornBonus float64
+
+	// Linear projectile fields (e.g. Black Snake ScreenAttack / Flame cross fireballs).
+	Linear   bool
+	Dir      [2]float64
+	MaxDist  float64
+	Traveled float64
+	Speed    float64
+	OnHitOp  func(op *operator, t float64, verdict *Verdict)
+	OnHitCiv func(civ *enemy, t float64, verdict *Verdict)
 }
 
 // logosS3Range returns Logos's S3 absolute cell footprint (independent of
@@ -108,6 +117,63 @@ func logosTrySpawnEnemyProjectile(ops []*operator, e *enemy, target *operator, t
 	return true
 }
 
+// logosTrySpawnLinearProjectile intercepts a straight-line enemy skill
+// projectile (such as Black Snake fireballs) when an active Logos S3 field
+// intersects its path up to its current first collision point.
+func logosTrySpawnLinearProjectile(
+	ops []*operator,
+	start, dir [2]float64,
+	hitDist, maxDist, speed float64,
+	label string,
+	t float64,
+	verdict *Verdict,
+	onHitOp func(op *operator, t float64, verdict *Verdict),
+	onHitCiv func(civ *enemy, t float64, verdict *Verdict),
+) bool {
+	logosOp, s3Cells, moveScale := findActiveLogosS3(ops)
+	if logosOp == nil || moveScale <= 0 {
+		return false
+	}
+	dirLen := math.Hypot(dir[0], dir[1])
+	if dirLen <= 1e-9 || maxDist <= 0 {
+		return false
+	}
+	ndir := [2]float64{dir[0] / dirLen, dir[1] / dirLen}
+	checkDist := hitDist
+	if math.IsInf(checkDist, 1) || checkDist <= 0 || checkDist > maxDist {
+		checkDist = maxDist
+	}
+	end := [2]float64{start[0] + ndir[0]*checkDist, start[1] + ndir[1]*checkDist}
+	if !logosSegmentIntersectsCells(start, end, s3Cells) {
+		return false
+	}
+	if speed <= 0 {
+		speed = defaultEnemyProjectileSpeed
+	}
+	proj := &logosEnemyProjectile{
+		Pos:      start,
+		Linear:   true,
+		Dir:      ndir,
+		MaxDist:  maxDist,
+		Speed:    speed,
+		OnHitOp:  onHitOp,
+		OnHitCiv: onHitCiv,
+	}
+	logosOp.logosState.S3Projectiles = append(logosOp.logosState.S3Projectiles, proj)
+	if verdict != nil {
+		verdict.Events = append(verdict.Events, Event{
+			T:    t,
+			Kind: "logos_s3_projectile_spawn",
+			Who:  label,
+		})
+	}
+	if traceOn {
+		trace("LOGOS-LINEAR-PROJ-SPAWN t=%.4f label=%s pos=%.2f,%.2f dir=%.2f,%.2f",
+			t, label, start[0], start[1], ndir[0], ndir[1])
+	}
+	return true
+}
+
 // tickLogosS3Projectiles advances all tracked projectiles on LogosBattleState.
 // Projectiles inside an active Logos S3 range move at baseSpeed * S3ProjectileMoveScale;
 // projectiles outside (or after S3 ends for out-of-range survivors) move at baseSpeed.
@@ -126,7 +192,70 @@ func tickLogosS3Projectiles(op *operator, st *LogosBattleState, ops []*operator,
 
 	remaining := st.S3Projectiles[:0]
 	for _, p := range st.S3Projectiles {
-		if p == nil || p.Target == nil || !p.Target.alive() {
+		if p == nil {
+			continue
+		}
+		if p.Linear {
+			speed := p.Speed
+			if speed <= 0 {
+				speed = defaultEnemyProjectileSpeed
+			}
+			if s3Active && inCells(s3Cells, cellOf(p.Pos)) {
+				speed *= moveScale
+			}
+			step := speed * dt
+			bestD := step + 1e-9
+			var hitOp *operator
+			var hitCiv *enemy
+			for _, o := range ops {
+				if o == nil || !o.alive() {
+					continue
+				}
+				dx := o.cell[0] - p.Pos[0]
+				dy := o.cell[1] - p.Pos[1]
+				d := dx*p.Dir[0] + dy*p.Dir[1]
+				perp := math.Abs(dx*p.Dir[1] - dy*p.Dir[0])
+				if d > 1e-9 && d <= bestD && perp <= 0.5 {
+					bestD = d
+					hitOp = o
+					hitCiv = nil
+				}
+			}
+			for _, e := range enemies {
+				if e == nil || !e.civilian || !e.alive() || e.leaked || e.offMap {
+					continue
+				}
+				dx := e.position[0] - p.Pos[0]
+				dy := e.position[1] - p.Pos[1]
+				d := dx*p.Dir[0] + dy*p.Dir[1]
+				perp := math.Abs(dx*p.Dir[1] - dy*p.Dir[0])
+				if d > 1e-9 && d < bestD && perp <= 0.5 {
+					bestD = d
+					hitOp = nil
+					hitCiv = e
+				}
+			}
+			if hitOp != nil {
+				if p.OnHitOp != nil {
+					p.OnHitOp(hitOp, t, verdict)
+				}
+				continue
+			}
+			if hitCiv != nil {
+				if p.OnHitCiv != nil {
+					p.OnHitCiv(hitCiv, t, verdict)
+				}
+				continue
+			}
+			p.Pos[0] += p.Dir[0] * step
+			p.Pos[1] += p.Dir[1] * step
+			p.Traveled += step
+			if p.Traveled < p.MaxDist {
+				remaining = append(remaining, p)
+			}
+			continue
+		}
+		if p.Target == nil || !p.Target.alive() {
 			continue
 		}
 		speed := defaultEnemyProjectileSpeed
