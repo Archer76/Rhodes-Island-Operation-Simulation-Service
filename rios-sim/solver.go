@@ -183,6 +183,12 @@ func (a rankKey) better(b rankKey) bool {
 	if a.escort.safeWaves != b.escort.safeWaves {
 		return a.escort.safeWaves > b.escort.safeWaves
 	}
+	if a.escort.negCivLosses != b.escort.negCivLosses {
+		return a.escort.negCivLosses > b.escort.negCivLosses
+	}
+	if a.escort.totalSafeWaves != b.escort.totalSafeWaves {
+		return a.escort.totalSafeWaves > b.escort.totalSafeWaves
+	}
 	if a.escort.survivors != b.escort.survivors {
 		return a.escort.survivors > b.escort.survivors
 	}

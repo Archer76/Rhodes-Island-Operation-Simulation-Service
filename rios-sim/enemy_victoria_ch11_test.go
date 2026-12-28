@@ -268,11 +268,24 @@ func TestVictoriaCh11_NhkodoDevourSatedAndRelease(t *testing.T) {
 			ctx.enemies = &enemies
 
 			hook.OnBattleStart(ctx, nil)
-			hook.TickEnemies(ctx, 0.1, 1.0)
+			// 24 帧内（< 25/30 s）尚处于 Attack_A 吞噬前摇，不应提前吞噬，且停步并抑制普攻
+			for f := 1; f <= 24; f++ {
+				hook.TickEnemies(ctx, gameLogicDT, float64(f)*gameLogicDT)
+			}
+			if !op.alive() || e.blockedBy != op {
+				t.Fatalf("expected operator NOT devoured before 25F windup")
+			}
+			if !hook.CustomEnemyMove(e, gameLogicDT) {
+				t.Fatalf("expected Nhkodo to pause movement during devour windup")
+			}
+			if !hook.OnEnemyAttack(e, op, ops, enemies, ctx.verdict, 24*gameLogicDT) {
+				t.Fatalf("expected normal melee attack suppressed during devour windup")
+			}
 
-			// 已吞噬阻挡者并切入饱腹形态
+			// 第 25 帧（25/30 s）到达 OnAttack 触发吞噬并切入饱腹形态
+			hook.TickEnemies(ctx, gameLogicDT, 25*gameLogicDT)
 			if op.alive() {
-				t.Fatalf("expected blocking operator to be devoured (inactive)")
+				t.Fatalf("expected blocking operator to be devoured at 25F")
 			}
 			if e.blockedBy != nil {
 				t.Fatalf("expected block released after devour")
@@ -293,6 +306,85 @@ func TestVictoriaCh11_NhkodoDevourSatedAndRelease(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestVictoriaCh11_NhkodoDevourWindupInterruptedByControlOrRetreat(t *testing.T) {
+	hook := victoriaCh11BattleHook{}
+
+	t.Run("stun_resets_windup", func(t *testing.T) {
+		ctx := &simCtx{verdict: &Verdict{}, onField: map[string]*operator{}}
+		op := &operator{
+			spec: OperatorSpec{CharID: "char_test_def", Name: "重装", MaxHP: 3000, BlockCnt: 3},
+			hp:   3000,
+			cell: [2]float64{3, 2},
+			sim:  ctx,
+		}
+		ctx.onField[op.spec.CharID] = op
+		e := &enemy{
+			spec:      SpawnSpec{EnemyID: victoriaCh11Nhkodo2, Name: "吸纳者", HP: 30000},
+			hp:        30000,
+			position:  [2]float64{3.2, 2},
+			blockedBy: op,
+			sim:       ctx,
+		}
+		op.blocking = []*enemy{e}
+		ops, enemies := []*operator{op}, []*enemy{e}
+		ctx.ops, ctx.enemies = &ops, &enemies
+
+		hook.OnBattleStart(ctx, nil)
+		// 推进 15 帧后眩晕打断
+		for f := 1; f <= 15; f++ {
+			hook.TickEnemies(ctx, gameLogicDT, float64(f)*gameLogicDT)
+		}
+		e.stunTimer = 0.5
+		hook.TickEnemies(ctx, gameLogicDT, 16*gameLogicDT)
+		e.stunTimer = 0
+
+		// 解除眩晕后需重新完整读条 25 帧：24 帧时不应吞噬，第 25 帧吞噬
+		for f := 1; f <= 24; f++ {
+			hook.TickEnemies(ctx, gameLogicDT, (16+float64(f))*gameLogicDT)
+		}
+		if !op.alive() {
+			t.Fatalf("expected stun to reset devour windup (should not devour after 24 fresh frames)")
+		}
+		hook.TickEnemies(ctx, gameLogicDT, 41*gameLogicDT)
+		if op.alive() {
+			t.Fatalf("expected devour to complete after 25 fresh frames post-stun")
+		}
+	})
+
+	t.Run("retreat_cancels_windup", func(t *testing.T) {
+		ctx := &simCtx{verdict: &Verdict{}, onField: map[string]*operator{}}
+		op := &operator{
+			spec: OperatorSpec{CharID: "char_test_def", Name: "重装", MaxHP: 3000, BlockCnt: 3},
+			hp:   3000,
+			cell: [2]float64{3, 2},
+			sim:  ctx,
+		}
+		ctx.onField[op.spec.CharID] = op
+		e := &enemy{
+			spec:      SpawnSpec{EnemyID: victoriaCh11Nhkodo, Name: "吞噬者", HP: 30000},
+			hp:        30000,
+			position:  [2]float64{3.2, 2},
+			blockedBy: op,
+			sim:       ctx,
+		}
+		op.blocking = []*enemy{e}
+		ops, enemies := []*operator{op}, []*enemy{e}
+		ctx.ops, ctx.enemies = &ops, &enemies
+
+		hook.OnBattleStart(ctx, nil)
+		for f := 1; f <= 20; f++ {
+			hook.TickEnemies(ctx, gameLogicDT, float64(f)*gameLogicDT)
+		}
+		releaseEnemyBlock(e)
+		op.retreat()
+		hook.TickEnemies(ctx, gameLogicDT, 21*gameLogicDT)
+		_, defDelta, _, _ := hook.EnemyStatDeltas(e)
+		if defDelta != 0 || hook.CustomEnemyMove(e, gameLogicDT) {
+			t.Fatalf("expected retreat to cancel devour without sating enemy (defDelta=%.1f)", defDelta)
+		}
+	})
 }
 
 func TestVictoriaCh11_NhtankMeleeRangedAndPollutedAtk(t *testing.T) {

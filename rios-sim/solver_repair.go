@@ -26,10 +26,10 @@ func openingGap(sd scoredState, roles map[string]opRoleInfo, idx *leakRouteIndex
 	if second, ok := deployed[sd.state[1].Operator]; ok && second < path.Time {
 		return nil
 	}
-	used := map[string]bool{}
+	opSlot := map[string]int{}
 	occupied := map[[2]int]bool{}
-	for _, c := range sd.state {
-		used[c.Operator] = true
+	for i, c := range sd.state {
+		opSlot[c.Operator] = i
 		occupied[c.Position] = true
 	}
 	// A deployment at t=0 can leave some initial DP unspent.
@@ -45,7 +45,22 @@ func openingGap(sd scoredState, roles map[string]opRoleInfo, idx *leakRouteIndex
 	for _, e := range idx.entries {
 		c := e.cand
 		r := roles[c.Operator]
-		if !r.IsMelee || r.Block <= 0 || r.DeployCost <= 0 || used[c.Operator] || occupied[c.Position] || (r.NoGroundBlockOnSkill && !r.IsFlagBearer) {
+		if !r.IsMelee || r.Block <= 0 || r.DeployCost <= 0 || (r.NoGroundBlockOnSkill && !r.IsFlagBearer) {
+			continue
+		}
+		// Allow unused bench operators OR operators queued after the first leak
+		// (so a late-queued vanguard/blocker can be promoted & relocated to slot 1).
+		if slot, exists := opSlot[c.Operator]; exists {
+			if slot < 2 {
+				continue
+			}
+			if depT, wasDep := deployed[c.Operator]; wasDep && depT < path.Time {
+				continue
+			}
+			if occupied[c.Position] && c.Position != sd.state[slot].Position {
+				continue
+			}
+		} else if occupied[c.Position] {
 			continue
 		}
 		if idx.initialMaxCost > 0 && float64(r.DeployCost) > idx.initialMaxCost {
@@ -86,6 +101,33 @@ func openingGap(sd scoredState, roles map[string]opRoleInfo, idx *leakRouteIndex
 		}
 	}
 	return out
+}
+
+func buildOpeningGapCandidates(st *Stage, sd scoredState, roles map[string]opRoleInfo, idx *leakRouteIndex, roster *core.RosterRead, maxOps int) []tacticalCandidate {
+	var gap []tacticalCandidate
+	for _, c := range openingGap(sd, roles, idx) {
+		existing := -1
+		for i, prev := range sd.state {
+			if prev.Operator == c.Operator {
+				existing = i
+				break
+			}
+		}
+		var next []CandidateRow
+		if existing >= 2 {
+			next = make([]CandidateRow, 0, len(sd.state))
+			next = append(next, sd.state[0], c)
+			next = append(next, sd.state[1:existing]...)
+			next = append(next, sd.state[existing+1:]...)
+		} else if existing < 0 && len(sd.state) < maxOps {
+			next = append([]CandidateRow{sd.state[0], c}, sd.state[1:]...)
+		} else {
+			continue
+		}
+		p := planFromStatePreservingTactics(st.LevelID, next, sd.plan, roster)
+		gap = append(gap, tacticalCandidate{state: next, plan: p, label: "开局间隙拦截 " + c.Operator})
+	}
+	return gap
 }
 
 // When a wave overwhelms several lanes, a strong unit may be facing the
@@ -179,6 +221,122 @@ func waveRepairs(st *Stage, sd scoredState, roles map[string]opRoleInfo, idx *le
 		}
 		if len(out) == before {
 			break
+		}
+	}
+	return out
+}
+
+// When a multi-lane wave collapses with heavy operator casualties, swap a
+// rapid-death or tail non-core slot for an unused bench medic or main tank
+// and insert it ahead of the first casualty wave.
+func waveBenchSurvivalRepairs(
+	st *Stage,
+	sd scoredState,
+	baseCands []CandidateRow,
+	roles map[string]opRoleInfo,
+	allyPool *allyCoveragePool,
+	roster *core.RosterRead,
+) []tacticalCandidate {
+	if st == nil || sd.v == nil || sd.v.Won || sd.v.TimedOut || len(sd.v.LeakPaths) < 2 || sd.v.OperatorDeaths < 4 || len(sd.state) < 5 {
+		return nil
+	}
+	facts := extractVerdictFacts(sd.v)
+	usedOp := make(map[string]bool, len(sd.state))
+	for _, c := range sd.state {
+		usedOp[c.Operator] = true
+	}
+	// Pick up to 2 replaceable slots: rapid deaths or non-core tail slots.
+	var dropSlots []int
+	for i, c := range sd.state {
+		if dt, died := facts.deathTime[c.Operator]; died {
+			if depT, ok := facts.deployTime[c.Operator]; ok && dt-depT <= 15.0 && !roles[c.Operator].WaveClear && roles[c.Operator].Profession != "MEDIC" {
+				dropSlots = append(dropSlots, i)
+			}
+		}
+	}
+	for i := len(sd.state) - 1; i >= 0 && len(dropSlots) < 2; i-- {
+		c := sd.state[i]
+		r := roles[c.Operator]
+		if r.WaveClear || r.Profession == "MEDIC" || r.IsVanguard {
+			continue
+		}
+		dup := false
+		for _, prev := range dropSlots {
+			if prev == i {
+				dup = true
+				break
+			}
+		}
+		if !dup {
+			dropSlots = append(dropSlots, i)
+		}
+	}
+	if len(dropSlots) == 0 {
+		return nil
+	}
+
+	prefix := 0
+	for prefix < len(sd.state) && roles[sd.state[prefix].Operator].IsVanguard {
+		prefix++
+	}
+	var out []tacticalCandidate
+	for _, drop := range dropSlots {
+		rem := make([]CandidateRow, 0, len(sd.state)-1)
+		rem = append(rem, sd.state[:drop]...)
+		rem = append(rem, sd.state[drop+1:]...)
+		usedPos := make(map[[2]int]bool, len(rem))
+		for _, c := range rem {
+			usedPos[c.Position] = true
+		}
+		remSeed := sd
+		remSeed.state = rem
+		var bench []CandidateRow
+		seenBench := map[string]bool{}
+		add := func(c CandidateRow) {
+			if usedOp[c.Operator] || usedPos[c.Position] {
+				return
+			}
+			k := fmt.Sprintf("%s@%d,%d:%s:s%d", c.Operator, c.Position[0], c.Position[1], c.Direction, c.Skill)
+			if seenBench[k] {
+				return
+			}
+			seenBench[k] = true
+			bench = append(bench, c)
+		}
+		if allyPool != nil {
+			for _, h := range expandDeathDrivenHealers(remSeed, allyPool, usedOp, usedPos, 2, 4) {
+				add(h)
+			}
+		}
+		for _, c := range baseCands {
+			if len(bench) >= 8 {
+				break
+			}
+			r := roles[c.Operator]
+			if !usedOp[c.Operator] && (r.Profession == "MEDIC" || r.Profession == "TANK") {
+				add(c)
+			}
+		}
+		insertAt := min(prefix+2, len(rem))
+		for _, bc := range bench {
+			for _, pos := range []int{prefix, insertAt} {
+				if pos < 0 || pos > len(rem) {
+					continue
+				}
+				next := make([]CandidateRow, 0, len(rem)+1)
+				next = append(next, rem[:pos]...)
+				next = append(next, bc)
+				next = append(next, rem[pos:]...)
+				p := planFromStatePreservingTactics(st.LevelID, next, sd.plan, roster)
+				out = append(out, tacticalCandidate{
+					state: next,
+					plan:  p,
+					label: fmt.Sprintf("高压替补保活 %s@%v", bc.Operator, bc.Position),
+				})
+				if len(out) >= 24 {
+					return out
+				}
+			}
 		}
 	}
 	return out

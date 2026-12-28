@@ -172,6 +172,107 @@ func TestSolverEscortReturns(t *testing.T) {
 	}
 }
 
+func TestSolverEscortProgressAndDynamicTileReuse(t *testing.T) {
+	// Saving one of two lost civilian rows must strictly improve rankKey.
+	twoLoss := Verdict{
+		Deployed: 4, OperatorDeaths: 2,
+		CivilianLosses: []CivilianLoss{{Time: 60, Cell: [2]int{4, 0}}, {Time: 62, Cell: [2]int{4, 1}}},
+		Events: []Event{
+			{Kind: "main_reunion_bsnake_screen_wave", T: 58},
+			{Kind: "main_reunion_bsnake_screen_wave", T: 60},
+			{Kind: "main_reunion_bsnake_screen_wave", T: 62},
+		},
+	}
+	oneLoss := twoLoss
+	oneLoss.CivilianLosses = []CivilianLoss{{Time: 60, Cell: [2]int{4, 0}}}
+	if !rankOf(&oneLoss).better(rankOf(&twoLoss)) {
+		t.Fatal("fewer civilian losses should rank strictly higher")
+	}
+	delayedSecond := twoLoss
+	delayedSecond.CivilianLosses = []CivilianLoss{{Time: 60, Cell: [2]int{4, 0}}, {Time: 64, Cell: [2]int{4, 1}}}
+	if !rankOf(&delayedSecond).better(rankOf(&twoLoss)) {
+		t.Fatal("delaying second civilian loss should rank strictly higher")
+	}
+
+	// Freed tile from dead operator must be reusable and dual-row pairs generated.
+	row := []Tile{{Buildable: "MELEE"}, {Buildable: "MELEE"}, {Buildable: "MELEE"}}
+	st := &Stage{Map: StageMap{Width: 3, Height: 2, Tiles: [][]Tile{row, row}}}
+	p := core.PlayPlan{Deploys: []core.DeployOrder{
+		{Operator: "tank", Position: [2]int{1, 0}},
+		{Operator: "guard", Position: [2]int{1, 1}},
+	}}
+	v := &Verdict{
+		CivilianLosses: []CivilianLoss{{Time: 80, Cell: [2]int{2, 0}}, {Time: 82, Cell: [2]int{2, 1}}},
+		Events: []Event{
+			{Kind: "deploy", Who: "tank", T: 0}, {Kind: "deploy", Who: "guard", T: 5},
+			{Kind: "death", Who: "tank", T: 20}, {Kind: "death", Who: "guard", T: 25},
+			{Kind: "main_reunion_bsnake_screen_start", T: 70},
+			{Kind: "main_reunion_bsnake_screen_wave", T: 72},
+		},
+	}
+	sd := scoredState{plan: &p, v: v}
+	roles := map[string]opRoleInfo{"tank": {IsMelee: true, Profession: "TANK"}, "guard": {IsMelee: true}}
+	cd := map[string]float64{"tank": 30, "guard": 30}
+	got := escortReturns(st, sd, roles, cd, nil)
+	reused := false
+	paired := false
+	for _, c := range got {
+		if len(c.plan.Deploys) == 3 && (c.plan.Deploys[2].Position == [2]int{1, 0} || c.plan.Deploys[2].Position == [2]int{1, 1}) {
+			reused = true
+		}
+		if len(c.plan.Deploys) == 4 && c.plan.Deploys[2].Position[1] != c.plan.Deploys[3].Position[1] {
+			paired = true
+		}
+	}
+	if !reused || !paired {
+		t.Fatalf("expected dead-tile reuse (%v) and dual-row pair (%v), got %d candidates", reused, paired, len(got))
+	}
+}
+
+func TestSolverOpeningGapPromotesLateQueuedVanguard(t *testing.T) {
+	st := &Stage{LevelID: "test"}
+	sd := scoredState{
+		state: []CandidateRow{
+			{Operator: "caster", Position: [2]int{4, 2}},
+			{Operator: "guard", Position: [2]int{6, 2}},
+			{Operator: "vg", Position: [2]int{5, 2}}, // queued at tail after leak
+		},
+		v: &Verdict{
+			Won:   true,
+			Leaks: 1,
+			Events: []Event{
+				{Kind: "deploy", Who: "caster", T: 4},
+				{Kind: "deploy", Who: "guard", T: 26},
+				{Kind: "deploy", Who: "vg", T: 45},
+			},
+			LeakPaths: []LeakPathRecord{{
+				Time:   20.8,
+				Visits: []routeVisit{{Cell: [2]int{5, 4}, At: 15}, {Cell: [2]int{2, 4}, At: 19}},
+			}},
+		},
+	}
+	roles := map[string]opRoleInfo{
+		"caster": {DeployCost: 20},
+		"guard":  {IsMelee: true, Block: 2, DeployCost: 22},
+		"vg":     {IsMelee: true, IsVanguard: true, IsFlagBearer: true, NoGroundBlockOnSkill: true, Block: 1, DeployCost: 10},
+	}
+	idx := &leakRouteIndex{
+		costIncreaseTime: 1,
+		initialCost:      10,
+		initialMaxCost:   99,
+		entries:          []opLeakCoverEntry{{cand: CandidateRow{Operator: "vg", Position: [2]int{5, 4}, Direction: "Right", Skill: 1}}},
+	}
+	// Even at maxOps == len(sd.state), late-queued vg must be promoted & relocated to slot 1.
+	got := buildOpeningGapCandidates(st, sd, roles, idx, nil, 3)
+	if len(got) != 1 {
+		t.Fatalf("expected 1 promoted opening-gap candidate, got %d", len(got))
+	}
+	seq := got[0].state
+	if len(seq) != 3 || seq[0].Operator != "caster" || seq[1].Operator != "vg" || seq[1].Position != ([2]int{5, 4}) || seq[2].Operator != "guard" {
+		t.Fatalf("unexpected promoted sequence: %+v", seq)
+	}
+}
+
 func TestSquadAirWaveBonus(t *testing.T) {
 	prof := StageProfile{TotalEnemies: 30, FlyingCount: 10}
 	tags := map[string]bool{"ranged": true, "anti_air": true, "multi_target": true}

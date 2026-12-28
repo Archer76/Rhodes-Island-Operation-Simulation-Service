@@ -39,24 +39,25 @@ import (
 const victoriaCh11ID = "victoria_ch11"
 
 const (
-	victoriaCh11Nhapos  = "enemy_1266_nhapos"   // 食腐使徒
-	victoriaCh11Nhpbr   = "enemy_1267_nhpbr"    // 萨卡兹枯朽战士
-	victoriaCh11Nhpbr2  = "enemy_1267_nhpbr_2"  // 萨卡兹枯朽战士组长
-	victoriaCh11Nhnrs   = "enemy_1268_nhnrs"    // 萨卡兹枯朽术师
-	victoriaCh11Nhnrs2  = "enemy_1268_nhnrs_2"  // 萨卡兹枯朽术师组长
-	victoriaCh11Nhstlk  = "enemy_1270_nhstlk"   // 逐腐兽
-	victoriaCh11Nhstlk2 = "enemy_1270_nhstlk_2" // 疯狂的逐腐兽
-	victoriaCh11Nhkodo  = "enemy_1271_nhkodo"   // 萨卡兹枯朽吞噬者
-	victoriaCh11Nhkodo2 = "enemy_1271_nhkodo_2" // 萨卡兹枯朽吸纳者
-	victoriaCh11Nhtank  = "enemy_1272_nhtank"   // 萨卡兹枯朽战车
-	victoriaCh11Nhtank2 = "enemy_1272_nhtank_2" // 尖端萨卡兹枯朽战车
-	victoriaCh11Stmgun  = "enemy_1273_stmgun"   // 伦蒂尼姆城防自行炮
-	victoriaCh11Stmgun2 = "enemy_1273_stmgun_2" // 高准度伦蒂尼姆城防自行炮
-	victoriaCh11Stmram  = "enemy_1274_stmram"   // 蒸汽战车
-	victoriaCh11Stmram2 = "enemy_1274_stmram_2" // 极温蒸汽战车
-	victoriaCh11Dwlock  = "enemy_1275_dwlock"   // 萨卡兹王庭军术师
-	victoriaCh11Dwlock2 = "enemy_1275_dwlock_2" // 萨卡兹王庭军精锐术师
-	victoriaCh11Stmkgt2 = "enemy_1534_stmkgt2"  // 蒸汽骑士S
+	victoriaCh11Nhapos             = "enemy_1266_nhapos"   // 食腐使徒
+	victoriaCh11Nhpbr              = "enemy_1267_nhpbr"    // 萨卡兹枯朽战士
+	victoriaCh11Nhpbr2             = "enemy_1267_nhpbr_2"  // 萨卡兹枯朽战士组长
+	victoriaCh11Nhnrs              = "enemy_1268_nhnrs"    // 萨卡兹枯朽术师
+	victoriaCh11Nhnrs2             = "enemy_1268_nhnrs_2"  // 萨卡兹枯朽术师组长
+	victoriaCh11Nhstlk             = "enemy_1270_nhstlk"   // 逐腐兽
+	victoriaCh11Nhstlk2            = "enemy_1270_nhstlk_2" // 疯狂的逐腐兽
+	victoriaCh11Nhkodo             = "enemy_1271_nhkodo"   // 萨卡兹枯朽吞噬者
+	victoriaCh11Nhkodo2            = "enemy_1271_nhkodo_2" // 萨卡兹枯朽吸纳者
+	victoriaCh11NhkodoDevourWindup = 25.0 / 30.0           // Spine 3.8.99 Attack_A OnAttack = 25F @ 30fps (0.8333s)
+	victoriaCh11Nhtank             = "enemy_1272_nhtank"   // 萨卡兹枯朽战车
+	victoriaCh11Nhtank2            = "enemy_1272_nhtank_2" // 尖端萨卡兹枯朽战车
+	victoriaCh11Stmgun             = "enemy_1273_stmgun"   // 伦蒂尼姆城防自行炮
+	victoriaCh11Stmgun2            = "enemy_1273_stmgun_2" // 高准度伦蒂尼姆城防自行炮
+	victoriaCh11Stmram             = "enemy_1274_stmram"   // 蒸汽战车
+	victoriaCh11Stmram2            = "enemy_1274_stmram_2" // 极温蒸汽战车
+	victoriaCh11Dwlock             = "enemy_1275_dwlock"   // 萨卡兹王庭军术师
+	victoriaCh11Dwlock2            = "enemy_1275_dwlock_2" // 萨卡兹王庭军精锐术师
+	victoriaCh11Stmkgt2            = "enemy_1534_stmkgt2"  // 蒸汽骑士S
 )
 
 func init() {
@@ -133,10 +134,13 @@ type victoriaCh11EnemyState struct {
 	HealElapsed float64
 
 	// 5. 萨卡兹枯朽吞噬者 (Devour / Stronger)
-	Sated        bool
-	DevouredOp   *operator
-	DevouredHP   float64
-	DevouredCell [2]float64
+	Sated         bool
+	DevourActive  bool
+	DevourTarget  *operator
+	DevourElapsed float64
+	DevouredOp    *operator
+	DevouredHP    float64
+	DevouredCell  [2]float64
 
 	// 6. 萨卡兹枯朽战车 (PollutedRangedAtk)
 	TankSP int
@@ -537,6 +541,8 @@ func (victoriaCh11BattleHook) CustomEnemyMove(e *enemy, dt float64) bool {
 	switch {
 	case isVictoriaCh11Nhnrs(e.spec.EnemyID):
 		return st.HealActive
+	case isVictoriaCh11Nhkodo(e.spec.EnemyID):
+		return st.DevourActive
 	case isVictoriaCh11Stmgun(e.spec.EnemyID):
 		return st.CannonActive
 	case isVictoriaCh11Dwlock(e.spec.EnemyID):
@@ -660,6 +666,9 @@ func (victoriaCh11BattleHook) OnEnemyAttack(e *enemy, op *operator, ops []*opera
 	switch {
 	case isVictoriaCh11Nhnrs(id):
 		return st.HealActive
+
+	case isVictoriaCh11Nhkodo(id):
+		return st.DevourActive
 
 	case isVictoriaCh11Stmgun(id):
 		return st.CannonActive
@@ -975,7 +984,7 @@ func (victoriaCh11BattleHook) TickEnemies(ctx *simCtx, dt, t float64) {
 		case isVictoriaCh11Nhnrs(id):
 			tickVictoriaCh11Nhnrs(ctx, cs, e, dt, t)
 		case isVictoriaCh11Nhkodo(id):
-			tickVictoriaCh11Nhkodo(ctx, cs, e, t)
+			tickVictoriaCh11Nhkodo(ctx, cs, e, dt, t)
 		case isVictoriaCh11Stmgun(id):
 			tickVictoriaCh11Stmgun(ctx, cs, e, dt, t)
 		case isVictoriaCh11Stmram(id):
@@ -1052,23 +1061,46 @@ func tickVictoriaCh11Nhnrs(ctx *simCtx, cs *victoriaCh11CtxState, e *enemy, dt, 
 	}
 }
 
-func tickVictoriaCh11Nhkodo(ctx *simCtx, cs *victoriaCh11CtxState, e *enemy, t float64) {
+func tickVictoriaCh11Nhkodo(ctx *simCtx, cs *victoriaCh11CtxState, e *enemy, dt, t float64) {
 	st := getOrInitVictoriaCh11State(cs, e)
-	if st.Sated || e.blockedBy == nil || !e.blockedBy.alive() {
+	if st.Sated {
+		st.DevourActive = false
+		st.DevourTarget = nil
+		st.DevourElapsed = 0
 		return
 	}
-	if victoriaCh11EnemyHardControlled(e) {
+	if e.blockedBy == nil || !e.blockedBy.alive() || victoriaCh11EnemyHardControlled(e) {
+		st.DevourActive = false
+		st.DevourTarget = nil
+		st.DevourElapsed = 0
 		return
 	}
 	op := e.blockedBy
 	if math.Hypot(op.cell[0]-e.position[0], op.cell[1]-e.position[1]) > 0.7+1e-9 {
+		st.DevourActive = false
+		st.DevourTarget = nil
+		st.DevourElapsed = 0
 		return
 	}
-	// 吞噬阻挡者并进入饱腹形态 (DEF +700, 移速 -30%)
+	if !st.DevourActive || st.DevourTarget != op {
+		st.DevourActive = true
+		st.DevourTarget = op
+		st.DevourElapsed = 0
+	}
+	st.DevourElapsed += dt
+	if st.DevourElapsed < victoriaCh11NhkodoDevourWindup-1e-9 {
+		return
+	}
+	// Attack_A OnAttack (25F / 30fps): 吞噬阻挡者并进入饱腹形态 (DEF +700, 移速 -30%)
+	st.DevourActive = false
+	st.DevourTarget = nil
+	st.DevourElapsed = 0
 	st.Sated = true
 	st.DevouredOp = op
 	st.DevouredHP = op.hp
 	st.DevouredCell = op.cell
+	e.attackTimer = 0
+	e.attackClock.Reset()
 	releaseEnemyBlock(e)
 	op.retreat()
 	if ctx.verdict != nil {

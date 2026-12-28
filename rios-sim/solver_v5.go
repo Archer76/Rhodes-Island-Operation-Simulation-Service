@@ -2383,17 +2383,10 @@ func (pool *lnsBatch) addSeed(st *Stage, sd scoredState, baseCands, fallbackCand
 			groups = append(groups, group{q, plans})
 		}
 	}
-	if len(sd.state) < pool.maxOps {
-		var gap []tacticalCandidate
-		for _, c := range openingGap(sd, roles, leakIdx) {
-			next := append([]CandidateRow{sd.state[0], c}, sd.state[1:]...)
-			p := planFromStatePreservingTactics(st.LevelID, next, sd.plan, roster)
-			gap = append(gap, tacticalCandidate{state: next, plan: p, label: "开局间隙拦截 " + c.Operator})
-		}
-		queue(len(gap), gap)
-	}
+	gap := buildOpeningGapCandidates(st, sd, roles, leakIdx, roster, pool.maxOps)
+	queue(len(gap), gap)
 	queue(10, hiddenCrossings(st, sd, roles, altSkills, leakIdx, roster, pool.maxOps))
-	queue(16, escortReturns(st, sd, roles, respawnByOp, allyPool))
+	queue(24, escortReturns(st, sd, roles, respawnByOp, allyPool))
 	queue(2, releaseEscorts(sd))
 	// Generate beyond each allocation so a previously evaluated prefix
 	// doesn't spend the quota. Only validated, novel plans consume slots.
@@ -2542,6 +2535,11 @@ func refineWithV5LNSWithBudget(
 				const waveLimit = 160
 				pool.limit += waveLimit
 				pool.add(waveLimit, wave)
+			}
+			if surv := waveBenchSurvivalRepairs(st, curSeeds[0], baseCands, roles, allyPool, roster); len(surv) > 0 {
+				const survLimit = 24
+				pool.limit += survLimit
+				pool.add(survLimit, surv)
 			}
 		}
 		roundLimit := maxPerRound + len(pool.items)
