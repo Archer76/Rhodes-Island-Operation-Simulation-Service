@@ -561,7 +561,7 @@ func (morphsHandler) OnSkillActivate(op *operator, t float64, passive bool, verd
 				}
 				effRES := morphsEffectiveRES(st, e)
 				dmg := resolveDamage(effAtk, "MAGIC", totalScale, e.spec.DEF, effRES, 0)
-				dealt := e.takeWithFlags(dmg, op, true)
+				dealt := e.takeTyped(dmg, "MAGIC", op, true)
 				morphsRecordDamage(e, dealt, t, verdict)
 			}
 		}
@@ -664,7 +664,7 @@ func (morphsHandler) PerformAttack(op *operator, ops []*operator, enemies []*ene
 		}
 		effRES := morphsEffectiveRES(st, target)
 		dmg := resolveDamage(effAtk, "MAGIC", atkScale, target.spec.DEF, effRES, 0)
-		dealt := target.takeWithFlags(dmg, op, ignoresSleep)
+		dealt := target.takeTyped(dmg, "MAGIC", op, ignoresSleep)
 		morphsRecordDamage(target, dealt, t, verdict)
 
 		// S2：莫菲丝伤害有 20% 概率使目标沉睡（期间由 OnEnemyApplySleep 转为 6s 噩梦）
@@ -690,7 +690,7 @@ func (morphsHandler) PerformAttack(op *operator, ops []*operator, enemies []*ene
 				}
 				sRES := morphsEffectiveRES(st, other)
 				sDmg := resolveDamage(sAtk, "MAGIC", st.Config.S3SplashAtkScale, other.spec.DEF, sRES, 0)
-				sDealt := other.takeWithFlags(sDmg, op, true)
+				sDealt := other.takeTyped(sDmg, "MAGIC", op, true)
 				morphsRecordDamage(other, sDealt, t, verdict)
 			}
 			for _, u := range ops {
@@ -770,7 +770,7 @@ func (morphsHandler) OnEnemyNightmareWake(owner *operator, e *enemy, atkSnap flo
 			}
 			effRES := morphsEffectiveRES(st, other)
 			dmg := resolveDamage(atkNow, "MAGIC", scale, other.spec.DEF, effRES, 0)
-			wDealt := other.takeWithFlags(dmg, owner, true)
+			wDealt := other.takeTyped(dmg, "MAGIC", owner, true)
 			morphsRecordDamage(other, wDealt, t, verdict)
 		}
 	}
@@ -883,7 +883,7 @@ func (morphsHandler) Tick(ops []*operator, enemies []*enemy, dt, t float64, spec
 					}
 					effRES := morphsEffectiveRES(st, dot.target)
 					dmg := resolveDamage(atk, "MAGIC", st.Config.T2DamageScale, dot.target.spec.DEF, effRES, 0)
-					if dealt := dot.target.takeWithFlags(dmg, op, true); dealt > 0 {
+					if dealt := dot.target.takeTyped(dmg, "MAGIC", op, true); dealt > 0 {
 						morphsRecordDamage(dot.target, dealt, t, verdict)
 						morphsAddWaltzStack(st, dot.target.index)
 					}
@@ -959,7 +959,7 @@ func (morphsTokenHandler) PerformAttack(op *operator, ops []*operator, enemies [
 			break
 		}
 		dmg := resolveDamage(power, "MAGIC", 1.0, target.spec.DEF, target.effectiveRes(0), 0)
-		dealt := target.takeWithFlags(dmg, op, true)
+		dealt := target.takeTyped(dmg, "MAGIC", op, true)
 		morphsRecordDamage(target, dealt, t, verdict)
 		if dealt > 0 && ownerSt != nil {
 			// 第二天赋：卡尔顿对敌人造成伤害时，为其施加 1 层永久【圆舞曲】

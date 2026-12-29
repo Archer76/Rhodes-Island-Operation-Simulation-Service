@@ -324,14 +324,14 @@ func TestLingProductionS2BurstBindChargeAndRetreatEndToEnd(t *testing.T) {
 	spec.Spawns = []SpawnSpec{
 		{
 			EnemyID: "dummy_s2_tank", Name: "高法抗木桩", Time: 0.1, HP: 500000, ATK: 0, DEF: 0, RES: 50,
-			MoveSpeed: 0.2,
-			Legs: []LegSpec{{Kind: "walk", Points: [][2]float64{{6, 2}, {2, 2}}, Length: 4.0}},
+			MoveSpeed:       0.2,
+			Legs:            []LegSpec{{Kind: "walk", Points: [][2]float64{{6, 2}, {2, 2}}, Length: 4.0}},
 			CountVisibility: &CountVisibility{Hidden: false, Camouflage: false},
 		},
 		{
 			EnemyID: "dummy_s2_soft", Name: "脆皮靶", Time: 7.9, HP: 1000, ATK: 0, DEF: 0, RES: 0,
-			MoveSpeed: 0,
-			Legs: []LegSpec{{Kind: "static", Points: [][2]float64{{5, 2}}}},
+			MoveSpeed:       0,
+			Legs:            []LegSpec{{Kind: "static", Points: [][2]float64{{5, 2}}}},
 			CountVisibility: &CountVisibility{Hidden: false, Camouflage: false},
 		},
 	}
@@ -516,8 +516,8 @@ func TestLingProductionS1AndS3EndToEnd(t *testing.T) {
 	spec1.Operators[0].Skill.AutoTrigger = true
 	spec1.Spawns = []SpawnSpec{{
 		EnemyID: "dummy_s1", Name: "高血靶", Time: 0.0, HP: 1e6, ATK: 0, DEF: 0, RES: 0,
-		MoveSpeed: 0,
-		Legs:      []LegSpec{{Kind: "static", Points: [][2]float64{{4, 2}}}},
+		MoveSpeed:       0,
+		Legs:            []LegSpec{{Kind: "static", Points: [][2]float64{{4, 2}}}},
 		CountVisibility: &CountVisibility{Hidden: false, Camouflage: false},
 	}}
 	v1, err := runSimContext(context.Background(), &spec1)
@@ -552,8 +552,8 @@ func TestLingProductionS1AndS3EndToEnd(t *testing.T) {
 	spec3.Operators[0].Skill.AutoTrigger = true
 	spec3.Spawns = []SpawnSpec{{
 		EnemyID: "dummy_s3", Name: "高血靶", Time: 0.0, HP: 1e6, ATK: 0, DEF: 0, RES: 0,
-		MoveSpeed: 0,
-		Legs:      []LegSpec{{Kind: "static", Points: [][2]float64{{4, 2}}}},
+		MoveSpeed:       0,
+		Legs:            []LegSpec{{Kind: "static", Points: [][2]float64{{4, 2}}}},
 		CountVisibility: &CountVisibility{Hidden: false, Camouflage: false},
 	}}
 	v3, err := runSimContext(context.Background(), &spec3)
@@ -690,7 +690,7 @@ func TestLingMX1S3FusionPulseTalent2AndTokenRetreatEndToEnd(t *testing.T) {
 	spec.Spawns = []SpawnSpec{
 		{
 			EnemyID: "pulse_cross_target", Name: "十字脉冲靶", Time: 0.5, HP: 50000, ATK: 0, DEF: 0, RES: 0,
-			MoveSpeed: 0,
+			MoveSpeed:       0,
 			Legs:            []LegSpec{{Kind: "static", Points: [][2]float64{{4, 1}}}},
 			CountVisibility: &CountVisibility{Hidden: false, Camouflage: false},
 		},

@@ -24,7 +24,7 @@ func wangApplyMagicHit(target *enemy, source *operator, amount float64, now floa
 		return witness, fmt.Errorf("negative wang damage")
 	}
 	wasAlive := target.alive()
-	witness.Dealt = target.take(amount, source)
+	witness.Dealt = target.takeTyped(amount, "MAGIC", source, false)
 	verdict.DamageDealt += witness.Dealt
 	if wasAlive && !target.alive() && !target.pendingReborn() {
 		target.deathTime = now

@@ -239,7 +239,7 @@ func radianSimTick(ops []*operator, enemies []*enemy, dt, t float64, spec *Spec,
 					dmg = tgt.magicFragile.Apply(dmg)
 				}
 			}
-			dealt := tgt.take(dmg, op)
+			dealt := tgt.takeTyped(dmg, dmgType, op, false)
 			if dealt > 0 {
 				if verdict != nil {
 					verdict.DamageDealt += dealt

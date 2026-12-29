@@ -104,11 +104,11 @@ func preflightChecks() []pfItem {
 	return out
 }
 
-func interpreterName() string                        { return bootstrap.InterpreterName() }
-func probePython(py string) (string, bool, error)    { return bootstrap.ProbePython(py) }
-func parseProbeJSON(s string) (string, bool)         { return bootstrap.ParseProbeJSON(s) }
+func interpreterName() string                              { return bootstrap.InterpreterName() }
+func probePython(py string) (string, bool, error)          { return bootstrap.ProbePython(py) }
+func parseProbeJSON(s string) (string, bool)               { return bootstrap.ParseProbeJSON(s) }
 func dataMissDetail(d string, t []string, g string) string { return bootstrap.DataMissDetail(d, t, g) }
-func credWord(s string) string                       { return bootstrap.CredWord(s) }
-func fileExists(p string) bool                       { return bootstrap.FileExists(p) }
-func dedupe(in []string) []string                    { return bootstrap.Dedupe(in) }
-func firstNonEmptyLine(s string) string              { return bootstrap.FirstNonEmptyLine(s) }
+func credWord(s string) string                             { return bootstrap.CredWord(s) }
+func fileExists(p string) bool                             { return bootstrap.FileExists(p) }
+func dedupe(in []string) []string                          { return bootstrap.Dedupe(in) }
+func firstNonEmptyLine(s string) string                    { return bootstrap.FirstNonEmptyLine(s) }

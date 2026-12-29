@@ -113,8 +113,8 @@ func TestMechDisplacementForceTiersAndWeightResistance(t *testing.T) {
 		wantDistMin float64
 		wantDistMax float64
 	}{
-		{force: -1, weight: 1, wantMoves: false, wantBreak: false},                      // eff = -2: immobile
-		{force: 0, weight: 2, wantMoves: false, wantBreak: false},                       // eff = -2: immobile
+		{force: -1, weight: 1, wantMoves: false, wantBreak: false},                                      // eff = -2: immobile
+		{force: 0, weight: 2, wantMoves: false, wantBreak: false},                                       // eff = -2: immobile
 		{force: -1, weight: 0, wantMoves: true, wantBreak: false, wantDistMin: 0.04, wantDistMax: 0.06}, // eff = -1: twitch (~0.05)
 		{force: 0, weight: 0, wantMoves: true, wantBreak: true, wantDistMin: 0.78, wantDistMax: 0.82},   // eff = 0: ~0.80
 		{force: 1, weight: 0, wantMoves: true, wantBreak: true, wantDistMin: 1.48, wantDistMax: 1.54},   // eff = 1: ~1.5125

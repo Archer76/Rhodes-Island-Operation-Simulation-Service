@@ -98,8 +98,8 @@ type BpipeRuntime struct {
 	Config BpipeConfig
 
 	// T1 deterministic proc accumulator & per-swing state
-	T1ProbAccum   float64
-	T1LastSwingT  float64
+	T1ProbAccum    float64
+	T1LastSwingT   float64
 	T1SwingProcced bool
 
 	// S2 armed 2-hit strike

@@ -499,7 +499,9 @@ func (act2MainMobsBattleHook) OnEnemyInit(e *enemy) {
 		e.invincible = true
 		e.spec.IsFlying = true
 		e.spec.Unblockable = true
-		e.spec.LifeCost = 0
+		if len(e.spec.RawSources) == 0 && e.spec.LifeCost == 0 {
+			e.spec.NotCountInTotal = true
+		}
 		// 场上最多仅存在 1 个侵入式调用：重复召唤体立即退场
 		if e.sim.enemies != nil {
 			for _, other := range *e.sim.enemies {
@@ -541,7 +543,9 @@ func (act2MainMobsBattleHook) OnEnemyInit(e *enemy) {
 		e.invincible = true
 		e.spec.IsFlying = true
 		e.spec.Unblockable = true
-		e.spec.LifeCost = 0
+		if len(e.spec.RawSources) == 0 && e.spec.LifeCost == 0 {
+			e.spec.NotCountInTotal = true
+		}
 	}
 }
 

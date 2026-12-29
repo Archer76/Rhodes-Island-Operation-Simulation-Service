@@ -308,7 +308,7 @@ func entelechiaAttackS3Candles(op *operator, power, scale, t float64, verdict *V
 		}
 		// 心烛受击时原敌人流失同等生命值
 		if c.Source != nil && c.Source.alive() {
-			loss := c.Source.take(dealt, op)
+			loss := c.Source.takeTyped(dealt, "TRUE", op, false)
 			if verdict != nil && loss > 0 {
 				verdict.DamageDealt += loss
 				if !c.Source.alive() && !c.Source.pendingReborn() {
@@ -408,7 +408,7 @@ func entelechiaConsumeDOTPulseBase(op *operator, t float64, target *enemy, verdi
 	raw := rt.BaseDOTValue
 	resBefore := target.res()
 	dmg := resolveDamage(raw, "MAGIC", 1, target.def(), resBefore, 0)
-	got := target.take(dmg, op)
+	got := target.takeTyped(dmg, "MAGIC", op, false)
 	killed := got > 0 && !target.alive() && !target.pendingReborn()
 	if killed {
 		target.deathTime = t
@@ -479,7 +479,7 @@ func entelechiaTickS2(op *operator, enemies []*enemy, dt, t float64, verdict *Ve
 				if !targetInvincible && dmg > 0 {
 					entelechiaStealBeforeDamage(op, e, t)
 				}
-				dealt := e.take(dmg, op)
+				dealt := e.takeTyped(dmg, "PHYSICAL", op, false)
 				if dealt > 0 {
 					sliceHits++
 					entelechiaApplyDOT(op, e, t)

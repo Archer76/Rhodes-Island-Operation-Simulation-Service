@@ -115,7 +115,21 @@ func coverVacancy(original, moved *core.PlayPlan, roles map[string]opRoleInfo, l
 
 // A repair can expose a later leak on a different path. Rebuild from that
 // replay once. Reduce in generation order so equal scores never race.
-func refineSingleLeak(plan *core.PlayPlan, v *Verdict, legal [][2]int, roles map[string]opRoleInfo, limit, minOps int, eval func(core.PlayPlan) *Verdict) (*core.PlayPlan, *Verdict, int) {
+type postEvaluation struct {
+	v       *Verdict
+	why     string
+	err     error
+	skipped bool
+}
+
+func (r postEvaluation) record(stats *SolveStats) *Verdict {
+	if !r.skipped && stats.record("post", r.why, r.v, r.err) {
+		return r.v
+	}
+	return nil
+}
+
+func refineSingleLeak(plan *core.PlayPlan, v *Verdict, legal [][2]int, roles map[string]opRoleInfo, limit, minOps int, stats *SolveStats, eval func(core.PlayPlan) postEvaluation) (*core.PlayPlan, *Verdict, int) {
 	const batchSize = 64
 	const workers = 8
 	best := rankOf(v)
@@ -138,7 +152,7 @@ func refineSingleLeak(plan *core.PlayPlan, v *Verdict, legal [][2]int, roles map
 		if len(plans) == 0 {
 			break
 		}
-		results := make([]*Verdict, len(plans))
+		results := make([]postEvaluation, len(plans))
 		var wg sync.WaitGroup
 		for worker := 0; worker < min(workers, len(plans)); worker++ {
 			wg.Go(func() {
@@ -149,7 +163,9 @@ func refineSingleLeak(plan *core.PlayPlan, v *Verdict, legal [][2]int, roles map
 		}
 		wg.Wait()
 		prev, prior := plan, v
-		for i, r := range results {
+		// Only the caller touches stats, in candidate order regardless of worker scheduling.
+		for i, result := range results {
+			r := result.record(stats)
 			if r == nil {
 				continue
 			}

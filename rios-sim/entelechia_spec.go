@@ -233,11 +233,11 @@ func entelechiaKnownSkillKeys(slot int) map[string]bool {
 		}
 	case 3:
 		return map[string]bool{
-			"atk":                          true,
-			"attack_speed":                 true,
-			"attack@max_target":            true,
-			"attack@max_hp_scale":          true,
-			"attack@def_scale":             true,
+			"atk":                           true,
+			"attack_speed":                  true,
+			"attack@max_target":             true,
+			"attack@max_hp_scale":           true,
+			"attack@def_scale":              true,
 			"attack@magic_resistance_scale": true,
 		}
 	default:

@@ -43,7 +43,7 @@ func buildCoordinatedBurstAndHealSkillCandidates(
 			if c.Skill <= 0 || r.IsVanguard || r.Profession == "MEDIC" {
 				continue
 			}
-			depT, ok := facts.deployTime[c.Operator]
+			depT, ok := facts.firstDeployTime[c.Operator]
 			if !ok || depT > facts.firstLeakTime-6.0 {
 				continue
 			}
@@ -57,7 +57,7 @@ func buildCoordinatedBurstAndHealSkillCandidates(
 		if len(cores) >= 2 {
 			i1, i2 := cores[0].idx, cores[1].idx
 			c1, c2 := seed.state[i1], seed.state[i2]
-			d1, d2 := facts.deployTime[c1.Operator], facts.deployTime[c2.Operator]
+			d1, d2 := facts.firstDeployTime[c1.Operator], facts.firstDeployTime[c2.Operator]
 			for _, lead := range []float64{8.0, 12.0} {
 				if len(out) >= maxOut {
 					break
@@ -95,7 +95,7 @@ func buildCoordinatedBurstAndHealSkillCandidates(
 			if c.Skill <= 0 || (r.Profession != "MEDIC" && r.Profession != "TANK") {
 				continue
 			}
-			depT, ok := facts.deployTime[c.Operator]
+			depT, ok := facts.firstDeployTime[c.Operator]
 			if !ok || depT > earliestDeath-5.0 {
 				continue
 			}
@@ -158,7 +158,7 @@ func buildCrisisRetreatSaveCandidates(
 	var victims []victim
 	for i, c := range seed.state {
 		if dt, died := facts.deathTime[c.Operator]; died && dt > 6.0 {
-			depT := facts.deployTime[c.Operator]
+			depT := facts.lastDeployTime[c.Operator]
 			if dt > depT+4.0 {
 				victims = append(victims, victim{idx: i, deathT: dt})
 			}
@@ -181,7 +181,7 @@ func buildCrisisRetreatSaveCandidates(
 		}
 		c := seed.state[vc.idx]
 		retreatT := math.Round((vc.deathT-2.0)*10) / 10
-		if retreatT <= facts.deployTime[c.Operator]+1.0 {
+		if retreatT <= facts.lastDeployTime[c.Operator]+1.0 {
 			continue
 		}
 		respawn := respawnByOp[c.Operator]
@@ -277,7 +277,7 @@ func buildLeakRouteFastDropCandidates(
 		if respawn <= 0 {
 			respawn = 70.0
 		}
-		depT, ok := facts.deployTime[c.Operator]
+		depT, ok := facts.lastDeployTime[c.Operator]
 		if !ok {
 			continue
 		}

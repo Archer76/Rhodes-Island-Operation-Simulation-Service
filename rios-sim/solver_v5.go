@@ -1082,7 +1082,7 @@ func expandDepthStatesV5(
 		if si == 0 && leakIdx != nil && leakIdx.initialMaxCost > 0 && leakIdx.initialMaxCost <= 35 && len(seed) > 1 && seedWrap.v != nil {
 			leak, _ := firstLeakInfo(seedWrap.v)
 			last := seed[len(seed)-1]
-			if leak > 0 && extractVerdictFacts(seedWrap.v).deployTime[last.Operator] > leak && !roles[last.Operator].IsMelee {
+			if leak > 0 && extractVerdictFacts(seedWrap.v).firstDeployTime[last.Operator] > leak && !roles[last.Operator].IsMelee {
 				for _, c := range baseCands {
 					if usedOp[c.Operator] || usedPos[c.Position] || roles[c.Operator].IsMelee {
 						continue
@@ -1158,7 +1158,7 @@ func expandDepthStatesV5(
 						startIdx = 1
 					}
 					for idxLate := startIdx; idxLate < len(seed); idxLate++ {
-						dt, dep := facts.deployTime[seed[idxLate].Operator]
+						dt, dep := facts.firstDeployTime[seed[idxLate].Operator]
 						if !dep || dt >= leakTime-12.0 {
 							firstLateIdx = idxLate
 							break
@@ -1181,7 +1181,7 @@ func expandDepthStatesV5(
 			facts := extractVerdictFacts(seedWrap.v)
 			firstUndeployed := -1
 			for i := 0; i < len(seed); i++ {
-				if _, dep := facts.deployTime[seed[i].Operator]; !dep {
+				if _, dep := facts.firstDeployTime[seed[i].Operator]; !dep {
 					firstUndeployed = i
 					break
 				}
@@ -1290,7 +1290,7 @@ func buildOrderSwapCandidates(
 		for blockIdx := 0; blockIdx < n && len(out) < maxOut; blockIdx++ {
 			bOp := seed.state[blockIdx].Operator
 			bCost := roles[bOp].DeployCost
-			bT, bDep := facts.deployTime[bOp]
+			bT, bDep := facts.firstDeployTime[bOp]
 			isBlocker := (!bDep && bCost > 0) || (bDep && bT-prevT >= 20.0 && float64(bCost) > costCap)
 			if bDep {
 				prevT = bT
@@ -1360,7 +1360,7 @@ func buildOrderSwapCandidates(
 			facts := extractVerdictFacts(seed.v)
 			targetPos := 0
 			if roles[seed.state[0].Operator].IsVanguard {
-				if dt0, ok := facts.deployTime[seed.state[0].Operator]; ok && dt0 < leakTime-2.0 {
+				if dt0, ok := facts.firstDeployTime[seed.state[0].Operator]; ok && dt0 < leakTime-2.0 {
 					targetPos = 1
 				}
 			}
@@ -1378,7 +1378,7 @@ func buildOrderSwapCandidates(
 					if pass == 1 && r.IsMelee {
 						continue
 					}
-					dt, deployed := facts.deployTime[opName]
+					dt, deployed := facts.firstDeployTime[opName]
 					if deployed && dt <= leakTime-2.0 {
 						continue
 					}
@@ -1426,7 +1426,7 @@ func buildOneOptLNSCandidates(
 	// 识别落地 15s 内暴毙的干员（多为落位脱离医疗覆盖区），优先迁移至队内医疗覆盖格
 	rapidDeath := make(map[string]bool)
 	for op, dt := range facts.deathTime {
-		if depT, ok := facts.deployTime[op]; ok && dt-depT <= 15.0 {
+		if depT, ok := facts.lastDeployTime[op]; ok && dt-depT <= 15.0 {
 			rapidDeath[op] = true
 		}
 	}
@@ -1762,11 +1762,11 @@ func buildManualSkillTimingCandidates(
 	})
 	for _, idx := range windowOps {
 		c := seed.state[idx]
-		if _, ok := facts.deployTime[c.Operator]; !ok || roles[c.Operator].Profession == "MEDIC" {
+		if _, ok := facts.firstDeployTime[c.Operator]; !ok || roles[c.Operator].Profession == "MEDIC" {
 			continue
 		}
 		for _, t := range seed.v.openingTimes() {
-			addTiming(c, facts.deployTime[c.Operator], math.Ceil(t*10)/10)
+			addTiming(c, facts.firstDeployTime[c.Operator], math.Ceil(t*10)/10)
 		}
 	}
 	leads := []float64{4.0, 9.0}
@@ -1775,7 +1775,7 @@ func buildManualSkillTimingCandidates(
 			break
 		}
 		c := seed.state[opIdx]
-		depT := facts.deployTime[c.Operator]
+		depT := facts.firstDeployTime[c.Operator]
 		for _, bt := range barrageStarts {
 			for _, lead := range []float64{0.0, 2.0} {
 				addTiming(c, depT, bt-lead)
@@ -1792,11 +1792,13 @@ func buildManualSkillTimingCandidates(
 
 func planCacheSignature(p core.PlayPlan) string {
 	b, err := json.Marshal(struct {
-		D  []core.DeployOrder      `json:"d"`
-		R  []core.RetreatOrder     `json:"r"`
-		S  []core.SkillOrder       `json:"s"`
-		DS []core.DeviceSkillOrder `json:"ds,omitempty"`
-	}{D: p.Deploys, R: p.Retreats, S: p.Skills, DS: p.DeviceSkills})
+		D     []core.DeployOrder       `json:"d"`
+		R     []core.RetreatOrder      `json:"r"`
+		S     []core.SkillOrder        `json:"s"`
+		E     []core.EntityDeployOrder `json:"e,omitempty"`
+		Stops []core.SkillStopOrder    `json:"stops,omitempty"`
+		DS    []core.DeviceSkillOrder  `json:"ds,omitempty"`
+	}{D: p.Deploys, R: p.Retreats, S: p.Skills, DS: p.DeviceSkills, E: p.EntityDeploys, Stops: p.SkillStops})
 	if err != nil {
 		return ""
 	}
@@ -1936,7 +1938,7 @@ func buildOpAndSkillSwapCandidates(
 	rapidIdxs := make([]int, 0, 3)
 	for i, c := range seed.state {
 		if dt, died := facts.deathTime[c.Operator]; died {
-			if depT, ok := facts.deployTime[c.Operator]; ok && dt-depT <= 12.0 {
+			if depT, ok := facts.lastDeployTime[c.Operator]; ok && dt-depT <= 12.0 {
 				rapidIdxs = append(rapidIdxs, i)
 				if n >= 4 {
 					next := make([]CandidateRow, 0, n-1)
@@ -2057,7 +2059,7 @@ func buildOpAndSkillSwapCandidates(
 			// 若存在漏怪且被替换槽位部署晚于首漏，尝试将替补拦截位同步前移至首漏前
 			if seed.v.Leaks > 0 && len(out) < maxOut {
 				leakTime, _ := firstLeakInfo(seed.v)
-				oldT, oldDep := facts.deployTime[oldOp]
+				oldT, oldDep := facts.firstDeployTime[oldOp]
 				if leakTime > 0 && (!oldDep || oldT >= leakTime-10.0) {
 					frontAt := 0
 					if n > 1 && roles[seed.state[0].Operator].IsVanguard {
@@ -2214,7 +2216,7 @@ func buildLeakInterceptAndMedicCandidates(
 		} else {
 			facts := extractVerdictFacts(seed.v)
 			for i := startIdx; i < len(seed.state); i++ {
-				dt, dep := facts.deployTime[seed.state[i].Operator]
+				dt, dep := facts.firstDeployTime[seed.state[i].Operator]
 				if !dep || dt >= leakTime-12.0 {
 					addSlot(i)
 					break
@@ -2298,7 +2300,7 @@ func buildLeakInterceptAndMedicCandidates(
 				continue
 			}
 			if dt, died := facts.deathTime[c.Operator]; died {
-				if depT, ok := facts.deployTime[c.Operator]; ok && dt-depT <= 25.0 {
+				if depT, ok := facts.lastDeployTime[c.Operator]; ok && dt-depT <= 25.0 {
 					victimIdxs = append(victimIdxs, i)
 					break
 				}
@@ -2308,7 +2310,7 @@ func buildLeakInterceptAndMedicCandidates(
 			if roles[seed.state[i].Operator].IsVanguard {
 				continue
 			}
-			dt, dep := facts.deployTime[seed.state[i].Operator]
+			dt, dep := facts.firstDeployTime[seed.state[i].Operator]
 			if !dep || leakTime <= 0 || dt >= leakTime-5.0 {
 				dup := false
 				for _, v := range victimIdxs {

@@ -387,7 +387,7 @@ func (renatuHandler) PerformAttack(op *operator, ops []*operator, enemies []*ene
 		if tm, ok := operatorHandlerFor(op.spec.CharID).(TargetDamageModifier); ok {
 			dmg = tm.ModifyDamageToTarget(op, target, "MAGIC", dmg, len(targets))
 		}
-		dealt := target.take(dmg, op)
+		dealt := target.takeTyped(dmg, "MAGIC", op, false)
 		if dealt <= 0 {
 			continue
 		}

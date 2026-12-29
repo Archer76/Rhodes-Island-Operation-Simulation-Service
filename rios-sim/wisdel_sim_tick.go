@@ -263,7 +263,7 @@ func wisdelSimTick(ops []*operator, enemies []*enemy, dt, t float64, spec *Spec,
 						continue
 					}
 					dmg := resolveDamage(ev.Damage, "MAGIC", 1.0, tgt.def(), tgt.res(), tgt.dodgeVs("MAGIC"))
-					dealt := tgt.take(dmg, op)
+					dealt := tgt.takeTyped(dmg, "MAGIC", op, false)
 					if dealt > 0 && verdict != nil {
 						verdict.DamageDealt += dealt
 						if !tgt.alive() && !tgt.pendingReborn() {
@@ -309,7 +309,7 @@ func wisdelExecuteAttack(op *operator, targets []*enemy, enemies []*enemy, t flo
 			return
 		}
 		dmg := resolveDamage(inst.Damage, "PHYSICAL", 1.0, tgt.def(), tgt.res(), tgt.dodgeVs("PHYSICAL"))
-		dealt := tgt.take(dmg, op)
+		dealt := tgt.takeTyped(dmg, "PHYSICAL", op, false)
 		if dealt > 0 && verdict != nil {
 			verdict.DamageDealt += dealt
 			if !tgt.alive() && !tgt.pendingReborn() {

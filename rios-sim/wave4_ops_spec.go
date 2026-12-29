@@ -184,8 +184,8 @@ var oddaClaimSpec = PluginClaimSpec{
 }
 
 type oddaRuntime struct {
-	Slot         int
-	S2Levitate   float64
+	Slot       int
+	S2Levitate float64
 }
 
 type oddaHandler struct{}
@@ -256,12 +256,12 @@ var philaeClaimSpec = PluginClaimSpec{
 }
 
 type philaeRuntime struct {
-	Slot         int
-	T1DR         float64
-	S2AoeCD      float64
-	S2AoeAccum   float64
-	S2AtkScale   float64
-	S2EpRatio    float64
+	Slot       int
+	T1DR       float64
+	S2AoeCD    float64
+	S2AoeAccum float64
+	S2AtkScale float64
+	S2EpRatio  float64
 }
 
 type philaeHandler struct{}

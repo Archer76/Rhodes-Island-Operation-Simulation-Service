@@ -380,6 +380,7 @@ type enemyView struct {
 	MoveSpeed          float64
 	AttackInterval     float64
 	AttackSpeed        *float64
+	NotCountInTotal    bool
 	LifeCost           int
 	KillCost           int
 	TauntLevel         float64
@@ -489,10 +490,15 @@ func viewOf(es *EnemyStats, enemyID string, level int, legs []RouteLeg,
 	v.MoveSpeed = derefNone(es.MoveSpeed, 1.0)
 	v.AttackInterval = derefOr(es.BaseAttackTime, 1.0)
 	v.AttackSpeed = es.AttackSpeed
+	v.NotCountInTotal = es.NotCountInTotal
 	if es.LifePointReduce != nil {
 		v.LifeCost = int(*es.LifePointReduce)
 	} else {
 		v.LifeCost = 1
+		// Intrusive Call has no defined lifePointReduce. Explicit stage costs take precedence.
+		if enemyID == act2MainMobMpprhd && es.NotCountInTotal {
+			v.LifeCost = 0
+		}
 	}
 	v.KillCost = es.KillCost
 	v.TauntLevel = es.TauntLevel
@@ -629,12 +635,13 @@ func unitSpecOf(v *enemyView, t float64, reborn []map[string]any) map[string]any
 		"apply_way":    v.ApplyWay,
 		"attack_times": 1,
 
-		"is_flying":    v.IsFlying,
-		"unblockable":  v.Unblockable,
-		"taunt_level":  int(v.TauntLevel),
-		"life_cost":    v.LifeCost,
-		"kill_cost":    v.KillCost,
-		"cannot_clear": v.AlwaysInvincible && v.RouteLength == 0.0,
+		"is_flying":          v.IsFlying,
+		"unblockable":        v.Unblockable,
+		"taunt_level":        int(v.TauntLevel),
+		"life_cost":          v.LifeCost,
+		"not_count_in_total": v.NotCountInTotal,
+		"kill_cost":          v.KillCost,
+		"cannot_clear":       v.AlwaysInvincible && v.RouteLength == 0.0,
 
 		"passive_pollut": v.PassivePollut,
 		"passive_radius": v.PassiveRadius,

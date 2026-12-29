@@ -23,13 +23,13 @@ type Act56TalentBBAdd struct {
 
 // Act56DreamSpec 是 act56side.dream 的关卡配置。
 type Act56DreamSpec struct {
-	SPDepletionPerSec float64            `json:"sp_depletion_per_sec"`
-	DisableSPBurst    bool               `json:"disable_sp_burst"`
-	SPRecoveryPerSec  float64            `json:"sp_recovery_per_sec"`
-	DreamerPeriodicSP float64            `json:"dreamer_periodic_sp"`
-	Interval          float64            `json:"interval"`
-	DreamCells        [][2]int           `json:"dream_cells"`
-	BeaconCells       [][2]int           `json:"beacon_cells"`
+	SPDepletionPerSec float64                    `json:"sp_depletion_per_sec"`
+	DisableSPBurst    bool                       `json:"disable_sp_burst"`
+	SPRecoveryPerSec  float64                    `json:"sp_recovery_per_sec"`
+	DreamerPeriodicSP float64                    `json:"dreamer_periodic_sp"`
+	Interval          float64                    `json:"interval"`
+	DreamCells        [][2]int                   `json:"dream_cells"`
+	BeaconCells       [][2]int                   `json:"beacon_cells"`
 	SkillBBMuls       []Act56SkillBBMul          `json:"skill_bb_muls,omitempty"`
 	TalentBBAdds      []Act56TalentBBAdd         `json:"talent_bb_adds,omitempty"`
 	EnemyOverwrites   map[string]json.RawMessage `json:"enemy_overwrites,omitempty"`

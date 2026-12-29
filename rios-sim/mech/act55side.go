@@ -779,10 +779,10 @@ func (m *act55BossMech) ClearAllKingdoms(sourceID string) int {
 
 func (m *act55BossMech) State() any {
 	return map[string]any{
-		"kingdom_zones":         len(m.kingdoms),
-		"kingdom_cells":         len(m.kingdomCells),
-		"fireball_col_ranges":   m.spec.FireballColRangesRaw,
-		"has_camera_plugin":     m.spec.HasCameraPlugin,
+		"kingdom_zones":       len(m.kingdoms),
+		"kingdom_cells":       len(m.kingdomCells),
+		"fireball_col_ranges": m.spec.FireballColRangesRaw,
+		"has_camera_plugin":   m.spec.HasCameraPlugin,
 	}
 }
 

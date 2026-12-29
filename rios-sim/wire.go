@@ -658,13 +658,14 @@ type SpawnSpec struct {
 	ApplyWay    string  `json:"apply_way"`
 	AttackTimes int     `json:"attack_times"`
 
-	IsFlying    bool    `json:"is_flying"`
-	Unblockable bool    `json:"unblockable"`
-	TauntLevel  int     `json:"taunt_level"`
-	LifeCost    int     `json:"life_cost"`
-	KillCost    int     `json:"kill_cost"`
-	CannotClear bool    `json:"cannot_clear"`
-	Weight      float64 `json:"weight,omitempty"`
+	IsFlying        bool    `json:"is_flying"`
+	Unblockable     bool    `json:"unblockable"`
+	TauntLevel      int     `json:"taunt_level"`
+	NotCountInTotal bool    `json:"not_count_in_total,omitempty"`
+	LifeCost        int     `json:"life_cost"`
+	KillCost        int     `json:"kill_cost"`
+	CannotClear     bool    `json:"cannot_clear"`
+	Weight          float64 `json:"weight,omitempty"`
 
 	//: 敌人的免疫表（`EnemyStats.Immunities`，键如 `teleportImmune`）。
 	//: 目前唯一的消费者：黍技能三「免疫传送(黍) 的敌人不会被施加播种标记」。

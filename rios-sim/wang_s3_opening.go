@@ -5,11 +5,11 @@ import "sort"
 // Opening deployment candidate for S3:
 // Prioritizes: Enemy-occupied > Non-deployable ground > Non-deployable highland > Deployable
 type wangOpeningCandidate struct {
-	Cell               Cell
-	HasEnemy           bool
-	NonDeployGround    bool
-	NonDeployHighland  bool
-	Deployable         bool
+	Cell              Cell
+	HasEnemy          bool
+	NonDeployGround   bool
+	NonDeployHighland bool
+	Deployable        bool
 }
 
 func (c wangOpeningCandidate) Priority() int {

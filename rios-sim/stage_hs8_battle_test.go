@@ -171,9 +171,9 @@ func TestHS8FullBattleSimulation(t *testing.T) {
 	if err == nil && exactTalent != nil && len(spec.Operators) > 0 {
 		spec.Operators[0].ExactModuleTalent = exactTalent
 		spec.Operators[0].EntelechiaSource = defaultEntelechiaSource()
-		spec.Operators[0].Placeholders = nil // 消费完毕
+		spec.Operators[0].Placeholders = nil          // 消费完毕
 		spec.Operators[0].EnemyCountAttackSpeed = nil // 避免未建模敌数攻速干扰
-		spec.Placeholders = nil // 规格顶层占位同步消费
+		spec.Placeholders = nil                       // 规格顶层占位同步消费
 	}
 	spec.Life = 30 // 保证测试完整经历中盘与后盘交战时序
 

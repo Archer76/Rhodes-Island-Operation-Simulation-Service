@@ -100,7 +100,7 @@ func dminonSimTick(ops []*operator, enemies []*enemy, dt, t float64, spec *Spec,
 				if actualDmg < 0.05*rawDmg {
 					actualDmg = 0.05 * rawDmg
 				}
-				dealt := e.take(actualDmg, op)
+				dealt := e.takeTyped(actualDmg, "MAGIC", op, false)
 				rt.TotalDoTDamage += dealt
 				if verdict != nil {
 					verdict.DamageDealt += dealt

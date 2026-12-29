@@ -30,6 +30,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math"
 	"slices"
 	"sort"
@@ -659,6 +660,8 @@ func (c *simCtx) Summon(template json.RawMessage, cell [2]float64) int {
 // 甲被"复活"过一次、刚贴上来的阻挡被清掉过一次，只是那几帧里没人受影响。
 // 这一类缺口不会自己报错，只会偶尔改一个判决——所以把口子合成一个。
 func newEnemy(spec SpawnSpec, index int, position [2]float64, c *simCtx) *enemy {
+	// Cached spawn templates are shared by concurrent solver evaluations.
+	spec.Immunities = maps.Clone(spec.Immunities)
 	spec.RawSources = cloneEnemySources(spec.RawSources)
 	hydrateEnemyWeightAndImmunities(&spec)
 	spec.IntrinsicCountVisibility = cloneIntrinsic(spec.IntrinsicCountVisibility)
@@ -2727,6 +2730,9 @@ func runSimContext(cancelCtx context.Context, spec *Spec) (*Verdict, error) {
 		}
 		if !e.alive() && !e.leaked && !e.pendingReborn() {
 			verdict.Kills++
+		}
+		if e.isNonPrimaryExempt() {
+			continue
 		}
 		if e.leaked {
 			verdict.Leaks++
@@ -4984,7 +4990,7 @@ func splashHit(op *operator, e *enemy, power, scale, t float64, verdict *Verdict
 	}
 	dmg := resolveDamage(power, "PHYSICAL", scale,
 		e.def(), e.res(), e.dodgeVs("PHYSICAL"))
-	dealt := e.take(dmg, op)
+	dealt := e.takeTyped(dmg, "PHYSICAL", op, false)
 	if kind == "highland" && op.spec.HighlandSplashSluggish > 0 {
 		// 原版 `sim.py:3855-3857`：高台那一半溅到谁，就给谁挂【停顿】
 		// （天赋 `attack@sluggish` = 0.5 秒）。取 max 而不是覆盖，与
@@ -5776,7 +5782,7 @@ func resolveEnemyAttackHits(
 									continue
 								}
 								actualCounterDmg := resolveDamage(counterAtk, "PHYSICAL", counterScale, targetE.def(), targetE.res(), targetE.dodgeVs("PHYSICAL"))
-								dealtCounter := targetE.take(actualCounterDmg, other)
+								dealtCounter := targetE.takeTyped(actualCounterDmg, "PHYSICAL", other, false)
 								dminonRt.TotalCounterDamage += dealtCounter
 								if verdict != nil {
 									verdict.DamageDealt += dealtCounter
@@ -6058,7 +6064,7 @@ func resolve(enemies []*enemy, cost *float64, life *int, t float64,
 			e.leaked = true
 			e.leakTime = t
 			closeWindow(e, t, verdict)
-			if e.isNeutralAlly() {
+			if e.isNeutralAlly() || e.isNonPrimaryExempt() {
 				continue
 			}
 			*life -= e.spec.LifeCost
@@ -6133,6 +6139,10 @@ func anyActive(enemies []*enemy) bool {
 	return false
 }
 
+// Grab orders contain only spawn templates. Released passengers have their own
+// enemy entry and independently participate in clearance.
+func (e *enemy) isNonPrimaryExempt() bool { return e.spec.NotCountInTotal && e.spec.LifeCost == 0 }
+
 // cannotClear 是原版的 `Sim._cannot_clear`（`sim.py:2596`）——这个单位
 // **有没有可能被清掉**：要么被打死，要么走到目标点。两个条件**同时**成立才算。
 //
@@ -6147,6 +6157,9 @@ func anyActive(enemies []*enemy) bool {
 // 只有用时等于时间上限**（这一局根本收不了场），而 Go 的判决里此前
 // 连"场上还剩谁"都不报，只能看到一个 +80 秒然后去猜。
 func (e *enemy) cannotClear() bool {
+	if e.isNonPrimaryExempt() {
+		return true
+	}
 	if e.routePaused {
 		return false
 	}

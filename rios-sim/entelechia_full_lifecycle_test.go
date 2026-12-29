@@ -80,12 +80,12 @@ func TestEntelechiaFullBattleLifecycle(t *testing.T) {
 
 	// 4. 构造完整 Spec
 	spec := Spec{
-		FPS:      30,
-		MaxTime:  12.0,
-		Life:     3,
-		CostInit: 99,
-		CostMax:  99,
-		CostTime: 1.0,
+		FPS:       30,
+		MaxTime:   12.0,
+		Life:      3,
+		CostInit:  99,
+		CostMax:   99,
+		CostTime:  1.0,
 		Operators: []OperatorSpec{opSpec},
 		Deploys: []DeploySpec{
 			{

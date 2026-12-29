@@ -11,10 +11,10 @@ import (
 
 // AccountAPI 是森空岛账号管理、扫码登录与名册拉取的 Wails 薄绑定层。
 type AccountAPI struct {
-	ctx  context.Context
-	svc  *account.Service
-	mu   sync.Mutex
-	qr   *account.QRLoginSession
+	ctx context.Context
+	svc *account.Service
+	mu  sync.Mutex
+	qr  *account.QRLoginSession
 }
 
 func NewAccountAPI() *AccountAPI {

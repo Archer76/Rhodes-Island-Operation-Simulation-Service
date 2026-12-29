@@ -27,24 +27,24 @@ type RadianTalentSource struct {
 }
 
 type RadianSourceSpec struct {
-	ConsumerImplemented bool                       `json:"consumer_implemented"`
-	Elite               int                        `json:"elite"`
-	Level               int                        `json:"level"`
-	Potential           int                        `json:"potential"`
-	Slot                int                        `json:"slot"`
-	SkillLevel          int                        `json:"skill_level"`
-	Talents             []RadianTalentSource       `json:"talents"`
-	OperatorSkill       RadianSourceLevel          `json:"operator_skill"`
-	TokenKey            string                     `json:"token_key"`
-	TokenSkill          RadianSourceLevel          `json:"token_skill"`
-	RawSlot             json.RawMessage            `json:"raw_slot"`
+	ConsumerImplemented   bool                       `json:"consumer_implemented"`
+	Elite                 int                        `json:"elite"`
+	Level                 int                        `json:"level"`
+	Potential             int                        `json:"potential"`
+	Slot                  int                        `json:"slot"`
+	SkillLevel            int                        `json:"skill_level"`
+	Talents               []RadianTalentSource       `json:"talents"`
+	OperatorSkill         RadianSourceLevel          `json:"operator_skill"`
+	TokenKey              string                     `json:"token_key"`
+	TokenSkill            RadianSourceLevel          `json:"token_skill"`
+	RawSlot               json.RawMessage            `json:"raw_slot"`
 	Module                *RadianSourceLevel         `json:"module,omitempty"`
 	MapKnown              bool                       `json:"map_known,omitempty"`
 	DeployableMeleeCells  [][2]int                   `json:"deployable_melee_cells,omitempty"`
 	DeployableRangedCells [][2]int                   `json:"deployable_ranged_cells,omitempty"`
 	Evidence              map[string]json.RawMessage `json:"evidence"`
-	UserRulings         map[string]string          `json:"user_rulings"`
-	Unresolved          []string                   `json:"unresolved"`
+	UserRulings           map[string]string          `json:"user_rulings"`
+	Unresolved            []string                   `json:"unresolved"`
 }
 
 func radianRawRecords(table string, ids ...string) (map[string]json.RawMessage, error) {
@@ -90,7 +90,7 @@ func buildRadianSourceSpec(st *OperatorStats, slot, skillLevel int) (*RadianSour
 	}
 
 	var char struct {
-		Skills []json.RawMessage `json:"skills"`
+		Skills  []json.RawMessage `json:"skills"`
 		Talents []struct {
 			Candidates []json.RawMessage `json:"candidates"`
 		} `json:"talents"`

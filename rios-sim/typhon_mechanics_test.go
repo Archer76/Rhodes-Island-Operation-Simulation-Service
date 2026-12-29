@@ -715,7 +715,7 @@ func TestTyphonS2SingleActivationFirstFiniteSecondInfinite(t *testing.T) {
 	spec.Operators[0].Skill.AutoTrigger = true
 	spec.Spawns = []SpawnSpec{{
 		EnemyID: "dummy_s2", Name: "重装靶", Time: 0, HP: 1e7, ATK: 0, DEF: 0, Weight: 3, MoveSpeed: 0,
-		Legs: []LegSpec{{Kind: "walk", Points: [][2]float64{{5, 2}, {5.001, 2}}, Length: 0.001}},
+		Legs:            []LegSpec{{Kind: "walk", Points: [][2]float64{{5, 2}, {5.001, 2}}, Length: 0.001}},
 		CountVisibility: &CountVisibility{Hidden: false, Camouflage: false},
 	}}
 	vFull, err := runSimContext(context.Background(), spec)
@@ -824,7 +824,7 @@ func TestTyphonS3ProductionAmmoConsumptionAndDeactivation(t *testing.T) {
 	spec.Operators[0].Skill.AutoTrigger = true
 	spec.Spawns = []SpawnSpec{{
 		EnemyID: "dummy_s3", Name: "巨像靶", Time: 0, HP: 1e7, ATK: 0, DEF: 0, Weight: 5, MoveSpeed: 0,
-		Legs: []LegSpec{{Kind: "walk", Points: [][2]float64{{5, 2}, {5.001, 2}}, Length: 0.001}},
+		Legs:            []LegSpec{{Kind: "walk", Points: [][2]float64{{5, 2}, {5.001, 2}}, Length: 0.001}},
 		CountVisibility: &CountVisibility{Hidden: false, Camouflage: false},
 	}}
 	vFull, err := runSimContext(context.Background(), spec)

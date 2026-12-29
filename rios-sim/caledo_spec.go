@@ -61,11 +61,11 @@ type CaledoConfig struct {
 	S1AtkScale      float64
 	S1EpDamageRatio float64
 
-	S2AtkPct            float64
-	S2MaxHPPct          float64
-	S2DamageResistance  float64
-	S2SelfEpRatio       float64
-	S2AttackEpRatio     float64
+	S2AtkPct           float64
+	S2MaxHPPct         float64
+	S2DamageResistance float64
+	S2SelfEpRatio      float64
+	S2AttackEpRatio    float64
 }
 
 type CaledoRuntime struct {

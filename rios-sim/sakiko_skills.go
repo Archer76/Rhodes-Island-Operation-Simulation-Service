@@ -493,7 +493,7 @@ func (o *operator) sakikoApplyRuntimeNoteHit(note *sakikoRuntimeNote, target *en
 	}
 	defPen, resPen := o.sakikoPenetration()
 	dmg := resolveDamage(note.raw, note.dmgType, 1.0, target.def()*(1-defPen), target.res()*(1-resPen), 0)
-	dealt := target.take(dmg, o)
+	dealt := target.takeTyped(dmg, note.dmgType, o, false)
 	if dealt > 0 {
 		if !target.alive() && !target.pendingReborn() {
 			target.deathTime = t

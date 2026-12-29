@@ -47,7 +47,7 @@ var attrFields = []string{
 
 // topFields 挂在 `enemyData` 顶层（`enemy.py:33`）。
 var topFields = []string{
-	"lifePointReduce", "rangeRadius", "levelType", "motion", "applyWay",
+	"lifePointReduce", "notCountInTotal", "rangeRadius", "levelType", "motion", "applyWay",
 }
 
 // immuneFields 也在 attributes 里，必须一起走合并（`enemy.py:35-39`）。
@@ -84,6 +84,7 @@ type EnemyStats struct {
 	AttackSpeed              *float64                  `json:"attack_speed"`
 	BaseAttackTime           *float64                  `json:"base_attack_time"`
 	Weight                   *float64                  `json:"weight"`
+	NotCountInTotal          bool                      `json:"not_count_in_total,omitempty"`
 	LifePointReduce          *float64                  `json:"life_point_reduce"`
 	RangeRadius              *float64                  `json:"range_radius"`
 	HPRecovery               *float64                  `json:"hp_recovery_per_sec"`
@@ -358,6 +359,7 @@ func LoadEnemyLibrary() (*EnemyLibrary, error) {
 				}
 			}
 			// `enemy.py:985-988` 三条派生
+			st.NotCountInTotal, _ = asBool(merged["notCountInTotal"])
 			st.IsFlying = asString(merged["motion"]) == "FLY"
 			if aw := asString(merged["applyWay"]); aw != "" {
 				st.ApplyWay = aw
@@ -576,6 +578,11 @@ func (l *EnemyLibrary) WithOverwrite(id string, level int,
 	out.AttackSpeed = pick("attackSpeed", out.AttackSpeed)
 	out.BaseAttackTime = pick("baseAttackTime", out.BaseAttackTime)
 	out.Weight = pick("massLevel", out.Weight)
+	if v, ok := unwrapCell(overwritten["notCountInTotal"]); ok {
+		if b, valid := asBool(v); valid {
+			out.NotCountInTotal = b
+		}
+	}
 	out.LifePointReduce = pick("lifePointReduce", out.LifePointReduce)
 	out.RangeRadius = pick("rangeRadius", out.RangeRadius)
 	out.HPRecovery = pick("hpRecoveryPerSec", out.HPRecovery)

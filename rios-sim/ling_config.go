@@ -12,8 +12,8 @@ type lingRuntimeConfig struct {
 	TokenKey       string
 	OwnerDirection string
 	HasTalent1     bool
-	HasTalent2 bool
-	UnusedKeys []string
+	HasTalent2     bool
+	UnusedKeys     []string
 
 	// 基础召唤物属性与限制
 	TokenMaxHp        float64
@@ -48,12 +48,12 @@ type lingRuntimeConfig struct {
 	S2SupplyCnt      int     // 1
 
 	// 技能 3「宁作吾」
-	S3AtkBuff      float64 // +atk
-	S3DefBuff      float64 // +def
-	S3PulseScale   float64 // atk_scale (0.2)
+	S3AtkBuff       float64 // +atk
+	S3DefBuff       float64 // +def
+	S3PulseScale    float64 // atk_scale (0.2)
 	S3PulseInterval float64 // interval (0.5)
-	S3Duration     float64 // 20.0 ~ 30.0
-	S3SupplyCnt    int     // 1 (结束时获得)
+	S3Duration      float64 // 20.0 ~ 30.0
+	S3SupplyCnt     int     // 1 (结束时获得)
 
 	// 弦惊合体倍率 (来自 sktok_ling_soul3 的 2.* 键)
 	FusionHpMult       float64 // 2.max_hp (1.0 -> 基础属性 + 100% = 2.0x)

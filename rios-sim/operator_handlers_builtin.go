@@ -555,15 +555,16 @@ func (chen3Handler) Tick(ops []*operator, enemies []*enemy, dt, t float64, spec 
 					if e == nil || !e.alive() || e.leaked || e.offMap {
 						continue
 					}
+					dmgType := "MAGIC"
 					var dmg float64
 					if st.Config.Talent1Weak {
-						dmg, _ = chen3ResolveWeaknessDamage(ev.Damage, 1.0, 1.0, e, e.def(), e.res(), e.dodgeVs("PHYSICAL"), e.dodgeVs("MAGIC"))
+						dmg, dmgType = chen3ResolveWeaknessDamage(ev.Damage, 1.0, 1.0, e, e.def(), e.res(), e.dodgeVs("PHYSICAL"), e.dodgeVs("MAGIC"))
 					} else {
 						dmg = resolveDamage(ev.Damage, "MAGIC", 1.0, e.def(), e.res(), e.dodgeVs("MAGIC"))
 						dmg += e.logosMagicFlat()
 						dmg = applyEnemyMagicFragile(e, "MAGIC", dmg)
 					}
-					dealt := e.take(dmg, op)
+					dealt := e.takeTyped(dmg, dmgType, op, false)
 					if dealt > 0 && verdict != nil {
 						verdict.DamageDealt += dealt
 						verdict.Events = append(verdict.Events, Event{
@@ -2154,7 +2155,7 @@ func (sbell2Handler) OnSkillActivate(op *operator, t float64, passive bool, verd
 			if cfg.S1AtkScale > 0 {
 				dmg := resolveDamage(atkNow, "MAGIC", cfg.S1AtkScale, target.spec.DEF, target.res(), target.dodgeVs("MAGIC"))
 				dmg *= dmgMult
-				dealt := target.take(dmg, op)
+				dealt := target.takeTyped(dmg, "MAGIC", op, false)
 				if dealt > 0 {
 					rt.TotalMagicDamage += dealt
 					if verdict != nil {
@@ -2490,7 +2491,7 @@ func (tockaHandler) OnHitEnemy(op *operator, target *enemy, dealt, t float64, en
 			if dist <= rRadius {
 				if e != target {
 					splashDmg := resolveDamage(atkNow, dmgType, scaleNow, e.def(), e.res(), e.dodgeVs(dmgType))
-					dealtSplash := e.take(splashDmg, op)
+					dealtSplash := e.takeTyped(splashDmg, dmgType, op, false)
 					if verdict != nil {
 						verdict.DamageDealt += dealtSplash
 						if !e.alive() {

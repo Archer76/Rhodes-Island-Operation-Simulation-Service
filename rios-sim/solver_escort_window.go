@@ -58,7 +58,7 @@ func refineEscortWindow(st *Stage, plan *core.PlayPlan, v *Verdict, roles map[st
 		// Natural SP is a conservative bound when allies accelerate recovery.
 		for _, lead := range []float64{gap + 2, math.Ceil(gap / 2)} {
 			at := death - lead
-			if at <= facts.deployTime[name] {
+			if at <= facts.lastDeployTime[name] {
 				continue
 			}
 			p := clonePlan(*plan)

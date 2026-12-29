@@ -1132,21 +1132,18 @@ func SolveWithProgress(level, path string, q SolveQuery, notify func(progress.Sn
 	// Preserve explicit wall budgets and manual searches. Run this only on
 	// the final plan, so tactic reconstruction cannot undo a moved return.
 	if _, matched := out.Params["matched_squad"]; matched && q.MaxWallSec == 0 && overall != nil && (overall.v.Leaks == 1 || len(overall.v.CivilianLosses) > 0) {
-		eval := func(p core.PlayPlan) *Verdict {
+		eval := func(p core.PlayPlan) postEvaluation {
 			if n := len(planState(p, nil)); n < minOps || n > maxOps {
-				return nil
+				return postEvaluation{skipped: true}
 			}
 			_, v, why, err := evalPlanWithInputsContext(searchCtx, level, path, q, st, p, inputs)
-			if !stats.record("post", why, v, err) {
-				return nil
-			}
-			return v
+			return postEvaluation{v: v, why: why, err: err}
 		}
 		p, v := overall.plan, overall.v
 		if v.Leaks == 1 {
-			p, v, _ = refineSingleLeak(p, v, st.Map.MeleeSpots(), roles, st.Options.CharacterLimit, minOps, eval)
+			p, v, _ = refineSingleLeak(p, v, st.Map.MeleeSpots(), roles, st.Options.CharacterLimit, minOps, &stats, eval)
 		} else if v.Leaks == 0 {
-			p, v, _ = refineEscortWindow(st, p, v, roles, respawnByOp, eval)
+			p, v, _ = refineEscortWindow(st, p, v, roles, respawnByOp, func(p core.PlayPlan) *Verdict { return eval(p).record(&stats) })
 		}
 		if p != overall.plan {
 			overall.plan, overall.v, overall.key = p, v, rankOf(v)

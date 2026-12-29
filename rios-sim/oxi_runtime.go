@@ -275,7 +275,7 @@ func (rt *OxiRuntime) TickFlameFields(t, dt float64, op *operator, enemies []*en
 				if ecell == fc.Cell {
 					dmg := resolveDamage(op.atk(), "MAGIC", rt.Config.T2FieldAtkScale, 0, e.res(), 0)
 					dmg *= rt.GetArcaneDamageMultiplier()
-					dealt := e.take(dmg, op)
+					dealt := e.takeTyped(dmg, "MAGIC", op, false)
 					rt.TotalFlameFieldHits++
 					rt.applyT1BurnEP(op, e, dealt, t)
 					if verdict != nil {
@@ -382,7 +382,7 @@ func (rt *OxiRuntime) OnTakeDamage(t float64, attacker *enemy, incomingDamage fl
 				if dist <= radius {
 					dmg := resolveDamage(op.atk(), "MAGIC", retaliateScale, 0, e.res(), 0)
 					dmg *= rt.GetArcaneDamageMultiplier()
-					dealt := e.take(dmg, op)
+					dealt := e.takeTyped(dmg, "MAGIC", op, false)
 					totalDamageDealt += dealt
 					rt.applyT1BurnEP(op, e, dealt, t)
 					if verdict != nil {
@@ -628,7 +628,11 @@ func (rt *OxiRuntime) TickS3(t, dt float64, op *operator, enemies []*enemy, verd
 						} else {
 							dmg = resolveDamage(op.atk(), "MAGIC", scale, 0, victim.res(), 0) * arcaneMul
 						}
-						dealt := victim.take(dmg, op)
+						hitType := dmgType
+						if isBursting {
+							hitType = "ELEM"
+						}
+						dealt := victim.takeTyped(dmg, hitType, op, false)
 						if !isBursting {
 							rt.applyT1BurnEP(op, victim, dealt, t)
 						}

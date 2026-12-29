@@ -1027,7 +1027,7 @@ func (c *simCtx) tickAct55Enemies(dt, t float64) {
 						}
 						if math.Hypot(en.position[0]-s.Pos[0], en.position[1]-s.Pos[1]) <= s.Radius {
 							dmg := resolveDamage(s.CachedATK, "PHYSICAL", 1.0, en.def(), en.res(), 0)
-							en.take(dmg, nil)
+							en.takeTyped(dmg, "PHYSICAL", nil, false)
 						}
 					}
 				} else {

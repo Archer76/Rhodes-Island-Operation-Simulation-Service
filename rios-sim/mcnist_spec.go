@@ -29,24 +29,24 @@ type McnistTalentSource struct {
 
 // McnistSourceSpec 声明机械师（char_4230_mcnist）机制来源证据与主战斗循环消费状态。
 type McnistSourceSpec struct {
-	ConsumerImplemented bool                       `json:"consumer_implemented"`
-	Elite               int                        `json:"elite"`
-	Level               int                        `json:"level"`
-	Potential           int                        `json:"potential"`
-	Slot                int                        `json:"slot"`
-	SkillLevel          int                        `json:"skill_level"`
-	Talents             []McnistTalentSource       `json:"talents"`
-	OperatorSkill       McnistSourceLevel          `json:"operator_skill"`
-	RawSlot             json.RawMessage            `json:"raw_slot"`
-	Module              *McnistSourceLevel         `json:"module,omitempty"`
-	ModuleCandidates    []json.RawMessage          `json:"module_candidates,omitempty"`
+	ConsumerImplemented  bool                       `json:"consumer_implemented"`
+	Elite                int                        `json:"elite"`
+	Level                int                        `json:"level"`
+	Potential            int                        `json:"potential"`
+	Slot                 int                        `json:"slot"`
+	SkillLevel           int                        `json:"skill_level"`
+	Talents              []McnistTalentSource       `json:"talents"`
+	OperatorSkill        McnistSourceLevel          `json:"operator_skill"`
+	RawSlot              json.RawMessage            `json:"raw_slot"`
+	Module               *McnistSourceLevel         `json:"module,omitempty"`
+	ModuleCandidates     []json.RawMessage          `json:"module_candidates,omitempty"`
 	TokenKey             string                     `json:"token_key"`
 	TokenSkill           *McnistSourceLevel         `json:"token_skill,omitempty"`
 	WalkableCells        [][2]int                   `json:"walkable_cells,omitempty"`
 	DeployableMeleeCells [][2]int                   `json:"deployable_melee_cells,omitempty"`
 	Evidence             map[string]json.RawMessage `json:"evidence"`
-	UserRulings         map[string]string          `json:"user_rulings"`
-	Unresolved          []string                   `json:"unresolved"`
+	UserRulings          map[string]string          `json:"user_rulings"`
+	Unresolved           []string                   `json:"unresolved"`
 }
 
 func mcnistRawRecords(table string, ids ...string) (map[string]json.RawMessage, error) {

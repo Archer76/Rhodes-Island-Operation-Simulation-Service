@@ -129,7 +129,9 @@ type tacticalCandidate struct {
 }
 
 type verdictTimelineFacts struct {
-	deployTime           map[string]float64
+	// Opening order uses the first stint. Death and return timing use the latest.
+	lastDeployTime       map[string]float64
+	firstDeployTime      map[string]float64
 	deathTime            map[string]float64
 	firstLeakTime        float64
 	firstLimitRejectTime float64
@@ -148,8 +150,9 @@ func eventOperatorName(who string) string {
 
 func extractVerdictFacts(v *Verdict) verdictTimelineFacts {
 	f := verdictTimelineFacts{
-		deployTime: map[string]float64{},
-		deathTime:  map[string]float64{},
+		lastDeployTime:  map[string]float64{},
+		firstDeployTime: map[string]float64{},
+		deathTime:       map[string]float64{},
 	}
 	if v == nil {
 		return f
@@ -161,7 +164,10 @@ func extractVerdictFacts(v *Verdict) verdictTimelineFacts {
 		}
 		switch ev.Kind {
 		case "deploy":
-			f.deployTime[name] = ev.T
+			if _, seen := f.firstDeployTime[name]; !seen {
+				f.firstDeployTime[name] = ev.T
+			}
+			f.lastDeployTime[name] = ev.T
 			delete(f.deathTime, name)
 		case "death":
 			f.deathTime[name] = ev.T
@@ -316,7 +322,7 @@ func buildTacticalRefinements(
 			if !roles[placed.Operator].IsVanguard {
 				continue
 			}
-			depT := facts.deployTime[placed.Operator]
+			depT := facts.firstDeployTime[placed.Operator]
 			retreatT := depT + 25.0
 			if facts.firstLimitRejectTime > depT+5.0 {
 				retreatT = facts.firstLimitRejectTime - 1.0
@@ -398,7 +404,7 @@ func buildTacticalRefinements(
 			if len(alts) == 0 {
 				continue
 			}
-			depT := facts.deployTime[item.placed.Operator]
+			depT := facts.lastDeployTime[item.placed.Operator]
 			if item.died {
 				deathT := facts.deathTime[item.placed.Operator]
 				earliest := deathT + item.respawn

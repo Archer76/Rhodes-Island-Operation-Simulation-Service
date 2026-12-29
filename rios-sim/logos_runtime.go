@@ -249,14 +249,14 @@ func logosTalent1OnAttack(op *operator, enemies []*enemy, atk, t float64, verdic
 		dmg := resolveDamage(atk, "MAGIC", cfg.Talent1AtkScale,
 			target.def(), target.res(), 0)
 		dmg += target.logosMagicFlat()
-		dealt := target.take(dmg, op)
+		dealt := target.takeTyped(dmg, "MAGIC", op, false)
 		if dealt > 0 && verdict != nil {
 			verdict.DamageDealt += dealt
 		}
 		var elemDealt float64
 		if cfg.Talent1ElementScale > 0 && logosInNecrosisBurst(target) {
 			elemDmg := resolveElementDamage(atk*cfg.Talent1ElementScale, target.spec.EpResistance)
-			elemDealt = target.take(elemDmg, op)
+			elemDealt = target.takeTyped(elemDmg, "ELEM", op, false)
 			if elemDealt > 0 && verdict != nil {
 				verdict.DamageDealt += elemDealt
 			}
@@ -351,7 +351,7 @@ func logosS1Execute(op *operator, st *LogosBattleState, enemies []*enemy, t floa
 		}
 		fallenHP := e.hp
 		// 「立刻倒下」：走统一伤害入口。
-		dealt := e.take(math.Max(cfg.S1KillDamage, fallenHP), op)
+		dealt := e.takeTyped(math.Max(cfg.S1KillDamage, fallenHP), "TRUE", op, false)
 		if dealt <= 0 {
 			continue
 		}
@@ -375,7 +375,7 @@ func logosS1Execute(op *operator, st *LogosBattleState, enemies []*enemy, t floa
 		// 伤害走标准的法术结算（法抗会削它），并按天赋二加值叠加。
 		dmg := resolveDamage(fallenHP, "MAGIC", 1.0, 0, victim.res(), 0)
 		dmg += victim.logosMagicFlat()
-		got := victim.take(dmg, op)
+		got := victim.takeTyped(dmg, "MAGIC", op, false)
 		if got > 0 {
 			if verdict != nil {
 				verdict.DamageDealt += got
@@ -458,7 +458,7 @@ func logosS2Tick(op *operator, st *LogosBattleState, enemies []*enemy, dt, t flo
 		scale := cfg.S2AtkScaleBase + cfg.S2AtkScaleDelta*float64(st.S2Stack)
 		dmg := resolveDamage(op.atk(), "MAGIC", scale, target.def(), target.res(), 0)
 		dmg += target.logosMagicFlat()
-		got := target.take(dmg, op)
+		got := target.takeTyped(dmg, "MAGIC", op, false)
 		st.S2Ticks++
 		if got > 0 {
 			if verdict != nil {

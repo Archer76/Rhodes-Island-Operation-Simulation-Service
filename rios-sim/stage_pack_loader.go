@@ -330,6 +330,7 @@ func LoadStageFromPack(packPath string, stageID string, difficulty string, enemy
 			AttackRange:     radius,
 			Weight:          weight,
 			LifeCost:        cost,
+			NotCountInTotal: stats != nil && stats.NotCountInTotal,
 			DamageType:      "physical",
 			ApplyWay:        applyWay,
 			AttackTimes:     1,

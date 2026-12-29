@@ -86,7 +86,7 @@ func buildChen3SourceSpec(st *OperatorStats, slot, skillLevel int) (*Chen3Source
 	}
 
 	var char struct {
-		Skills []json.RawMessage `json:"skills"`
+		Skills  []json.RawMessage `json:"skills"`
 		Talents []struct {
 			Candidates []json.RawMessage `json:"candidates"`
 		} `json:"talents"`

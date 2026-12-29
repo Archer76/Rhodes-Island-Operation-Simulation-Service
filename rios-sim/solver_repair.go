@@ -18,7 +18,7 @@ func openingGap(sd scoredState, roles map[string]opRoleInfo, idx *leakRouteIndex
 	if path.IsFlying || len(path.Visits) < 2 {
 		return nil
 	}
-	deployed := extractVerdictFacts(sd.v).deployTime
+	deployed := extractVerdictFacts(sd.v).firstDeployTime
 	first, ok := deployed[sd.state[0].Operator]
 	if !ok || first >= path.Time {
 		return nil
@@ -163,11 +163,11 @@ func waveRepairs(st *Stage, sd scoredState, roles map[string]opRoleInfo, idx *le
 		if !r.WaveClear && r.Profession != "TANK" {
 			continue
 		}
-		if at, ok := facts.deployTime[c.Operator]; ok && at < leak-8 {
+		if at, ok := facts.firstDeployTime[c.Operator]; ok && at < leak-8 {
 			continue
 		}
 		for j := i - 1; j >= prefix; j-- {
-			at, ok := facts.deployTime[sd.state[j].Operator]
+			at, ok := facts.firstDeployTime[sd.state[j].Operator]
 			if !ok || at > leak {
 				continue
 			}
@@ -185,7 +185,7 @@ func waveRepairs(st *Stage, sd scoredState, roles map[string]opRoleInfo, idx *le
 		if !roles[c.Operator].WaveClear {
 			continue
 		}
-		at, ok := facts.deployTime[c.Operator]
+		at, ok := facts.firstDeployTime[c.Operator]
 		if !ok {
 			continue
 		}
@@ -252,7 +252,7 @@ func waveBenchSurvivalRepairs(
 	var dropSlots []int
 	for i, c := range sd.state {
 		if dt, died := facts.deathTime[c.Operator]; died {
-			if depT, ok := facts.deployTime[c.Operator]; ok && dt-depT <= 15.0 && !roles[c.Operator].WaveClear && roles[c.Operator].Profession != "MEDIC" {
+			if depT, ok := facts.lastDeployTime[c.Operator]; ok && dt-depT <= 15.0 && !roles[c.Operator].WaveClear && roles[c.Operator].Profession != "MEDIC" {
 				dropSlots = append(dropSlots, i)
 			}
 		}
@@ -379,7 +379,7 @@ func hiddenCrossings(st *Stage, sd scoredState, roles map[string]opRoleInfo, ski
 	}
 	for i, c := range sd.state {
 		r := roles[c.Operator]
-		at, ok := facts.deployTime[c.Operator]
+		at, ok := facts.firstDeployTime[c.Operator]
 		if !ok || !r.IsMelee || r.NoGroundBlockOnSkill || r.Block <= 0 {
 			continue
 		}
@@ -421,7 +421,7 @@ func hiddenCrossings(st *Stage, sd scoredState, roles map[string]opRoleInfo, ski
 			}
 			// One DP tick allows for cost reductions from potential.
 			for i := len(sd.state); i > 0; i-- {
-				at, ok := facts.deployTime[sd.state[i-1].Operator]
+				at, ok := facts.firstDeployTime[sd.state[i-1].Operator]
 				if !ok || at+float64(r.DeployCost-1)*idx.costIncreaseTime > u.At {
 					continue
 				}

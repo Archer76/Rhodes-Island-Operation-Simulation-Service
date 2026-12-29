@@ -25,7 +25,7 @@ func (s *entelechiaStealStore) applyDirectHit(t float64, target *enemy, resolved
 	if _, e := s.beforeDamage(t, target, class, exclusive); e != nil {
 		return 0, e
 	}
-	got := target.take(resolved, s.owner)
+	got := target.takeTyped(resolved, s.owner.damageType(), s.owner, false)
 	if got > 0 && !target.alive() && !target.pendingReborn() {
 		target.deathTime = t
 	}

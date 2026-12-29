@@ -28,15 +28,15 @@ var yuClaimSpec = PluginClaimSpec{
 		"ep_damage_scale": true,
 	},
 	TalentKeys: map[string]bool{
-		"cnt":                                  true,
-		"damage_resistance":                    true,
-		"damage_scale":                         true,
-		"ep_heal_ratio":                        true,
-		"hp_recovery_per_sec_by_max_hp_ratio":  true,
-		"interval":                             true,
-		"yu_t_1[enemy].atk_scale":              true,
-		"yu_t_1[enemy].ep_damage_ratio":        true,
-		"yu_t_1[enemy].interval":               true,
+		"cnt":                                 true,
+		"damage_resistance":                   true,
+		"damage_scale":                        true,
+		"ep_heal_ratio":                       true,
+		"hp_recovery_per_sec_by_max_hp_ratio": true,
+		"interval":                            true,
+		"yu_t_1[enemy].atk_scale":             true,
+		"yu_t_1[enemy].ep_damage_ratio":       true,
+		"yu_t_1[enemy].interval":              true,
 	},
 	SkillKeys: map[int]map[string]bool{
 		1: {
@@ -68,8 +68,8 @@ type YuConfig struct {
 	SkillLevel int
 	HasModuleX bool
 
-	EPDamageScale    float64 // 1.0 (modX 1.15)
-	ModBurnDmgScale  float64 // 1.0 (modX 1.14 vs Burn-burst)
+	EPDamageScale   float64 // 1.0 (modX 1.15)
+	ModBurnDmgScale float64 // 1.0 (modX 1.14 vs Burn-burst)
 
 	T1DmgRes      float64 // 0.25 (P3+ 0.30)
 	T1AtkScale    float64 // 0.4

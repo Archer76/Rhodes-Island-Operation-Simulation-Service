@@ -35,10 +35,10 @@ func newEngineClient() (*engineClient, error) {
 	return &engineClient{path: ec.Path, args: ec.Args, dir: ec.Dir}, nil
 }
 
-func isReleaseTree(dir string) bool                   { return runtimeenv.IsReleaseTree(dir) }
-func findEngineExe() (string, []string, error)        { return runtimeenv.FindEngineExe() }
-func engineWorkDir() string                           { return runtimeenv.EngineWorkDir() }
-func engineDataRoot() string                          { return runtimeenv.EngineDataRoot() }
+func isReleaseTree(dir string) bool                    { return runtimeenv.IsReleaseTree(dir) }
+func findEngineExe() (string, []string, error)         { return runtimeenv.FindEngineExe() }
+func engineWorkDir() string                            { return runtimeenv.EngineWorkDir() }
+func engineDataRoot() string                           { return runtimeenv.EngineDataRoot() }
 func mustJSONKeys(m map[string]json.RawMessage) []byte { return runtimeenv.MustJSONKeys(m) }
 
 func decodeEngineResponse(text string, id int) (map[string]json.RawMessage, error) {

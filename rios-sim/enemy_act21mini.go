@@ -19,11 +19,11 @@ func init() {
 }
 
 type act21MechConfig struct {
-	Enabled         bool     `json:"enabled"`
-	HasGravity      bool     `json:"has_gravity"`
-	GravityBtns     [][2]int `json:"gravity_btns,omitempty"`
-	BlockAdd        int      `json:"block_add,omitempty"` // BD-6 4* char_blockcnt_add=-1
-	GunshoCDMul     float64  `json:"gunsho_cd_mul,omitempty"`
+	Enabled     bool     `json:"enabled"`
+	HasGravity  bool     `json:"has_gravity"`
+	GravityBtns [][2]int `json:"gravity_btns,omitempty"`
+	BlockAdd    int      `json:"block_add,omitempty"` // BD-6 4* char_blockcnt_add=-1
+	GunshoCDMul float64  `json:"gunsho_cd_mul,omitempty"`
 }
 
 func buildAct21MechSpec(st *Stage, raw map[string]json.RawMessage, difficulty string, out *MechOut) error {
@@ -82,8 +82,8 @@ type act21CtxState struct {
 	GunshoCDMul     float64
 	RistarDeadBoost float64
 
-	OpExposedUntil  map[*operator]float64
-	OpBlockDebuff   map[*operator]struct {
+	OpExposedUntil map[*operator]float64
+	OpBlockDebuff  map[*operator]struct {
 		Until float64
 		Zero  bool
 	}
