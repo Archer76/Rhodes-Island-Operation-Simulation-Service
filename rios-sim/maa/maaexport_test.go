@@ -535,30 +535,93 @@ func TestNoDeploys(t *testing.T) {
 	}
 }
 
-// TestH3RejectsUnrepresentablePlans 保留原显式 time 黄金作为真实负例。
-func TestH3RejectsUnrepresentablePlans(t *testing.T) {
-	cases := []struct {
-		name string
-		plan core.PlayPlan
-		want error
-	}{
-		{"original timed golden", goldenPlan(), ErrExplicitDeployTime},
-		{"explicit zero", core.PlayPlan{Deploys: []core.DeployOrder{{Operator: "玫兰莎", Time: ptr(0.0)}}}, ErrExplicitDeployTime},
-		{"manual skill", core.PlayPlan{Deploys: []core.DeployOrder{{Operator: "玫兰莎"}}, Skills: []core.SkillOrder{{Operator: "玫兰莎", Time: 10, Slot: 1}}}, ErrManualSkills},
-		{"interleaved retreat", core.PlayPlan{Deploys: []core.DeployOrder{{Operator: "玫兰莎"}, {Operator: "芬"}}, Retreats: []core.RetreatOrder{{Operator: "玫兰莎", Time: 1}}}, ErrRetreatTiming},
-		{"late retreat", core.PlayPlan{Deploys: []core.DeployOrder{{Operator: "玫兰莎"}}, Retreats: []core.RetreatOrder{{Operator: "玫兰莎", Time: 999}}}, ErrRetreatTiming},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			job, err := ToMaa(c.plan, nil, handTable(), nil, MaaOptions{})
-			if !errors.Is(err, c.want) || !strings.Contains(err.Error(), c.plan.Deploys[0].Operator) {
-				t.Fatalf("要具名拒绝 %v，实得 %v", c.want, err)
+// TestTacticalActionsAndAnchorsExport 验证显式时刻、撤退再部署、手动开技、
+// 装置技能、召唤物部署与 ActionTraces 状态锚点条件编译，以及窄窗 BulletTime。
+func TestTacticalActionsAndAnchorsExport(t *testing.T) {
+	t.Run("static tactical actions without traces", func(t *testing.T) {
+		plan := core.PlayPlan{
+			Stage: "hard_15-04",
+			Deploys: []core.DeployOrder{
+				{Operator: "玫兰莎", Position: [2]int{3, 4}, Direction: "Right", Skill: 1, AutoSkill: true},
+				{Operator: "芬", Position: [2]int{5, 4}, Direction: "Left", Skill: 1, AutoSkill: false},
+				{Operator: "玫兰莎", Position: [2]int{4, 4}, Direction: "Up", Skill: 1, Time: ptr(95.0), AutoSkill: false},
+			},
+			Retreats:      []core.RetreatOrder{{Operator: "玫兰莎", Time: 20.5}},
+			Skills:        []core.SkillOrder{{Operator: "芬", Time: 21.0, Slot: 1}},
+			DeviceSkills:  []core.DeviceSkillOrder{{Cell: [2]int{8, 3}, Time: 40.0}},
+			EntityDeploys: []core.EntityDeployOrder{{Owner: "芬", Position: [2]int{6, 4}, Direction: "Right", Time: 50.0}},
+		}
+		job, err := ToMaa(plan, nil, handTable(), nil, MaaOptions{})
+		if err != nil {
+			t.Fatalf("战术计划应成功导出，实得：%v", err)
+		}
+		if len(job.Opers) != 2 {
+			t.Fatalf("重复部署干员应在 opers 中去重，实得 %d：%+v", len(job.Opers), job.Opers)
+		}
+		if job.MinimumRequired != BulletTimeMinimumRequired {
+			t.Fatalf("窄窗(0.5s)手动开技应触发 BulletTime 并升级 minimum_required=%s，实得 %s", BulletTimeMinimumRequired, job.MinimumRequired)
+		}
+		hasRetreat, hasSkill, hasDevice, hasBullet, hasUsageSwitch := false, false, false, false, false
+		for _, a := range job.Actions {
+			switch a.Type {
+			case "Retreat":
+				if a.Name == "玫兰莎" {
+					hasRetreat = true
+				}
+			case "Skill":
+				if a.Name == "芬" {
+					hasSkill = true
+				}
+				if len(a.Location) == 2 && a.Location[0] == 8 && a.Location[1] == 3 {
+					hasDevice = true
+				}
+			case "BulletTime":
+				hasBullet = true
+			case "SkillUsage":
+				if a.Name == "玫兰莎" && a.SkillUsage != nil && *a.SkillUsage == 0 {
+					hasUsageSwitch = true
+				}
 			}
-			if len(job.Actions) != 0 || len(job.Opers) != 0 {
-				t.Fatalf("拒绝后不许返回部分作业：%+v", job)
-			}
-		})
-	}
+		}
+		if !hasRetreat || !hasSkill || !hasDevice || !hasBullet || !hasUsageSwitch {
+			t.Fatalf("缺少预期战术动作：retreat=%v skill=%v device=%v bullet=%v usage=%v actions=%+v",
+				hasRetreat, hasSkill, hasDevice, hasBullet, hasUsageSwitch, job.Actions)
+		}
+	})
+
+	t.Run("trace-anchored compilation", func(t *testing.T) {
+		p1 := [2]int{7, 6}
+		p2 := [2]int{6, 6}
+		plan := core.PlayPlan{
+			Stage: "hard_15-04",
+			Deploys: []core.DeployOrder{
+				{Operator: "玫兰莎", Position: p1, Direction: "Right", Skill: 1, AutoSkill: true},
+				{Operator: "玫兰莎", Position: p2, Direction: "Right", Skill: 1, Time: ptr(91.5), AutoSkill: true},
+			},
+			Retreats: []core.RetreatOrder{{Operator: "玫兰莎", Time: 20.5}},
+		}
+		traces := []core.ActionTrace{
+			{Kind: "deploy", Operator: "玫兰莎", Position: &p1, OrderIndex: 0, Frame: 150, Time: 5.0, Kills: 0, Cost: 15},
+			{Kind: "retreat", Operator: "玫兰莎", Position: &p1, Frame: 615, Time: 20.5, Kills: 6, Cost: 22, CostDelta: 7},
+			{Kind: "deploy", Operator: "玫兰莎", Position: &p2, OrderIndex: 1, Frame: 2745, Time: 91.5, Kills: 48, Cost: 45, CostDelta: 23},
+		}
+		job, err := ToMaa(plan, nil, handTable(), nil, MaaOptions{ActionTraces: traces})
+		if err != nil {
+			t.Fatalf("带轨迹导出失败：%v", err)
+		}
+		if len(job.Actions) < 3 {
+			t.Fatalf("动作数不足：%+v", job.Actions)
+		}
+		if job.Actions[0].Type != "Deploy" || job.Actions[0].Kills != 0 {
+			t.Fatalf("首条自动部署应为零条件：%+v", job.Actions[0])
+		}
+		if job.Actions[1].Type != "Retreat" || job.Actions[1].Kills != 6 {
+			t.Fatalf("撤退动作应绑定 kills=6 状态锚点：%+v", job.Actions[1])
+		}
+		if job.Actions[2].Type != "Deploy" || job.Actions[2].Kills != 48 {
+			t.Fatalf("再部署动作应绑定 kills=48 状态锚点：%+v", job.Actions[2])
+		}
+	})
 }
 
 func TestH3AutomaticMelanthaAndSupport(t *testing.T) {

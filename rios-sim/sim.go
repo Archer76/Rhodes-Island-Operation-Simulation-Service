@@ -38,6 +38,7 @@ import (
 	"strings"
 	"time"
 
+	"rios-sim/core"
 	"rios-sim/mech"
 	"rios-sim/mechanisms"
 	"rios-sim/num"
@@ -2001,6 +2002,7 @@ func runSimContext(cancelCtx context.Context, spec *Spec) (*Verdict, error) {
 				verdict.Events = append(verdict.Events, Event{
 					T: t, Kind: "env", Who: op.spec.Name})
 			}
+			costBefore := int(cost)
 			cost = math.Max(0, cost-float64(d.Cost))
 			op.paidCost = d.Cost
 			verdict.peakSlots = max(verdict.peakSlots, onFieldCountWithOps(onField, ops))
@@ -2008,6 +2010,18 @@ func runSimContext(cancelCtx context.Context, spec *Spec) (*Verdict, error) {
 
 			verdict.Events = append(verdict.Events,
 				Event{T: t, Kind: "deploy", Who: op.spec.Name})
+			posCopy := op.spec.Cell
+			appendActionTrace(verdict, core.ActionTrace{
+				Kind:         "deploy",
+				Operator:     op.spec.Name,
+				Position:     &posCopy,
+				OrderIndex:   d.Index,
+				Frame:        frameNo,
+				Time:         t,
+				Kills:        countCurrentKills(enemies),
+				Cost:         costBefore,
+				CoolingCount: countCoolingOps(objs, onField, t),
+			})
 			mechanisms.Act55OnOperatorDeploy(d.Index, op.spec.CharID, op.spec.Cell)
 			act55OnOperatorDeploy(op, ctx, t)
 			dispatchActivityOperatorDeploy(op, ctx, t)
@@ -2033,8 +2047,20 @@ func runSimContext(cancelCtx context.Context, spec *Spec) (*Verdict, error) {
 							continue
 						}
 						if trapDeployer.DeployStageTrap(ctx, req.TokenKey, req.Position) {
+							costBefore := int(cost)
 							cost = math.Max(0, cost-float64(req.Cost))
 							verdict.Events = append(verdict.Events, Event{T: t, Kind: "entity_deploy", Who: req.TokenKey})
+							posCopy := req.Position
+							appendActionTrace(verdict, core.ActionTrace{
+								Kind:         "entity_deploy",
+								Operator:     req.TokenKey,
+								Position:     &posCopy,
+								Frame:        frameNo,
+								Time:         t,
+								Kills:        countCurrentKills(enemies),
+								Cost:         costBefore,
+								CoolingCount: countCoolingOps(objs, onField, t),
+							})
 						} else {
 							verdict.DeployRejected = append(verdict.DeployRejected, [3]any{t, req.TokenKey, "装置部署目标格无效"})
 						}
@@ -2098,6 +2124,22 @@ func runSimContext(cancelCtx context.Context, spec *Spec) (*Verdict, error) {
 					who = fmt.Sprintf("%s%v", u.Kind, u.Cell)
 				}
 				verdict.Events = append(verdict.Events, Event{T: t, Kind: "skill_missed", Who: who})
+			} else {
+				tr := core.ActionTrace{
+					Kind:         "skill",
+					Operator:     u.Operator,
+					Frame:        frameNo,
+					Time:         t,
+					Kills:        countCurrentKills(enemies),
+					Cost:         int(cost),
+					CoolingCount: countCoolingOps(objs, onField, t),
+				}
+				if u.Kind == "device" || (u.Operator == "" && u.Cell != [2]int{}) {
+					tr.Kind = "device_skill"
+					posCopy := u.Cell
+					tr.Position = &posCopy
+				}
+				appendActionTrace(verdict, tr)
 			}
 		}
 
@@ -2161,6 +2203,7 @@ func runSimContext(cancelCtx context.Context, spec *Spec) (*Verdict, error) {
 				// 常规干员主动撤退返还当前部署费用的 50%（向下取整）；召唤物不返费
 				refund = op.paidCost / 2
 			}
+			costBefore := int(cost)
 			op.retreat()
 			if refund > 0 {
 				//: ⚠ 退费是**回费**，必须与其余回费路一样**夹在上限**（独立复核 F6：
@@ -2170,6 +2213,17 @@ func runSimContext(cancelCtx context.Context, spec *Spec) (*Verdict, error) {
 			}
 			verdict.Events = append(verdict.Events,
 				Event{T: t, Kind: "retreat", Who: op.spec.Name})
+			posCopy := op.spec.Cell
+			appendActionTrace(verdict, core.ActionTrace{
+				Kind:         "retreat",
+				Operator:     op.spec.Name,
+				Position:     &posCopy,
+				Frame:        frameNo,
+				Time:         t,
+				Kills:        countCurrentKills(enemies),
+				Cost:         costBefore,
+				CoolingCount: countCoolingOps(objs, onField, t),
+			})
 			ctx.Trace("RETREAT t=%.4f op=%s refund=%d cost=%.1f",
 				t, op.spec.Name, refund, cost)
 		}
@@ -7310,4 +7364,45 @@ func (c *simCtx) freezeBossProgressBeforeExecution(e *enemy, timeoutPenalty bool
 		b.frozen = true
 		b.timeoutPenalty = timeoutPenalty
 	}
+}
+
+func countCurrentKills(enemies []*enemy) int {
+	n := 0
+	for _, e := range enemies {
+		if e == nil || e.spec.EnemyID == larvaID || e.isNeutralAlly() || e.spec.NotCountInTotal {
+			continue
+		}
+		if !e.alive() && !e.leaked && !e.pendingReborn() {
+			n++
+		}
+	}
+	return n
+}
+
+func countCoolingOps(objs []*operator, onField map[string]*operator, t float64) int {
+	seen := make(map[string]bool, len(objs))
+	n := 0
+	for _, op := range objs {
+		if op == nil || op.isSummon || op.spec.CharID == "" || seen[op.spec.CharID] {
+			continue
+		}
+		if onField[op.spec.CharID] != nil {
+			continue
+		}
+		if op.leftAt >= 0 && op.spec.RedeployTime > 0 && t < op.leftAt+op.spec.RedeployTime {
+			seen[op.spec.CharID] = true
+			n++
+		}
+	}
+	return n
+}
+
+func appendActionTrace(v *Verdict, tr core.ActionTrace) {
+	if v == nil {
+		return
+	}
+	if n := len(v.ActionTraces); n > 0 {
+		tr.CostDelta = tr.Cost - v.ActionTraces[n-1].Cost
+	}
+	v.ActionTraces = append(v.ActionTraces, tr)
 }

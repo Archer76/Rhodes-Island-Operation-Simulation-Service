@@ -15,6 +15,7 @@ package main
 
 import (
 	"encoding/json"
+	"rios-sim/core"
 	"rios-sim/mechanisms"
 )
 
@@ -960,6 +961,9 @@ type Verdict struct {
 	//: 时间线（时刻, 事件, 名字）——对拍"哪一帧开始不一样"就靠它。
 	//: 只记四类：部署 / 出现 / 击杀 / 漏怪。
 	Events []Event `json:"events"`
+
+	//: 真实生效动作的局内状态快照（用于 MAA Copilot 状态锚点条件编译）。
+	ActionTraces []core.ActionTrace `json:"action_traces,omitempty"`
 
 	//: 各机制的**状态快照**（键 = 机制名，见 `mech.Snapshotter`）。
 	//:
