@@ -493,12 +493,12 @@ func viewOf(es *EnemyStats, enemyID string, level int, legs []RouteLeg,
 	v.NotCountInTotal = es.NotCountInTotal
 	if es.LifePointReduce != nil {
 		v.LifeCost = int(*es.LifePointReduce)
+	} else if es.NotCountInTotal {
+		// Non-primary utility/prop units (e.g. enemy_10072_mpprhd, enemy_10082_mpweak)
+		// leave lifePointReduce undefined (0) in enemy_database.json; explicit values take precedence.
+		v.LifeCost = 0
 	} else {
 		v.LifeCost = 1
-		// Intrusive Call has no defined lifePointReduce. Explicit stage costs take precedence.
-		if enemyID == act2MainMobMpprhd && es.NotCountInTotal {
-			v.LifeCost = 0
-		}
 	}
 	v.KillCost = es.KillCost
 	v.TauntLevel = es.TauntLevel

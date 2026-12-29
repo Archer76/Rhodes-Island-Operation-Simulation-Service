@@ -56,6 +56,29 @@ func TestAct2MainSSH154Clear(t *testing.T) {
 	}
 }
 
+func TestAct2MainSS1520WeakNodeExempt(t *testing.T) {
+	out, err := BuildSpecFull("15-20", "", BuildSpecQuery{AllowDevices: true, AllowSkills: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var s Spec
+	if err = json.Unmarshal(mustJSON(out.Spec), &s); err != nil {
+		t.Fatal(err)
+	}
+	foundWeak := false
+	for _, e := range s.Spawns {
+		if e.EnemyID == "enemy_10082_mpweak" {
+			foundWeak = true
+			if !e.NotCountInTotal || e.LifeCost != 0 {
+				t.Fatalf("enemy_10082_mpweak must be exempt: NotCountInTotal=%v LifeCost=%d", e.NotCountInTotal, e.LifeCost)
+			}
+		}
+	}
+	if !foundWeak {
+		t.Fatal("expected enemy_10082_mpweak in 15-20 spawns")
+	}
+}
+
 func TestNotCountInTotal(t *testing.T) {
 	for _, tc := range []struct {
 		name  string

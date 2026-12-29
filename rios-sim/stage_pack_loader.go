@@ -293,6 +293,8 @@ func LoadStageFromPack(packPath string, stageID string, difficulty string, enemy
 		cost := 1
 		if stats != nil && stats.LifePointReduce != nil {
 			cost = int(*stats.LifePointReduce)
+		} else if stats != nil && stats.NotCountInTotal {
+			cost = 0
 		}
 		weight := 0.0
 		if stats != nil && stats.Weight != nil {
