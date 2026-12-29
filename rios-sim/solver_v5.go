@@ -2557,32 +2557,69 @@ func lnsSeedSignature(sc scoredState) string {
 	return exactOrderSig(sc.state)
 }
 
-// Compare against the final round winner, independent of worker completion order.
+// bossEliteSeeds maintains a protected multi-lane exploratory archive across
+// LNS rounds (always anchored on best, independent of worker completion order):
+//  1. Best overall legal incumbent (best)
+//  2. Independent leak-repair lane (strictly fewer leaks or later first leak
+//     than best, never evicted by a high-progress leaky plan)
+//  3. Primary boss net-progress lane (highest bossNetProgress)
+//  4. Cycle-diversity lane (distinct retreat/redeploy cycle plan so a
+//     first-window move that enables a later second window survives)
 func bossEliteSeeds(best scoredState, batch []scoredState, used map[string]bool) []scoredState {
 	seeds := []scoredState{best}
 	if best.v == nil || best.v.Won || len(best.v.CivilianLosses) > 0 || best.v.Elapsed < 300 {
 		return seeds
 	}
 	bestSig := lnsSeedSignature(best)
-	var alt scoredState
-	var progress float64
+	picked := map[string]bool{bestSig: true}
+	bestFirstLeak := extractVerdictFacts(best.v).firstLeakTime
+
+	var leakAlt, progAlt, cycleAlt scoredState
+	var bestProg float64
+	var bestLeakFirst float64 = -1
+	bestLeakCount := best.v.Leaks + 1
+
 	for _, sc := range batch {
-		if sc.v == nil || len(sc.v.CivilianLosses) > 0 || (sc.v.Leaks > best.v.Leaks+1 && sc.key.bossProgressBucket <= best.key.bossProgressBucket) {
-			continue
-		}
-		p := sc.v.bossNetProgress()
-		if p <= progress {
+		if sc.v == nil || len(sc.v.CivilianLosses) > 0 {
 			continue
 		}
 		sig := lnsSeedSignature(sc)
-		if sig == bestSig || used[sig] {
+		if picked[sig] || used[sig] {
 			continue
 		}
-		alt, progress = sc, p
+		// Lane 2: independent leak-repair lane
+		if best.v.Leaks > 0 && sc.v.Leaks <= best.v.Leaks {
+			fl := extractVerdictFacts(sc.v).firstLeakTime
+			if sc.v.Leaks < bestLeakCount ||
+				(sc.v.Leaks == bestLeakCount && fl > bestLeakFirst && (sc.v.Leaks < best.v.Leaks || fl > bestFirstLeak+0.5)) {
+				leakAlt, bestLeakCount, bestLeakFirst = sc, sc.v.Leaks, fl
+			}
+		}
+		// Lane 3: primary boss net-progress lane
+		if !(sc.v.Leaks > best.v.Leaks+1 && sc.key.bossProgressBucket <= best.key.bossProgressBucket) {
+			p := sc.v.bossNetProgress()
+			if p > bestProg {
+				progAlt, bestProg = sc, p
+			}
+		}
+		// Lane 4: cycle-diversity lane (plan with timed retreat/redeploy cycle)
+		if sc.plan != nil && best.plan != nil && len(sc.plan.Retreats) > len(best.plan.Retreats) && sc.v.Leaks <= best.v.Leaks+1 {
+			if cycleAlt.v == nil || sc.v.bossNetProgress() > cycleAlt.v.bossNetProgress() {
+				cycleAlt = sc
+			}
+		}
 	}
-	if alt.v != nil {
-		used[lnsSeedSignature(alt)] = true
-		seeds = append(seeds, alt)
+	for _, cand := range []scoredState{leakAlt, progAlt, cycleAlt} {
+		if cand.v == nil {
+			continue
+		}
+		sig := lnsSeedSignature(cand)
+		if picked[sig] {
+			continue
+		}
+		picked[sig] = true
+		used[sig] = true
+		seeds = append(seeds, cand)
 	}
 	return seeds
 }
@@ -3143,31 +3180,91 @@ func buildZeroLeakRemnantRedeployCandidates(
 	}
 
 	type spotChoice struct {
-		pos   [2]int
-		dir   string
-		score float64
+		pos         [2]int
+		dir         string
+		score       float64
+		mustRetreat bool
+		retreatAt   float64
 	}
-	rankSpotsIn := func(rel []Cell, spots [][2]int, target aim, end float64) []spotChoice {
+	minDistToPath := func(pos [2]int, path [][2]int) float64 {
+		best := math.Inf(1)
+		for _, pt := range path {
+			d := math.Hypot(float64(pos[0]-pt[0]), float64(pos[1]-pt[1]))
+			if d < best {
+				best = d
+			}
+		}
+		return best
+	}
+	// rankSpotsMerged evaluates permanent and finite-handoff (retreat-bounded)
+	// placements together so an inferior permanently free tile (e.g. off-axis
+	// skill-only corner) can never exclude a high-value direct-fire tile that
+	// only needs a clean retreat before a later occupant arrives.
+	rankSpotsMerged := func(activeRel, baseRel []Cell, spots [][2]int, target aim) []spotChoice {
+		var retreatBound float64
+		hasFinite := false
+		if target.Close != nil && *target.Close > target.at+4 {
+			if r := min(*target.Close+0.5, target.at+28); r < sd.v.Elapsed-10 {
+				retreatBound = r
+				hasFinite = true
+			}
+		}
 		var choices []spotChoice
 		for _, pos := range spots {
-			if !cellFreeWindow(pos, target.at, end) {
+			perm := cellFreeWindow(pos, target.at, math.Inf(1))
+			finite := false
+			if !perm && hasFinite {
+				finite = cellFreeWindow(pos, target.at, retreatBound)
+			}
+			if !perm && !finite {
 				continue
 			}
-			if dir, hits := bestPathFacing(rel, pos, target.path); hits > 0 {
-				choices = append(choices, spotChoice{pos, dir, float64(hits)})
+			dir, hits := bestPathFacing(activeRel, pos, target.path)
+			if hits <= 0 {
+				continue
 			}
+			baseHits := 0
+			if len(baseRel) > 0 {
+				if fp, err := Footprint(baseRel, dir, pos[0], pos[1]); err == nil {
+					fpSet := make(map[[2]int]bool, len(fp))
+					for _, c := range fp {
+						fpSet[c] = true
+					}
+					for _, pt := range target.path {
+						if fpSet[pt] {
+							baseHits++
+						}
+					}
+				}
+			}
+			dist := minDistToPath(pos, target.path)
+			// Score prioritizes direct base-range reach (fires immediately without
+			// waiting for skill), then active coverage, then proximity, with a
+			// small tiebreak for permanent tiles.
+			score := float64(hits)*10.0 + float64(baseHits)*15.0 - dist*1.5
+			if perm {
+				score += 0.5
+			}
+			ch := spotChoice{
+				pos:         pos,
+				dir:         dir,
+				score:       score,
+				mustRetreat: !perm,
+			}
+			if !perm {
+				ch.retreatAt = retreatBound
+			}
+			choices = append(choices, ch)
 		}
 		sort.SliceStable(choices, func(i, j int) bool { return choices[i].score > choices[j].score })
 		return choices
-	}
-	rankSpotsAt := func(rel []Cell, spots [][2]int, target aim) []spotChoice {
-		return rankSpotsIn(rel, spots, target, math.Inf(1))
 	}
 	rangedSpots := st.Map.RangedSpots()
 	meleeSpots := st.Map.MeleeSpots()
 
 	// A cycle consumes an existing alternative slot, never an extra batch slot.
-	cycle := func(base tacticalCandidate, ord core.DeployOrder, target aim, rel []Cell, spots [][2]int) (tacticalCandidate, bool) {
+	// Supports interior-window re-entry when cooldown finishes mid-window.
+	cycle := func(base tacticalCandidate, ord core.DeployOrder, target aim, activeRel, baseRel []Cell, spots [][2]int) (tacticalCandidate, bool) {
 		if len(primary) == 0 || target.Close == nil || *target.Close <= target.at+4 {
 			return tacticalCandidate{}, false
 		}
@@ -3181,28 +3278,27 @@ func buildZeroLeakRemnantRedeployCandidates(
 		}
 		p := clonePlan(base.plan)
 		p.Retreats = append(p.Retreats, core.RetreatOrder{Operator: ord.Operator, Time: retreat})
+		readyAt := math.Ceil((retreat+cd+0.5)*10) / 10
 		for _, w := range primary {
-			if w.at < retreat+cd+0.5 {
-				continue
-			}
-			choices := rankSpotsAt(rel, spots, w)
-			nextRetreat := 0.0
-			if len(choices) == 0 && w.Close != nil && *w.Close > w.at+4 {
-				if r2 := min(*w.Close+0.5, w.at+28); r2 < sd.v.Elapsed-10 {
-					choices = rankSpotsIn(rel, spots, w, r2)
-					if len(choices) > 0 {
-						nextRetreat = r2
-					}
+			deployAt := w.at
+			if deployAt < readyAt {
+				if w.Close != nil && readyAt < *w.Close-6.0 {
+					deployAt = readyAt
+				} else {
+					continue
 				}
 			}
+			wAim := aim{at: deployAt, path: w.path, Close: w.Close}
+			choices := rankSpotsMerged(activeRel, baseRel, spots, wAim)
 			if len(choices) == 0 {
 				continue
 			}
-			at := w.at
-			ord.Position, ord.Direction, ord.Time = choices[0].pos, choices[0].dir, &at
+			ch := choices[0]
+			at := deployAt
+			ord.Position, ord.Direction, ord.Time = ch.pos, ch.dir, &at
 			p.Deploys = insertTimedDeployOrdered(p.Deploys, ord)
-			if nextRetreat > 0 {
-				p.Retreats = append(p.Retreats, core.RetreatOrder{Operator: ord.Operator, Time: nextRetreat})
+			if ch.mustRetreat && ch.retreatAt > at+4 {
+				p.Retreats = append(p.Retreats, core.RetreatOrder{Operator: ord.Operator, Time: ch.retreatAt})
 			}
 			break
 		}
@@ -3280,48 +3376,53 @@ func buildZeroLeakRemnantRedeployCandidates(
 					if roles[bc.Operator].IsMelee {
 						spots = meleeSpots
 					}
-					rel := solverSkillCells(bc, roster)
+					rr := resolvedRanges(bc, roster)
+					rel, baseRel := rr.active, rr.basic
 					for next[i] < len(benchOpenings) {
 						target := benchOpenings[next[i]]
 						next[i]++
-						choices := rankSpotsAt(rel, spots, target)
-						mustRetreat := false
-						if len(choices) == 0 && target.Close != nil && *target.Close > target.at+4 {
-							if r := min(*target.Close+0.5, target.at+28); r < sd.v.Elapsed-10 {
-								choices = rankSpotsIn(rel, spots, target, r)
-								mustRetreat = len(choices) > 0
-							}
-						}
+						choices := rankSpotsMerged(rel, baseRel, spots, target)
 						if len(choices) == 0 {
 							continue
 						}
-						ch := choices[0]
-						at := target.at
-						bc.Position, bc.Direction = ch.pos, ch.dir
-						ord := planFromState(sd.plan.Stage, []CandidateRow{bc}, roster).Deploys[0]
-						ord.Time = &at
-						p := clonePlan(*sd.plan)
-						p.Deploys = insertTimedDeployOrdered(p.Deploys, ord)
-						baseCand := tacticalCandidate{
-							state:         append(slices.Clone(sd.state), bc),
-							plan:          p,
-							label:         fmt.Sprintf("板凳定点斩首 %s@%v@%.1fs", bc.Operator, ch.pos, at),
-							allowSameCell: true,
-						}
-						if mustRetreat {
-							if cyc, ok := cycle(baseCand, ord, target, rel, spots); ok {
-								out = append(out, cyc)
+						// Emit up to 2 spatially distinct top choices (e.g. best
+						// direct-fire bounded tile + best permanent tile).
+						emitted := 0
+						for ci, ch := range choices {
+							if ci >= 2 || len(out) >= benchLimit {
 								break
 							}
-							continue
-						}
-						out = append(out, baseCand)
-						if pass+1 < passes && len(out) < benchLimit {
-							if cyc, ok := cycle(baseCand, ord, target, rel, spots); ok {
-								cycles[i] = cyc
+							at := target.at
+							bcCopy := bc
+							bcCopy.Position, bcCopy.Direction = ch.pos, ch.dir
+							ord := planFromState(sd.plan.Stage, []CandidateRow{bcCopy}, roster).Deploys[0]
+							ord.Time = &at
+							p := clonePlan(*sd.plan)
+							p.Deploys = insertTimedDeployOrdered(p.Deploys, ord)
+							baseCand := tacticalCandidate{
+								state:         append(slices.Clone(sd.state), bcCopy),
+								plan:          p,
+								label:         fmt.Sprintf("板凳定点斩首 %s@%v@%.1fs", bcCopy.Operator, ch.pos, at),
+								allowSameCell: true,
+							}
+							if ch.mustRetreat {
+								if cyc, ok := cycle(baseCand, ord, target, rel, baseRel, spots); ok {
+									out = append(out, cyc)
+									emitted++
+								}
+								continue
+							}
+							out = append(out, baseCand)
+							emitted++
+							if ci == 0 && pass+1 < passes && len(out) < benchLimit {
+								if cyc, ok := cycle(baseCand, ord, target, rel, baseRel, spots); ok {
+									cycles[i] = cyc
+								}
 							}
 						}
-						break
+						if emitted > 0 {
+							break
+						}
 					}
 				}
 			}
@@ -3368,11 +3469,15 @@ func buildZeroLeakRemnantRedeployCandidates(
 		if !ok {
 			continue
 		}
-		rel := solverSkillCells(CandidateRow{Operator: op, CharID: r.CharID, Skill: baseOrd.Skill}, roster)
+		rr := resolvedRanges(CandidateRow{Operator: op, CharID: r.CharID, Skill: baseOrd.Skill}, roster)
+		rel, baseRel := rr.active, rr.basic
 		var aims []aim
 		for _, target := range openings {
 			if target.at >= redepT {
 				aims = append(aims, target)
+			} else if target.Close != nil && redepT < *target.Close-6.0 {
+				// Cooldown finishes mid-window: allow interior-window re-entry.
+				aims = append(aims, aim{at: redepT, path: target.path, Close: target.Close})
 			}
 		}
 		if len(remaining) > 0 {
@@ -3381,7 +3486,7 @@ func buildZeroLeakRemnantRedeployCandidates(
 		added := 0
 		for _, target := range aims {
 			atTime := target.at
-			choices := rankSpotsAt(rel, spots, target)
+			choices := rankSpotsMerged(rel, baseRel, spots, target)
 			for ci, ch := range choices {
 				if ci >= 2 || (ci > 0 && len(aims) > 1) {
 					break
@@ -3393,14 +3498,21 @@ func buildZeroLeakRemnantRedeployCandidates(
 				ret.Direction = ch.dir
 				p := clonePlan(*sd.plan)
 				p.Deploys = insertTimedDeployOrdered(p.Deploys, ret)
-				out = append(out, tacticalCandidate{
+				baseCand := tacticalCandidate{
 					state:         sd.state,
 					plan:          p,
 					label:         fmt.Sprintf("残局再部署补刀 %s@%v@%.1fs", op, ch.pos, at),
 					allowSameCell: true,
-				})
+				}
+				if ch.mustRetreat {
+					if cyc, ok := cycle(baseCand, ret, target, rel, baseRel, spots); ok {
+						out = append(out, cyc)
+					}
+					continue
+				}
+				out = append(out, baseCand)
 				if ci == 0 && len(out) < limit {
-					if cyc, ok := cycle(out[len(out)-1], ret, target, rel, spots); ok {
+					if cyc, ok := cycle(out[len(out)-1], ret, target, rel, baseRel, spots); ok {
 						out = append(out, cyc)
 					}
 				}
@@ -3457,5 +3569,39 @@ func buildZeroLeakRemnantRedeployCandidates(
 			break
 		}
 	}
+	if len(out) < limit {
+		enc := buildEncounterFromVerdict(sd.v)
+		if bindings := ResolveBossStrategies(enc); len(bindings) > 0 {
+			sup := ""
+			if len(support) > 0 {
+				sup = support[0]
+			}
+			for _, b := range bindings {
+				rem := limit - len(out)
+				if rem <= 0 {
+					break
+				}
+				b.Strategy.Propose(SearchView{
+					Stage:       st,
+					Seed:        sd,
+					BaseCands:   baseCands,
+					Roles:       roles,
+					RespawnByOp: respawnByOp,
+					Roster:      roster,
+					MaxOps:      maxOps,
+					Support:     sup,
+					Targets:     b.Targets,
+					Budget:      min(rem, 6),
+				}, func(m Move) bool {
+					if len(out) >= limit {
+						return false
+					}
+					out = append(out, m.Candidate)
+					return len(out) < limit
+				})
+			}
+		}
+	}
+
 	return out
 }

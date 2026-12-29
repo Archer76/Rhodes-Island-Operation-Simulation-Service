@@ -368,6 +368,12 @@ func analyzeStageProfile(st *Stage, inputs *buildInputs, difficulty string) Stag
 		routeWaits[ri] = wait
 	}
 
+	diff := st.Difficulty
+	if diff == "" {
+		diff = "NORMAL"
+	}
+	muls := ParseRuneMuls(st.Runes, diff)
+
 	for _, sp := range st.Spawns {
 		if friendlyNeutralSpawn(sp.EnemyID) {
 			continue
@@ -381,6 +387,9 @@ func analyzeStageProfile(st *Stage, inputs *buildInputs, difficulty string) Stag
 		hasES := false
 		if lib != nil {
 			if got, err := lib.At(sp.EnemyID, sp.Level); err == nil && got != nil {
+				if len(muls) > 0 {
+					got = ApplyAttrMuls(got, muls)
+				}
 				es = *got
 				hasES = true
 			}
@@ -1581,7 +1590,7 @@ func ensureSupportInRoster(roster *core.RosterRead, st *Stage, inputs *buildInpu
 	}
 	for i, e := range out.Entries {
 		if e.Name == supName {
-			if e.Elite < entry.Elite || (e.Elite == entry.Elite && e.Level < entry.Level) {
+			if supportEntryStronger(e, entry) {
 				out.Entries[i] = entry
 			}
 			return out
@@ -1591,6 +1600,51 @@ func ensureSupportInRoster(roster *core.RosterRead, st *Stage, inputs *buildInpu
 	out.Names = append(out.Names, supName)
 	sort.Strings(out.Names)
 	return out
+}
+
+// supportEntryStronger returns true when the synthesized max-investment support
+// entry is strictly stronger than the local roster entry on any training axis
+// (elite, level, trust, skill level, mastery, or equipped module level).
+func supportEntryStronger(cur, sup core.RosterEntry) bool {
+	if cur.Elite != sup.Elite {
+		return cur.Elite < sup.Elite
+	}
+	if cur.Level != sup.Level {
+		return cur.Level < sup.Level
+	}
+	curTrust := 100.0
+	if cur.Trust != nil {
+		curTrust = *cur.Trust
+	}
+	supTrust := 100.0
+	if sup.Trust != nil {
+		supTrust = *sup.Trust
+	}
+	if curTrust < supTrust {
+		return true
+	}
+	curSk := 7
+	if cur.SkillLevel != nil {
+		curSk = *cur.SkillLevel
+	}
+	supSk := 7
+	if sup.SkillLevel != nil {
+		supSk = *sup.SkillLevel
+	}
+	if curSk < supSk {
+		return true
+	}
+	for k, sm := range sup.Mastery {
+		if cur.Mastery[k] < sm {
+			return true
+		}
+	}
+	if sup.Module != nil && *sup.Module != "" {
+		if cur.Module == nil || *cur.Module == "" || cur.ModuleLevel < sup.ModuleLevel {
+			return true
+		}
+	}
+	return false
 }
 
 func synthesizeSupportRosterEntry(supName string, st *Stage, inputs *buildInputs) (core.RosterEntry, bool) {
@@ -1962,8 +2016,12 @@ func MatchSquadByLevel(level, path string, q SquadMatchQuery) (SquadMatchResult,
 		return SquadMatchResult{}, fmt.Errorf("读名册 %s 失败：%w", q.Roster, err)
 	}
 	inputs := newBuildInputs(level, path, q.Difficulty)
-	inputs.roster = &rr
-	return MatchSquadForStage(st, inputs, &rr, q)
+	roster := &rr
+	if strings.TrimSpace(q.Support) != "" {
+		roster = ensureSupportInRoster(roster, st, inputs, q.Support)
+	}
+	inputs.roster = roster
+	return MatchSquadForStage(st, inputs, roster, q)
 }
 
 func rarityPower(stars, elite int) float64 {
