@@ -28,12 +28,16 @@ import sqlite3
 import urllib.request
 from pathlib import Path
 
+from .gamedata.source import GITHUB_BASE, GITHUB_FALLBACK_BASE
+
 ROOT = Path(__file__).resolve().parents[1]
 DATA = ROOT / "data"
 
 #: 上游版本戳（GitHub 镜像；ark-nights 没有 excel/ 目录）
-VERSION_URL = ("https://raw.githubusercontent.com/Kengxxiao/ArknightsGameData/"
-               "master/zh_CN/gamedata/excel/data_version.txt")
+VERSION_URL = f"{GITHUB_BASE}/excel/data_version.txt"
+#: 第二备选上游版本戳（Kengxxiao 不可用时回退 ArknightsAssets）
+VERSION_FALLBACK_URL = f"{GITHUB_FALLBACK_BASE}/excel/data_version.txt"
+VERSION_URLS: tuple[str, ...] = (VERSION_URL, VERSION_FALLBACK_URL)
 #: 我们的数据包仓（每次发新版打一个 release tag，如 data-v0.1.1）
 PACK_REPO = "Archer76/rios-data"
 PACK_API = "https://api.github.com/repos/%s/releases/latest" % PACK_REPO
@@ -176,10 +180,16 @@ def check_updates(*, data_dir: Path | str | None = None,
                  "pack_latest": "", "pack_source": "", "pack_update": False}
     out["data_local"] = local_data_version(db_path)
 
-    try:
-        out["data_remote"] = f(VERSION_URL)
-    except Exception as e:                                    # noqa: BLE001
-        out["note"] = "查上游版本失败：%s" % type(e).__name__
+    last_err: Exception | None = None
+    for ver_url in VERSION_URLS:
+        try:
+            out["data_remote"] = f(ver_url)
+            last_err = None
+            break
+        except Exception as e:                                # noqa: BLE001
+            last_err = e
+    if last_err is not None:
+        out["note"] = "查上游版本失败：%s" % type(last_err).__name__
         return out
     out["checked"] = True
     need, why = verdict(out["data_local"], out["data_remote"])

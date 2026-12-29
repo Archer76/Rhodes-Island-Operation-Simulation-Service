@@ -50,6 +50,13 @@ DEFAULT_BASE = f"{ARKNIGHTS_SITE}/data"
 GITHUB_BASE = ("https://raw.githubusercontent.com/Kengxxiao/ArknightsGameData/"
                "master/zh_CN/gamedata")
 
+#: 第二备选镜像：ArknightsAssets 自动化抓取仓（目录结构与 Kengxxiao 同构）。
+GITHUB_FALLBACK_BASE = ("https://raw.githubusercontent.com/ArknightsAssets/"
+                        "ArknightsGamedata/master/cn/gamedata")
+
+#: GitHub 源表镜像顺序：Kengxxiao 优先，不可用时自动回退 ArknightsAssets。
+GITHUB_BASES: tuple[str, ...] = (GITHUB_BASE, GITHUB_FALLBACK_BASE)
+
 DEFAULT_CACHE_DIR = Path(__file__).resolve().parents[2] / "data" / "gamedata"
 
 DEFAULT_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -282,6 +289,7 @@ class GameDataSource:
         self,
         *,
         base: str = DEFAULT_BASE,
+        fallback_bases: tuple[str, ...] | list[str] | None = None,
         site: str | None = None,
         cache_dir: Path | str | None = None,
         use_cache: bool = True,
@@ -291,6 +299,16 @@ class GameDataSource:
         user_agent: str = DEFAULT_UA,
     ) -> None:
         self.base = base.rstrip("/")
+        if fallback_bases is None:
+            if self.base == GITHUB_BASE.rstrip("/"):
+                self.fallback_bases: tuple[str, ...] = (GITHUB_FALLBACK_BASE.rstrip("/"),)
+            else:
+                self.fallback_bases = ()
+        else:
+            self.fallback_bases = tuple(
+                b.rstrip("/") for b in fallback_bases
+                if b and b.rstrip("/") != self.base
+            )
         # 站点根：只有 ark-nights 源才用得上（取 bundle 扒索引）
         self.site = (site or (ARKNIGHTS_SITE if "ark-nights" in self.base else "")).rstrip("/")
         self.cache_dir = Path(cache_dir) if cache_dir else DEFAULT_CACHE_DIR
@@ -306,8 +324,24 @@ class GameDataSource:
 
     # ---------------------------------------------------------------- 路径
 
-    def _url(self, rel_path: str) -> str:
-        return f"{self.base}/{rel_path.lstrip('/')}"
+    def _url(self, rel_path: str, base: str | None = None) -> str:
+        root = (base if base is not None else self.base).rstrip("/")
+        return f"{root}/{rel_path.lstrip('/')}"
+
+    def _download_rel(self, rel_path: str, *, accept: str = "application/json,*/*",
+                      timeout: float | None = None) -> bytes:
+        """按主源 → fallback_bases 顺序下载相对路径；主源命中时零额外请求。"""
+        bases = (self.base, *self.fallback_bases)
+        last_err: GamedataError | None = None
+        for b in bases:
+            try:
+                return self._download(self._url(rel_path, b), accept=accept, timeout=timeout)
+            except GamedataError as exc:
+                last_err = exc
+        assert last_err is not None
+        if len(bases) > 1:
+            raise GamedataError(f"{last_err}\n  （已尝试 {len(bases)} 个镜像）") from last_err
+        raise last_err
 
     def _mirror_id(self) -> str:
         """缓存分目录用的镜像标识。
@@ -341,7 +375,7 @@ class GameDataSource:
                 self._mem[rel_path] = data
                 return data
 
-        raw = self._download(self._url(rel_path))
+        raw = self._download_rel(rel_path)
         data = self._parse(raw, rel_path)
         if cache_on:
             self._write_cache(local, raw)
@@ -369,7 +403,7 @@ class GameDataSource:
                 self._mem[key] = text
                 return text
 
-        raw = self._download(self._url(rel_path), accept="text/plain,*/*")
+        raw = self._download_rel(rel_path, accept="text/plain,*/*")
         text = raw.decode("utf-8-sig")
         if cache_on:
             self._write_cache(local, raw)
@@ -397,7 +431,7 @@ class GameDataSource:
                 self.stats["disk_hits"] += 1
             return local.stat().st_size, False
 
-        raw = self._download(self._url(rel_path))
+        raw = self._download_rel(rel_path)
         if validate:
             try:
                 json.loads(raw.decode("utf-8-sig"))

@@ -12,6 +12,8 @@ from .source import (
     DEFAULT_BASE,
     DEFAULT_CACHE_DIR,
     GITHUB_BASE,
+    GITHUB_BASES,
+    GITHUB_FALLBACK_BASE,
     GameDataSource,
     GamedataError,
     LevelEntry,
@@ -30,7 +32,8 @@ from .stage import (
 )
 
 __all__ = [
-    "ARKNIGHTS_SITE", "DEFAULT_BASE", "DEFAULT_CACHE_DIR", "GITHUB_BASE",
+    "ARKNIGHTS_SITE", "DEFAULT_BASE", "DEFAULT_CACHE_DIR",
+    "GITHUB_BASE", "GITHUB_FALLBACK_BASE", "GITHUB_BASES",
     "GameDataSource", "GamedataError", "LevelEntry",
     "EnemyLibrary", "EnemyStats", "LEVEL_TYPES",
     "RangeTable", "RangeGrid", "RANGE_TABLE_PATH",

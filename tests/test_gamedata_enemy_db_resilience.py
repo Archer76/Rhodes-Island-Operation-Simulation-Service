@@ -99,6 +99,78 @@ class TestGamedataEnemyDbResilience(unittest.TestCase):
         m_eng.assert_called_once_with()
         self.assertEqual(out, fake_level)
 
+    def test_github_base_falls_back_to_arknights_assets_and_shares_cache(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            src = source.GameDataSource(base=source.GITHUB_BASE, cache_dir=Path(td))
+            self.assertEqual(src.fallback_bases, (source.GITHUB_FALLBACK_BASE,))
+            seen_urls: list[str] = []
+
+            def fake_download(url: str, *, accept: str = "application/json,*/*",
+                              timeout: float | None = None) -> bytes:
+                seen_urls.append(url)
+                if "Kengxxiao" in url:
+                    raise source.GamedataError(f"下载失败 HTTP 503：{url}")
+                return b'{"ok": true}'
+
+            with mock.patch.object(src, "_download", side_effect=fake_download):
+                data = src.fetch_json("excel/range_table.json")
+
+            self.assertEqual(data, {"ok": True})
+            self.assertEqual(len(seen_urls), 2)
+            self.assertIn("Kengxxiao/ArknightsGameData/master/zh_CN/gamedata/excel/range_table.json", seen_urls[0])
+            self.assertIn("ArknightsAssets/ArknightsGamedata/master/cn/gamedata/excel/range_table.json", seen_urls[1])
+            cached = Path(td) / "raw.githubusercontent.com" / "excel" / "range_table.json"
+            self.assertTrue(cached.is_file())
+
+    def test_github_fallback_all_404_still_skips_retry(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            src = source.GameDataSource(base=source.GITHUB_BASE, cache_dir=Path(td))
+            seen_urls: list[str] = []
+
+            def fake_404(url: str, *, accept: str = "application/json,*/*",
+                         timeout: float | None = None) -> bytes:
+                seen_urls.append(url)
+                raise source.GamedataError(f"镜像里没有这个文件：{url}")
+
+            sleeps: list[float] = []
+            with mock.patch.object(src, "_download", side_effect=fake_404):
+                with self.assertRaises(source.GamedataError) as ctx:
+                    source.download_with_retry(
+                        src, "excel/nonexistent.json", retries=3, sleep=sleeps.append
+                    )
+
+            self.assertEqual(len(seen_urls), 2)
+            self.assertEqual(sleeps, [])
+            self.assertIn("镜像里没有这个文件", str(ctx.exception))
+            self.assertIn("已尝试 2 个镜像", str(ctx.exception))
+
+    def test_non_github_or_empty_fallback_does_not_probe_fallback_mirror(self) -> None:
+        ark = source.GameDataSource(base=source.DEFAULT_BASE)
+        self.assertEqual(ark.fallback_bases, ())
+        gh_no_fb = source.GameDataSource(base=source.GITHUB_BASE, fallback_bases=())
+        self.assertEqual(gh_no_fb.fallback_bases, ())
+
+    def test_updates_falls_back_to_arknights_assets_version_url(self) -> None:
+        from ak_tactic import updates
+
+        seen: list[str] = []
+
+        def fake_fetch(url: str, timeout: float = 20.0) -> str:
+            seen.append(url)
+            if url == updates.VERSION_URL:
+                raise OSError("primary down")
+            if url == updates.VERSION_FALLBACK_URL:
+                return "VersionControl:78.0.0"
+            raise AssertionError(f"unexpected url: {url}")
+
+        with tempfile.TemporaryDirectory() as td:
+            res = updates.check_updates(data_dir=Path(td), db_path=Path(td) / "none.sqlite",
+                                        fetcher=fake_fetch, packs=False)
+
+        self.assertTrue(res["checked"])
+        self.assertEqual(res["data_remote"], "VersionControl:78.0.0")
+        self.assertEqual(seen, [updates.VERSION_URL, updates.VERSION_FALLBACK_URL])
+
 
 if __name__ == "__main__":
     unittest.main()

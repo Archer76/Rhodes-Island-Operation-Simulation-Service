@@ -1,115 +1,137 @@
-# R.I.O.S. 系统架构与生产契约总览
+# R.I.O.S. 系统架构与生产契约
 
-> **文档定位**：本文件定义 R.I.O.S.（Rhodes Island Operation Simulation Service）现行生产系统的架构分层、双栈职责边界、引擎主循环帧序与核心耦合点，作为日常开发、问题排查及「打补丁 vs 重构」决策的权威基准。
-> **版本基准**：`main @ 8b4b6ee`（含工作树既有未提交改动的静态核对说明）。
+本文档定义 R.I.O.S.（Rhodes Island Operation Simulation Service）现行系统的分层架构、双栈职责边界、30Hz 战斗引擎主循环、可扩展机制注册表与多阶段求解管线，作为日常开发与架构演进的基准文档。
 
 ---
 
 ## 一、双栈架构与职责边界
 
-自 2026-09-26 迁移完成并经 2026-09-28「Go 独立实现」裁定后，系统采用 **Go 主导生产运行、Python 承担离线数据与工程工具** 的双栈架构：
+系统采用 **Go 主导生产运行（引擎、求解器、领域层与双界面）、Python 承担离线数据管线与工程工具** 的双栈架构：
 
-| 平面 | 目录 / 入口 | 现行生产状态 | 职责边界 |
+```text
+  ┌───────────────────────────┐     ┌───────────────────────────┐
+  │ rios-gui (Wails v2+React) │     │ rios-tui (Go Bubbletea)   │   ← 薄壳视图层
+  └─────────────┬─────────────┘     └─────────────┬─────────────┘
+                └────────────────┬────────────────┘
+                                 ▼
+  ┌─────────────────────────────────────────────────────────────┐
+  │ rios-sim/app/*  (共享纯领域层，无 UI 依赖，AST 边界守卫)     │
+  │ workspace · runtimeenv · bootstrap · catalog · account · solver
+  └──────────────────────────────┬──────────────────────────────┘
+                    JSON 行协议 (stdin/stdout + stderr 进度)
+                                 ▼
+  ┌─────────────────────────────────────────────────────────────┐
+  │ rios-sim (Go 30Hz 确定性战斗引擎与多阶段求解器)              │
+  │ BuildSpecFull → specMechanismGaps → runSimContext → Solver  │
+  └──────────────────────────────┬──────────────────────────────┘
+                                 │ 只读读取
+                                 ▼
+  ┌─────────────────────────────────────────────────────────────┐
+  │ 本地离线数据层 (data/gamedata, akdb.sqlite, enemydb.sqlite,  │
+  │                stages_*.sqlite, operbox/, skland/)          │
+  └──────────────────────────────▲──────────────────────────────┘
+                                 │ 数据同步、建库、扫码登录桥
+  ┌──────────────────────────────┴──────────────────────────────┐
+  │ ak_tactic (Python CLI / 数据抓取 / 公式编译 / 审计与回归工具) │
+  └─────────────────────────────────────────────────────────────┘
+```
+
+各平面职责如下：
+
+| 平面 | 目录 / 入口 | 定位 | 职责边界 |
 | --- | --- | --- | --- |
-| **Go 终端主界面** | `rios-sim/cmd/rios-tui/`（`rios-tui.exe`） | **主界面（生产默认）** | Bubbletea 14 屏向导（选关 → 编队 → 解算 → 导出）、预检（`-preflight`）、无头自检（`-selftest`）、子进程异步驱动引擎并消费 `stderr` 实时 `solve_progress`、直接只读查询 `data/akdb.sqlite` 及调用 `rios-sim/maa` 导出 MAA Copilot 作业。 |
-| **Go 战斗引擎与解算器** | `rios-sim/`（`rios-sim.exe`） | **默认引擎（生产真值）** | 基于 `stdin/stdout` 的 JSON 行协议（`protocolVersion = 1`，共 33 个命令分支）、完整规格构造（`BuildSpecFull`）、机制完整性硬闸门（`specMechanismGaps`）、固定 30Hz 逐帧战斗推演（`runSimContext`）、两阶段几何剪枝 + 多核流式 Beam 解算（`SolveWithProgress`）。**根包不链接 SQLite**。 |
-| **Go 共享子包** | `rios-sim/core/`、`timing/`、`num/`、`progress/`、`data/`、`maa/`、`mech/`、`mechanisms/` | **生产基础库** | 跨包纯数据类型（`PlayPlan`/`RosterRead`/技能练度/17 位白名单）、30Hz 精确帧累加器与到期器、正确舍入 `Hypot`、只读 SQLite 章节/关卡查询、MAA 导出与 H3/H5 安全拒绝边界、关卡特有机制插件层（`huai_shu_li.farmland` / `snow.field`）。 |
-| **Python 数据与工程包** | `ak_tactic/`（`python -m ak_tactic`） | **数据管线与工程桥** | 19 个 CLI 一级子命令：上游 `gamedata` / `prts.wiki` / `theresa.wiki` 抓取与缓存、构建 `akdb.sqlite` 与 `enemydb.sqlite`、森空岛扫码登录与名册拉取桥（供 Go TUI 调用）、正文公式编译、Go 引擎驱动层（`ak_tactic/simgo/`）。 |
-| **Python 旧模拟器与旧界面** | `ak_tactic/battle/`、`ak_tactic/tui/` | **冻结只读（已退役）** | 旧版 Python 模拟器（需显式传 `engine="python"`）与 Textual 界面仅保留作历史对照与差异诊断，**不再随发布包分发，也不作为 Go 机制正确性的真值标准**。 |
+| **桌面图形客户端** | `rios-sim/cmd/rios-gui/` | 交互主界面之一 | Wails v2 薄壳绑定（`api_*.go`）与 React/TypeScript/Tailwind CSS 前端（`frontend/src/`）；全部样式通过 `--rios-*` 语义主题令牌驱动，业务逻辑全部委托至 `rios-sim/app/`。 |
+| **终端交互客户端** | `rios-sim/cmd/rios-tui/` | 交互主界面之一 | Bubbletea 14 屏向导（选关 → 编队 → 解算 → 导出）、启动前预检（`-preflight`）、无头自检（`-selftest`）、首启引导（`-setup`）及更新检查。 |
+| **共享纯领域层** | `rios-sim/app/` | 跨端业务层 | 包含 `workspace`、`runtimeenv`、`bootstrap`、`catalog`、`account`、`solver` 六个子包。由 `rios-sim/app/boundary_test.go` 的 AST 守卫强制禁止引入 UI/TUI/Wails 库或直接写入标准输出/错误。 |
+| **Go 战斗引擎与求解器** | `rios-sim/`（`rios-sim.exe`） | 生产真值引擎 | 基于 `stdin/stdout` 的单行 JSON 协议（`protocolVersion = 1`），负责规格构造、机制完整性门禁、30Hz 逐帧战斗推演、关卡感知干员匹配与多阶段 Beam/LNS 求解。根包不链接 SQLite。 |
+| **Go 基础子包** | `rios-sim/{core,data,maa,mech,mechanisms,num,progress,timing}` | 共享基础设施 | 跨包纯数据类型、只读 SQLite 查询、MAA Copilot 导出与安全拒绝校验、关卡机制插件注册表、缺口占位定义、确定性数学与 30Hz 时钟。 |
+| **Python 数据与工具层** | `ak_tactic/`、`tools/` | 数据管线与工程桥 | 19 个 CLI 一级子命令；上游 `gamedata` / `prts.wiki` / `theresa.wiki` 抓取与缓存、`akdb.sqlite` 与 `enemydb.sqlite` 构建、森空岛扫码登录与名册桥接、正文公式编译、Go 引擎客户端（`ak_tactic/simgo/`）及回归自检。 |
+| **旧版 Python 引擎与界面** | `ak_tactic/battle/`、`ak_tactic/tui/` | 冻结只读（已退役） | 仅保留用于历史差异对照与排查，不随安装包分发，亦不作为 Go 引擎机制正确性的真值标准。 |
 
 ---
 
-## 二、核心数据流与生产闭环链路
+## 二、核心数据流与生产门禁
 
-### 1. 规格构造与完整性硬闸门（`BuildSpecFull` → `specMechanismGaps`）
+### 1. 规格构造与完整性门禁（`BuildSpecFull` → `specMechanismGaps`）
 
-在生产环境中，任何一次战斗验证（`sim` 查询形态）或方案搜索（`solve`）都必须经过以下单一构造与门禁链路：
+所有生产仿真（`sim`）与自动求解（`solve`）统一经过单一规格构造与缺口拦截链路：
 
 ```text
-PlayPlan + Roster + Stage JSON + excel/{character,skill,battle_equip}_table.json
+PlayPlan + Roster + Stage JSON / stages_*.sqlite + excel/*.json
         │
         ▼
-  buildspec.go::BuildSpecFull (持有请求级只读缓存 buildInputs)
-   ├── 1. StageEnv ──────────────────────► 关卡静态环境参数 (fps/cost/life/runes)
+  buildspec.go::BuildSpecFull（请求级只读缓存 buildInputs）
+   ├── 1. StageEnv（关卡静态环境参数：fps / 初始费用 / 上限 / 回费周期 / 生命 / 词条）
    ├── 2. specdeploys.go::buildDeployRowsWithInputs
-   │       ├── loadout.go::ResolveLoadout (名册与计划练度合并)
-   │       ├── operator.go::OperatorStatsFor (关键帧银行家舍入插值+信赖+潜能+模组+天赋倍率)
-   │       └── skill_training.go::resolveDeploymentSkill (技能槽与专精等级解析)
-   ├── 3. specdeploys.go::squadInitialCostBonus ──► 编队初费天赋开局加一次
+   │       ├── loadout.go::ResolveLoadout（合并名册与计划练度）
+   │       ├── operator.go::OperatorStatsFor（关键帧银行家舍入插值 + 信赖 + 潜能 + 模组 + 常驻天赋倍率）
+   │       └── skill_training.go::resolveDeploymentSkill（解析技能槽与专精等级）
+   ├── 3. specdeploys.go::squadInitialCostBonus（编队初费天赋开局结算）
    ├── 4. operators.go::buildOperatorsFromRowsWithInputs
-   │       ├── 面板/条件攻速/范围 (operator_aspd / conditional_aspd / hp_aspd / count_module)
-   │       ├── 特性/天赋派生 (operator_traits / talentfinders / 护盾 / 团队光环)
-   │       ├── 单干员专属 SourceSpec 构造 (build*SourceSpec + attach*SkillRange)
-   │       ├── skillbind.go::bindSkillAtLevelWithInputs ──► 通用 (SkillSpec, Profile)
-   │       └── mechanism_gaps.go::operatorMechanismGapsWithInputs ──► op.Placeholders
-   ├── 5. spawnsOfWithInputs (出怪/难度乘数/重生模板) + UnsupportedGate + MechSpecBuild (田地/雪)
-   └── 6. fullSpecMissingKeys (真实 JSON 序列化顶层键集自检：19 共享键 + 4 Go 扩展键)
+   │       ├── 面板、常规与条件攻速、攻击范围（operator_aspd / conditional_aspd / hp_aspd / count_module_resolver）
+   │       ├── 职业特性、通用天赋、护盾与光环（operator_traits / talentfinders）
+   │       ├── 干员专属处理器规格装配（operator_handler.go / operator_handlers_builtin.go）
+   │       ├── 通用技能绑定（skillbind.go::bindSkillAtLevelWithInputs）
+   │       └── 干员机制缺口收集（mechanism_gaps.go::operatorMechanismGapsWithInputs → op.Placeholders）
+   ├── 5. 出怪与难度乘数（spawns.go / stagemul.go / stagemul_bb.go）+ 关卡机制规格（mechspec.go）
+   └── 6. 顶层键完整性校验（fullSpecMissingKeys）
         │
         ▼
   sim.go::runSimContext & solver.go
-   ├── 入口硬闸：mechanism_gaps.go::specMechanismGaps(spec)
-   │       ├── 合并 spec.Placeholders / op.Placeholders / Unsupported
-   │       ├── 校验 countTimingGaps / hpTimingGaps / exactModuleTalentGaps / 概率抽样链
-   │       ├── 调用单干员 *RemainingGapsFromSpec()
-   │       └── 若存在任何 Gap ⇒ 立即返回 *mechanisms.IncompleteError（不跑残缺战斗、不给假胜负）
-   └── 进入 30Hz 帧循环
+   ├── 入口硬门禁：mechanism_gaps.go::specMechanismGaps(spec)
+   │       ├── 汇总 spec.Placeholders / op.Placeholders / Unsupported
+   │       ├── 校验计时条件、模组天赋与各已注册 OperatorHandler 的 GapCollector
+   │       └── 存在任意 Gap ⇒ 立即返回 *mechanisms.IncompleteError（禁止输出残缺胜负）
+   └── 进入确定性 30Hz 主循环
 ```
 
-### 2. 30Hz 战斗主循环帧序（`sim.go::runSimContext`）
+### 2. 确定性 30Hz 战斗主循环（`sim.go::runSimContext`）
 
-引擎固定以 `30fps`（`frameNo++`, `t = float64(frameNo)/30`）推进，单帧内的严格执行顺序如下：
+引擎以固定帧率 `30fps`（`frameNo++`，`t = float64(frameNo)/30`）推进，单帧核心阶段顺序如下：
 
-1. **阶段 0 · 自然回费**（`sim.go:969-973`）：`costClock.StepTime` 满 `spec.CostTime` 后 `+1` 并夹在 `spec.CostMax`。
-2. **阶段 1 · 部署**（`sim.go:975-1392`）：区分自动等待真实费用队列（`WaitForCost`）与显式定时请求；依次检查「同一干员已在场 / 再部署冷却 `timing.Deadline` / 同时在场上限 `DeployLimit` / 费用」；初始化干员状态与单干员专属 Runtime、授予层数护盾、结算关卡部署瞬间环境伤害（`mechanisms.DeployDamage`）。
-3. **阶段 1b · 手动开技请求**（`sim.go:1401-1405`）：按 `timing.Reached(frameNo, u.Time)` 消费。
-4. **阶段 1c · 撤退请求**（`sim.go:1416-1468`）：按名字匹配在场干员，执行 `op.retreat()` 与冲锋手 `RetreatRefund`（夹 `CostMax`）。
-5. **阶段 2 · 出怪**（`sim.go:1471-1496`）：按 `Time <= t` 生成 `enemy` 实例并初始化元素状态 `newElementState`。
-6. **阶段 3 · 敌人推进与计时器递减**（`sim.go:1508-1606`）：锁存 `frozenLatched`，递减各类控制/状态计时器并重置 `frozenSnow`，对可移动敌人调用 `advance`（含减速叠乘与推拉位移恢复）。
-7. **阶段 3.4 · 重生结算**（`sim.go:1614-1698`）：重生期召唤、充能、到期复活并进入明识形态 `enterPm2`。
-8. **阶段 3.5–3.9 · 关卡机制与天桩**（`sim.go:1717-1738`）：`SnowTickFrame` → `blessingTick`（圣山祝福范围冻结）→ `EnvTickFrame` → `PileTick` → `pileDiverTick` → `pileMarkTick`。
-9. **阶段 4 / 4.9 · 阻挡与特性掉血**（`sim.go:1741-1753`）：`updateBlocking` → `intrinsicCountTick`（敌人固有隐匿）→ `traitDrainTick`。
-10. **阶段 5–5.6 · 技能、光环与单干员逐帧钩子**（`sim.go:1758-1795`）：`skillTickFrame`（通用技能激活/结束/SP）→ `teamAuraTick` → `regenAuraTick` → `talentTick` → **12 个单干员专属 `*Tick` 依次调用** → `intrinsicCountTick`。
-11. **阶段 6–7.6 · 攻防结算**（`sim.go:1797-1827`）：`operatorsAttackFrame` → `enemiesAttackFrame` → `mechanisms.AttackTickFrame` → `mechanisms.PostAttack` → `ctx.pm2Tick`。
-12. **阶段 8–9 · 击杀/漏怪结算与终局判定**（`sim.go:1830-1860`）：`resolve`（击杀回费 + 漏怪扣命）→ 记录离场帧 `lastLeft` → 判定 `life <= 0` 或清场胜出 → `mechanisms.Frame` → `frameNo++`。
+1. **自然回费**：`costClock` 到达 `CostTime` 时费用 `+1` 并夹取至 `CostMax`。
+2. **部署与召唤物落位**：处理自动等待费用队列（`WaitForCost`）与显式定时请求，按「在场唯一性 → 再部署冷却 → 部署位上限 → 当前费用」校验并初始化干员、`OperatorHandler` 运行态、层数护盾与部署瞬间环境伤害；同时支持 `EntityDeploys` 召唤物/装置部署。
+3. **手动开技、主动关技与撤退**：消费 `SkillUses`、`SkillStops` 与 `Retreats`（结算撤退费用返还、部署位回收与归属召唤物清理）。
+4. **出怪与初始化**：按 `Time <= t` 生成敌方实例，初始化路线状态、元素损伤状态机（`element.go`）与敌方专属活动钩子。
+5. **敌方移动与状态计时**：更新异常状态（冻结、眩晕、寒冷、停顿、束缚、沉默、恐惧、麻痹、战栗、抵抗加速衰减、隐匿/迷彩与折射）并执行路线推进或位移物理（`displacement.go`，含权重判定、分轴碰撞与坑洞即死）。
+6. **敌方重生与关卡机制帧步进**：执行敌方多阶段重生，并依次触发 `mech/` 注册插件的帧钩子（田地病害与泵站、积雪铺场、天桩链与各活动专属环境机制）。
+7. **阻挡更新与特性掉血**：更新干员/召唤物阻挡关系与固有隐匿、特性持续扣血。
+8. **技能状态机、光环与干员处理器帧钩子**：推进通用技能 SP/持续时间、团队光环、回血光环与所有在场干员已注册的 `OperatorHandler` 逐帧钩子。
+9. **弹道步进与攻防结算**：步进统一弹道引擎（`projectile_engine.go`），执行我方出手、敌方出手、元素损伤累积与爆发（`element_sim.go`）、状态内核判定（`status_kernels_sim.go`）以及 `mechanisms.PostAttack`。
+10. **击杀/漏怪与终局判定**：结算击杀回费与漏怪扣命，记录离场帧并判定生命归零或全清胜出，推进至下一帧。
 
 ---
 
-## 三、现行结构耦合点与技术债清单（供补丁 vs 重构评估）
+## 三、核心引擎子系统
 
-以下问题均由全仓静态通读与代码交叉核对确认，按「可局部打补丁」与「需结构性重构」两类分列：
+| 子系统 | 核心文件 | 设计要点 |
+| --- | --- | --- |
+| **干员处理器注册表** | `operator_handler.go`、`operator_handlers_builtin.go`、`*_spec.go` | 将专属干员的规格提取、缺口收集（`GapCollector`）、范围覆写与主循环生命周期钩子收拢至统一注册表，降低对主循环的侵入。 |
+| **关卡与活动机制插件** | `rios-sim/mech/`（`mech.go`、`act_plugins.go`、`huai_shu_li.go`、`snow.go`、`act55side.go`、`act56side.go` 等） | 采用 `RegisterFactory` 与可选接口（帧步进、环境伤害、攻防后置）实现读写隔离的关卡机制扩展。 |
+| **通用召唤物与装置框架** | `entity_framework.go` | 统一管理自动/手动召唤物（`EntityDeploys`）、部署位权重占用、费用结算、屏障吸收及归属干员离场联动清理。 |
+| **通用位移与地形物理** | `displacement.go`、`mech_displacement.go` | 基于敌人重量等级与免疫属性执行推、拉、诱导位移与分轴碰撞、坑洞即死及干员位移返航。 |
+| **统一弹道引擎** | `projectile_engine.go`、`projectile_catalog.go` | 统一建模我方与敌方的直线/追踪/抛物线弹道、飞行速度、拦截与减速清除机制。 |
+| **元素损伤与异常状态内核** | `element.go`、`element_sim.go`、`control.go`、`status_kernels_sim.go` 等 | 涵盖五类元素损伤（1000/2000 阈值与爆发表）以及脆弱、麻痹、折射、抵抗、隐匿/迷彩、恐惧、战栗等完整状态内核。 |
+| **确定性概率流** | `prob_rng.go` | 基于 `Spec.RNGSeed` 的 splitmix64 PRNG，保证概率事件零期望近似且跨次运行逐位可复现；未启用特性时消耗零随机数以维持黄金基线不变。 |
+| **动态关卡数据包加载** | `stage_pack_loader.go`、`stage.go` | 支持自动发现数据目录下的 `stages_*.sqlite` 活动数据包并与 `data/gamedata` 原始关卡 JSON 协同加载。 |
 
-### 1. 需结构性重构的核心耦合点
+---
 
-1. **单干员机制的散落式硬编码（跨 7 个核心热点文件）**
-   - **现状**：每接入一位带专属机制的干员，除了编写独立的 `<op>_spec.go` / `<op>_config.go` / `<op>_runtime.go` / `<op>_sim_tick.go` 外，还必须在以下公共文件中手写 `if CharID == ...` 分支与字段：
-     - `rios-sim/operators.go`：在 `OperatorOut` 结构体平铺 `*Source` 字段（`:207-223`），并在长达 565 行的 `buildOperatorOutWithInputs`（`:672-1236`）中顺序调用 `build<Op>SourceSpec`；
-     - `rios-sim/wire.go`：在 `OperatorSpec` 平铺 17 个 `*SourceSpec` 指针字段（`:183-199`）；
-     - `rios-sim/mechanism_gaps.go`：在 `specMechanismGaps` 中逐个判断并调用 `<op>RemainingGapsFromSpec`（`:294-327`）；
-     - `rios-sim/skill.go`：在 `activate`、`maxHP`、`atk`、`defense`、`res`、`dodgeVs`、`interval`、`damageType`、`maxTarget`、`atkScale`、`hitCount` 共 11 个方法中硬编码角色分支；
-     - `rios-sim/skill_range.go`：在 `targetRange()` 硬编码技能范围切换分支（`:181-207`）；
-     - `rios-sim/sim.go`（5,100 行）：在 `operator` 结构体平铺 12 个 Runtime 字段，在部署初始化（`:1117-1309`）、阶段 5.6 逐帧 Tick（`:1779-1790`）、移动减速（`:2604-2632`）、我方出手（`:2864-3432`）、敌方出手（`:4141-4286`）、受击扣血（`:4862-4960`）中插入角色分支与全队线性扫描。
-   - **对比参照**：关卡特有机制层 `rios-sim/mech/` 已经采用了 `RegisterFactory` + 可选钩子接口（`EnvTicker`/`SnowTicker`/`PostAttacker` 等）+ `Ctx` 读写隔离的插件化设计，新增关卡机制几乎不侵入 `sim.go`。将单干员机制收敛为类似的 `OperatorHandler` 注册表与生命周期钩子接口，是解耦 `sim.go` / `operators.go` / `skill.go` 的最清晰切入点。
+## 四、多阶段求解器架构
 
-2. **状态效果与控制内核「有实现、未接线」**
-   - **现状**：
-     - `rios-sim/control.go`（268 行，PRTS 异常效果/行动方式位图掩码与 10 个判定函数）在生产代码中**零调用**（仅单元测试调用）。
-     - `rios-sim/fear.go`（231 行）、`palsy.go`（132 行）、`resist.go`（89 行）、`fragile.go`（143 行）、`stealth.go`（134 行）、`refraction.go`（117 行）均为独立编写并带有单测的状态机内核，但**均未接入 `sim.go` 主循环**。
-     - `rios-sim/element.go`（523 行，五种元素损伤与两列爆发表）：生产主循环仅在 `sim.go:380` 初始化敌人 `elementState`，并在 `sim.go:3345-3355` 塔露拉普攻正伤路径调用 `target.element.damage(elemFire, epAmount)` 记录灼燃爆发窗口；其余元素类型、爆发表效果载荷、元素抗性结算均未在生产主循环闭环，且 `element.go:106-112` 在抗性 ≥100 时仍保留 5% 下限，与 `sim.go:5077-5087` 法伤满抗归零的公式不一致。
+自动求解（`solve` 命令）按「阵容预选 → 候选剪枝 → 多核搜索 → 局部修复 → 导出校验」流水线运行：
 
-3. **两套关卡加载器口径分裂（`stage.go` vs `stage_pack_loader.go`）**
-   - **现状**：`LoadStage`（`stage.go:230`）优先调用 `TryLoadStageFromPacks`（`stage_pack_loader.go:456-498`），但 SQLite 活动包加载路径硬编码 `difficulty = "NORMAL"` 与 `knownPacks`（仅 `act31side`/`act55side`），且不还原 `Runes`、`LocalEnemies`、`Branches`、`ExtraRoutes`、`Tile.Height`，出怪 `PreDelay` 与 `FragmentStart` 均填入 `t`（存在 `2*t` 翻倍风险）。
+1. **关卡感知干员匹配（`squad_matcher.go`、`squad_matcher_metrics.go`）**：结合关卡路线压力、敌方抗性/免疫/Boss 特性与干员职能标签，量化评估有效输出、地面阻挡耐久、治疗与对空/护航能力。
+2. **几何候选剪枝（`candidates.go`、`spots.go`、`arrivals.go`）**：基于敌人到达时间表与干员攻击范围，过滤无效站位与朝向，缩小搜索空间。
+3. **流式多核 Beam 搜索（`solver.go`、`solver_v2.go`–`solver_v5.go`）**：按请求复用只读关卡与元数据快照；采用「首个消费者观察到合格三星即早停」机制，达到最小人数约束后协作取消剩余任务并实时通过 `stderr` 上报 `solve_progress`。
+4. **近三星大邻域修复（`solver_repair.go`、`solver_redirect.go`、`solver_escort.go`、`solver_pair.go`）**：针对单漏或少量漏怪的近三星候选，执行确定性漏怪重定向、空位回填、双人联防（阻挡+医疗）与弹道护航修复。
+5. **MAA 保真校验与导出（`rios-sim/maa/`）**：验证方案是否为纯顺序自动部署并统一解析模组需求，不满足保真前提时具名拒绝。
 
-### 2. 可局部打补丁的明确缺陷与断点
+---
 
-1. **通用 `Profile.MaxTarget = 1` 覆盖单干员多目标上限**
-   - `skillbind.go:100-111` 为常规技能生成的 `Active` 默认置 `MaxTarget: 1`；而 `skill.go:601-604` 的 `maxTarget()` 优先返回 `p.MaxTarget > 0`，导致后方的逻各斯技 3（`:615`）、提丰技 2（`:620`）、冻河技 3（`:625`）、伏击客/收割者群攻（`:629`）在携带通用 `Active` 的生产规格下被短路为单目标（手造无 `Active` 的单测夹具无法发现此问题）。
-2. **提丰技 2 首次开技同帧双激活**
-   - 通用 `activate`（`skill.go:218`）在阶段 5 调用一次 `typhonState.OnSkillActivate()`，同帧阶段 5.6 的 `typhonTick`（`typhon_sim_tick.go:19-22`）因 `LastSkillActive` 仍为 `false` 再次调用 `OnSkillActivate()`，使首次开技当帧直接跳到第 2 次开启并切为无限持续。
-3. **专属伤害路径漏记 `Verdict.DamageDealt` 与终局重复计杀**
-   - 冻河 T2 DoT（`tocka_sim_tick.go:219`）、国度 T1 DoT（`dminon_sim_tick.go:102`）、国度 T2 离场引爆（`dminon_runtime.go:207`）、国度 S3 反击（`sim.go:4253`）、阿斯卡纶 T1 DoT（`ascln_sim_tick.go:74`）、塔露拉足迹/反击/火浪（`oxi_runtime.go:217,289,525`）在调用 `enemy.take` 扣血时均未累加 `verdict.DamageDealt`；且前五处在致死点直接执行 `verdict.Kills++`，而主循环收尾（`sim.go:1873-1878`）会再次对列表中 `!e.alive() && !e.leaked && !e.pendingReborn()` 的敌人执行 `verdict.Kills++`，造成同一敌人被计杀两次。
-4. **单干员攻速加成在 `skill.go::interval()` 中写成乘算而非同层加算**
-   - `skill.go:539-587` 对黍、冻河、国度的运行期攻速加成对已算出的 `interval` 再乘 `100 / max(20, 100+aspd)`，当干员基础攻速不为 100 或叠加其他攻速时偏离同层加算规则；且当通用 `Active` 已吸收技能黑板 `attack_speed` 时，冻河 S3 / 国度 S1、S2、S3 会被双重缩短攻击间隔。
-5. **包级全局缓存缺互斥锁与主循环直接读盘**
-   - `operator.go`（`charTableCache`/`battleEquipCache`）、`loadout.go`（`charOrderCache`）、`range.go`（`rangeTableCache`）缺少 `skillmeta.go` 已有的 `sync.Mutex` 保护；`sim.go:1190-1194` 阿斯卡纶部署初始化在 `runSimContext` 内直接调用 `LoadStage(spec.Stage)` 读盘。
-6. **单干员生产闭环与门禁缺口**
-   - 详见 [`docs/operator-status-ledger.md`](operator-status-ledger.md)。
+## 五、质量守卫与架构红线
+
+- **领域层边界测试**：`rios-sim/app/boundary_test.go` 通过 Go AST 静态检查确保 `app/` 保持纯领域语义，不反向依赖界面框架或污染标准流。
+- **三层机制闭环**：任何新干员或活动机制须同时完成「规格与缺口门禁」「主循环运行期接线」「端到端生产规格测试」，并登记至 [`goal-master-progress.md`](goal-master-progress.md) 与 [`operator-status-ledger.md`](operator-status-ledger.md)。
+- **零静默回退**：Python 侧 Go 客户端（`ak_tactic/simgo/client.py`）须显式指定引擎路径或 `RIOS_SIM_BIN`，缺失或协议异常时直接报错，不静默降级至历史 Python 模拟器。
+- **数据合规隔离**：`data/` 目录始终排除在 Git 追踪之外，绝不将原始 `gamedata` 或个人名册纳入版本控制（详见 [`../THIRD-PARTY.md`](../THIRD-PARTY.md)）。
