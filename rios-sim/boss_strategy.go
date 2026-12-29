@@ -266,29 +266,42 @@ func (prtsLinkedRebirthStrategy) Propose(view SearchView, emit func(Move) bool) 
 	}
 
 	type vulnWin struct {
-		open  float64
-		close float64
-		cell  [2]int
+		open      float64
+		close     float64
+		cell      [2]int
+		dependent bool
 	}
-	var wins []vulnWin
+	var primaryWins, stalledDepWins []vulnWin
 	for _, w := range sd.v.VulnerabilityWindows {
-		if len(primarySet) > 0 && !primarySet[w.EnemyIndex] {
-			continue
-		}
 		if w.Close == nil || *w.Close <= w.Open+12 {
 			continue
 		}
 		if w.Open <= 20 || w.Open >= sd.v.Elapsed-15 {
 			continue
 		}
-		wins = append(wins, vulnWin{open: w.Open, close: *w.Close, cell: w.Cell})
+		isPrimary := len(primarySet) == 0 || primarySet[w.EnemyIndex]
+		if isPrimary {
+			primaryWins = append(primaryWins, vulnWin{open: w.Open, close: *w.Close, cell: w.Cell})
+		} else if *w.Close >= sd.v.Elapsed-5 && *w.Close-w.Open >= 40 {
+			// A dependent conditional-rebirth target that stays vulnerable until
+			// timeout blocks the primary boss from re-opening; clearing it unlocks
+			// subsequent primary windows.
+			stalledDepWins = append(stalledDepWins, vulnWin{open: w.Open, close: *w.Close, cell: w.Cell, dependent: true})
+		}
 	}
-	if len(wins) == 0 {
+	if len(primaryWins) == 0 && len(stalledDepWins) == 0 {
 		return
 	}
-	sort.SliceStable(wins, func(i, j int) bool { return wins[i].open < wins[j].open })
+	sort.SliceStable(primaryWins, func(i, j int) bool { return primaryWins[i].open < primaryWins[j].open })
+	sort.SliceStable(stalledDepWins, func(i, j int) bool { return stalledDepWins[i].open < stalledDepWins[j].open })
 
 	history := deploymentHistory(*sd.plan, sd.v)
+	var lastAuto float64
+	for _, a := range history {
+		if a.landed && sd.plan.Deploys[a.index].Time == nil {
+			lastAuto = max(lastAuto, a.start)
+		}
+	}
 	cellFreeWindow := func(pos [2]int, start, end float64) bool {
 		if sd.v.replaceCells[pos] {
 			return true
@@ -314,24 +327,50 @@ func (prtsLinkedRebirthStrategy) Propose(view SearchView, emit func(Move) bool) 
 	for _, d := range sd.plan.Deploys {
 		usedOps[d.Operator] = true
 	}
-	if len(usedOps) >= view.MaxOps {
-		return
+	// Compute earliest redeploy availability for already-deployed operators
+	// that died or retreated before battle end.
+	opReadyAt := map[string]float64{}
+	opStillAlive := map[string]bool{}
+	for _, a := range history {
+		opName := sd.plan.Deploys[a.index].Operator
+		if math.IsInf(a.end, 1) {
+			opStillAlive[opName] = true
+		} else if a.end > 0 {
+			cd := view.RespawnByOp[opName]
+			if cd <= 0 {
+				cd = 70
+			}
+			ready := math.Ceil((a.end+cd+0.5)*10) / 10
+			if ready > opReadyAt[opName] {
+				opReadyAt[opName] = ready
+			}
+		}
 	}
-	benchSeen := map[string]bool{}
-	var benchOps []CandidateRow
+
+	candSeen := map[string]bool{}
+	var availOps []CandidateRow
 	for _, c := range view.BaseCands {
-		if usedOps[c.Operator] || benchSeen[c.Operator] {
+		if candSeen[c.Operator] {
 			continue
 		}
 		r := view.Roles[c.Operator]
 		if r.IsVanguard || r.Profession == "MEDIC" {
 			continue
 		}
-		benchSeen[c.Operator] = true
-		benchOps = append(benchOps, c)
+		if usedOps[c.Operator] {
+			// Already-deployed operator can be cycled only if it left the field
+			// (died or retreated) and is not still alive at battle end.
+			if opStillAlive[c.Operator] || opReadyAt[c.Operator] <= 0 || opReadyAt[c.Operator] >= sd.v.Elapsed-15 {
+				continue
+			}
+		} else if len(usedOps) >= view.MaxOps {
+			continue
+		}
+		candSeen[c.Operator] = true
+		availOps = append(availOps, c)
 	}
-	sort.SliceStable(benchOps, func(i, j int) bool {
-		a, b := benchOps[i], benchOps[j]
+	sort.SliceStable(availOps, func(i, j int) bool {
+		a, b := availOps[i], availOps[j]
 		if view.Support != "" && (a.Operator == view.Support) != (b.Operator == view.Support) {
 			return a.Operator == view.Support
 		}
@@ -345,11 +384,93 @@ func (prtsLinkedRebirthStrategy) Propose(view SearchView, emit func(Move) bool) 
 	meleeSpots := view.Stage.Map.MeleeSpots()
 	emitted := 0
 
-	// Probe interior timings (35% and 65% of long windows) paired with retreat
-	// and second-window re-entry (including mid-window re-entry when cooldown
-	// finishes inside a later window).
-	interiorFracs := []float64{0.35, 0.65}
-	for _, bc := range benchOps {
+	pickBestSpot := func(spots [][2]int, rr loadoutRanges, cell [2]int, at, retreat float64) ([2]int, string, bool) {
+		bestPos, bestDir, bestScore := [2]int{}, "", -1e9
+		for _, pos := range spots {
+			if !cellFreeWindow(pos, at, retreat) {
+				continue
+			}
+			dir, hits := bestPathFacing(rr.active, pos, [][2]int{cell})
+			if hits <= 0 {
+				continue
+			}
+			baseHits := 0
+			if len(rr.basic) > 0 {
+				if fp, err := Footprint(rr.basic, dir, pos[0], pos[1]); err == nil {
+					for _, c := range fp {
+						if c == cell {
+							baseHits = 1
+							break
+						}
+					}
+				}
+			}
+			sc := float64(hits)*10 + float64(baseHits)*15 - math.Hypot(float64(pos[0]-cell[0]), float64(pos[1]-cell[1]))*1.5
+			if sc > bestScore {
+				bestPos, bestDir, bestScore = pos, dir, sc
+			}
+		}
+		return bestPos, bestDir, bestScore > -1e8
+	}
+
+	// First, if a dependent target is stalled open until timeout, propose
+	// clearing it so the primary boss can re-open.
+	for _, bc := range availOps {
+		if emitted >= view.Budget {
+			return
+		}
+		spots := rangedSpots
+		if view.Roles[bc.Operator].IsMelee {
+			spots = meleeSpots
+		}
+		rr := resolvedRanges(bc, view.Roster)
+		minReady := lastAuto + 1.0
+		if usedOps[bc.Operator] && opReadyAt[bc.Operator] > minReady {
+			minReady = opReadyAt[bc.Operator]
+		}
+		for _, w := range stalledDepWins {
+			if emitted >= view.Budget {
+				return
+			}
+			at := math.Ceil(max(minReady, w.open+0.5)*10) / 10
+			if at >= sd.v.Elapsed-15 {
+				continue
+			}
+			bestPos, bestDir, ok := pickBestSpot(spots, rr, w.cell, at, math.Inf(1))
+			if !ok {
+				continue
+			}
+			bcCopy := bc
+			bcCopy.Position, bcCopy.Direction = bestPos, bestDir
+			ord := planFromState(sd.plan.Stage, []CandidateRow{bcCopy}, view.Roster).Deploys[0]
+			t1 := at
+			ord.Time = &t1
+			p := clonePlan(*sd.plan)
+			p.Deploys = insertTimedDeployOrdered(p.Deploys, ord)
+			if p.Validate() != nil {
+				continue
+			}
+			nextState := slices.Clone(sd.state)
+			if !usedOps[bc.Operator] {
+				nextState = append(nextState, bcCopy)
+			}
+			cand := tacticalCandidate{
+				state:         nextState,
+				plan:          p,
+				label:         fmt.Sprintf("策略清理联动目标 %s@%v@%.1fs", bcCopy.Operator, bestPos, at),
+				allowSameCell: true,
+			}
+			emitted++
+			if !emit(Move{Candidate: cand}) {
+				return
+			}
+		}
+	}
+
+	// Probe pre-window SP-charge entry (w.open - 10s while boss is invulnerable)
+	// and interior entry (35% of window), keeping the operator for the full
+	// window before retreating and scheduling second-window re-entry.
+	for _, bc := range availOps {
 		if emitted >= view.Budget {
 			return
 		}
@@ -362,50 +483,37 @@ func (prtsLinkedRebirthStrategy) Propose(view SearchView, emit func(Move) bool) 
 		if cd <= 0 {
 			cd = 70
 		}
-		for _, w := range wins {
+		minReady := lastAuto + 1.0
+		if usedOps[bc.Operator] && opReadyAt[bc.Operator] > minReady {
+			minReady = opReadyAt[bc.Operator]
+		}
+		for _, w := range primaryWins {
 			if emitted >= view.Budget {
 				return
 			}
 			span := w.close - w.open
-			for _, frac := range interiorFracs {
+			timings := []float64{}
+			if pre := math.Ceil(max(minReady, w.open-10.0)*10) / 10; pre < w.open-1.0 && pre > 20 {
+				timings = append(timings, pre)
+			}
+			interior := math.Ceil(max(minReady, w.open+span*0.35)*10) / 10
+			timings = append(timings, interior)
+			for _, at := range timings {
 				if emitted >= view.Budget {
 					return
 				}
-				at := math.Ceil((w.open+span*frac)*10) / 10
-				if at >= w.close-6.0 || at >= sd.v.Elapsed-15 {
+				if at < minReady || at >= w.close-6.0 || at >= sd.v.Elapsed-15 {
 					continue
 				}
-				retreat := min(w.close+0.5, at+24.0)
+				retreat := w.close + 0.5
+				if retreat > at+55.0 {
+					retreat = at + 55.0
+				}
 				if retreat >= sd.v.Elapsed-10 {
 					continue
 				}
-				// Find best tile covering w.cell (prefer direct base reach + proximity).
-				bestPos, bestDir, bestScore := [2]int{}, "", -1e9
-				for _, pos := range spots {
-					if !cellFreeWindow(pos, at, retreat) {
-						continue
-					}
-					dir, hits := bestPathFacing(rr.active, pos, [][2]int{w.cell})
-					if hits <= 0 {
-						continue
-					}
-					baseHits := 0
-					if len(rr.basic) > 0 {
-						if fp, err := Footprint(rr.basic, dir, pos[0], pos[1]); err == nil {
-							for _, c := range fp {
-								if c == w.cell {
-									baseHits = 1
-									break
-								}
-							}
-						}
-					}
-					sc := float64(hits)*10 + float64(baseHits)*15 - math.Hypot(float64(pos[0]-w.cell[0]), float64(pos[1]-w.cell[1]))*1.5
-					if sc > bestScore {
-						bestPos, bestDir, bestScore = pos, dir, sc
-					}
-				}
-				if bestScore < -1e8 {
+				bestPos, bestDir, ok := pickBestSpot(spots, rr, w.cell, at, retreat)
+				if !ok {
 					continue
 				}
 				bcCopy := bc
@@ -419,7 +527,7 @@ func (prtsLinkedRebirthStrategy) Propose(view SearchView, emit func(Move) bool) 
 
 				// Schedule second-window continuation (supports mid-window re-entry).
 				readyAt := math.Ceil((retreat+cd+0.5)*10) / 10
-				for _, w2 := range wins {
+				for _, w2 := range primaryWins {
 					at2 := math.Ceil(w2.open*10) / 10
 					if at2 < readyAt {
 						if readyAt < w2.close-6.0 {
@@ -428,7 +536,10 @@ func (prtsLinkedRebirthStrategy) Propose(view SearchView, emit func(Move) bool) 
 							continue
 						}
 					}
-					ret2 := min(w2.close+0.5, at2+24.0)
+					ret2 := w2.close + 0.5
+					if ret2 > at2+55.0 {
+						ret2 = at2 + 55.0
+					}
 					if !cellFreeWindow(bestPos, at2, ret2) {
 						continue
 					}
@@ -444,8 +555,12 @@ func (prtsLinkedRebirthStrategy) Propose(view SearchView, emit func(Move) bool) 
 				if p.Validate() != nil {
 					continue
 				}
+				nextState := slices.Clone(sd.state)
+				if !usedOps[bc.Operator] {
+					nextState = append(nextState, bcCopy)
+				}
 				cand := tacticalCandidate{
-					state:         append(slices.Clone(sd.state), bcCopy),
+					state:         nextState,
 					plan:          p,
 					label:         fmt.Sprintf("策略双窗复合 %s@%v@%.1fs->%.1fs", bcCopy.Operator, bestPos, at, retreat),
 					allowSameCell: true,

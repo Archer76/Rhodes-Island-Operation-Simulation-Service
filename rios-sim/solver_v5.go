@@ -2645,7 +2645,9 @@ func refineWithV5LNSWithBudget(
 		return nil, 0, ""
 	}
 	best := seeds[0]
+	localBest := best
 	bestLabel := ""
+	localLabel := ""
 	totalEvals := 0
 	seenPlans := make(map[string]bool, 128)
 	for _, s := range seeds {
@@ -2689,8 +2691,12 @@ func refineWithV5LNSWithBudget(
 		curSeeds = curSeeds[:2]
 	}
 
-	const maxBreakthroughHops = 2
+	maxBreakthroughHops := 2
+	if maxLNSWallTime >= 45*time.Second {
+		maxBreakthroughHops = 4
+	}
 	breakthroughUsed := 0
+	nextUnusedSeedIdx := len(curSeeds)
 	usedBossSeeds := map[string]bool{}
 	usedBreakthroughSigs := make(map[string]bool, len(seeds)+4)
 	for _, s := range seeds {
@@ -2815,9 +2821,9 @@ func refineWithV5LNSWithBudget(
 			close(outc)
 		}()
 
-		wasLeaking := best.v != nil && best.v.Leaks > 0
-		bestFirstLeak, _ := firstLeakInfo(best.v)
-		reduction := newLNSReduction(best)
+		wasLeaking := localBest.v != nil && localBest.v.Leaks > 0
+		bestFirstLeak, _ := firstLeakInfo(localBest.v)
+		reduction := newLNSReduction(localBest)
 		eliteBatch := make([]scoredState, len(batch))
 		btIndex := len(batch)
 		hasBreakthrough := false
@@ -2841,16 +2847,17 @@ func refineWithV5LNSWithBudget(
 				continue
 			}
 			eliteBatch[r.index] = sc
-			if !finishOnly && best.v != nil && best.v.Leaks > 0 {
+			if !finishOnly && localBest.v != nil && localBest.v.Leaks > 0 {
 				candFirstLeak, _ := firstLeakInfo(sc.v)
 				delayThresh := 8.0
-				if best.v.Life > 0 {
+				if localBest.v.Life > 0 {
 					// 临门一脚（2★/1★ 仅差 1~2 漏）：推迟首漏 >=4s 或降漏（哪怕暂未获胜）也作为跳板种子
 					delayThresh = 4.0
 				}
-				isBreakthrough := sc.v.Leaks < best.v.Leaks ||
+				isBreakthrough := sc.v.Leaks < localBest.v.Leaks ||
 					(bestFirstLeak > 0 && candFirstLeak >= bestFirstLeak+delayThresh &&
-						(best.v.Life > 0 || sc.v.Leaks <= best.v.Leaks))
+						(localBest.v.Life > 0 || sc.v.Leaks <= localBest.v.Leaks)) ||
+					(localBest.v.Life == 0 && sc.v.Leaks <= localBest.v.Leaks && sc.v.Elapsed >= localBest.v.Elapsed+8.0)
 				if isBreakthrough && !usedBreakthroughSigs[lnsSeedSignature(sc)] {
 					if !hasBreakthrough ||
 						sc.v.Leaks < bestBreakthrough.v.Leaks ||
@@ -2866,8 +2873,12 @@ func refineWithV5LNSWithBudget(
 		}
 		improved := reduction.index >= 0
 		if improved {
-			best = reduction.winner
-			bestLabel = batch[reduction.index].label
+			localBest = reduction.winner
+			localLabel = batch[reduction.index].label
+			if localBest.key.better(best.key) {
+				best = localBest
+				bestLabel = localLabel
+			}
 		}
 		if starsOf(best.v) == 3 {
 			return &best, totalEvals, bestLabel
@@ -2875,33 +2886,57 @@ func refineWithV5LNSWithBudget(
 		if finishOnly {
 			break
 		}
-		curSeeds = bossEliteSeeds(best, eliteBatch, usedBossSeeds)
+		curSeeds = bossEliteSeeds(localBest, eliteBatch, usedBossSeeds)
 		if !improved && len(curSeeds) == 1 {
-			if hasBreakthrough && breakthroughUsed < maxBreakthroughHops && best.v != nil && best.v.Leaks > 0 {
+			if hasBreakthrough && breakthroughUsed < maxBreakthroughHops && localBest.v != nil && localBest.v.Leaks > 0 {
 				breakthroughUsed++
 				usedBreakthroughSigs[lnsSeedSignature(bestBreakthrough)] = true
-				nearThreeStar := best.v.Life > 0 && best.v.Leaks <= 2
+				nearThreeStar := localBest.v.Life > 0 && localBest.v.Leaks <= 2
 				if !nearThreeStar && time.Since(roundStart) >= slowRoundThreshold {
 					maxPerRound = slowPerRound
 				}
-				curSeeds = []scoredState{bestBreakthrough, best}
+				curSeeds = []scoredState{bestBreakthrough, localBest}
+				continue
+			}
+			// Independent multi-start restart on an untried Beam seed when stuck
+			// in a losing local optimum with sufficient wall-clock budget left.
+			if best.v != nil && !best.v.Won && best.v.Leaks >= 2 && nextUnusedSeedIdx < len(seeds) && time.Since(lnsStart)+15*time.Second < maxLNSWallTime {
+				altSeed := seeds[nextUnusedSeedIdx]
+				nextUnusedSeedIdx++
+				localBest = altSeed
+				localLabel = ""
+				breakthroughUsed = 0
+				curSeeds = []scoredState{altSeed}
+				maxPerRound = defaultPerRound
+				if round+4 > maxRounds && maxRounds < 18 {
+					maxRounds = min(18, round+4)
+				}
 				continue
 			}
 			break
 		}
-		finisherPending = wasLeaking && needsFinisherPass(best, st.Options.MaxLifePoint, maxOps, maxRounds-round-1, maxLNSWallTime-time.Since(lnsStart))
-		nearThreeStar := best.v != nil && best.v.Life > 0 && best.v.Leaks > 0 && best.v.Leaks <= 2
-		activeBarrage := best.v != nil && barrageProgress(best.v).waves > 0
-		bossTimeoutPush := best.v != nil && !best.v.Won && best.v.Leaks <= 2 && len(best.v.CivilianLosses) == 0 && best.v.Elapsed >= 300 && (best.v.clearableRemnants() > 0 || len(best.v.VulnerabilityWindows) > 0)
+		finisherPending = wasLeaking && needsFinisherPass(localBest, st.Options.MaxLifePoint, maxOps, maxRounds-round-1, maxLNSWallTime-time.Since(lnsStart))
+		nearThreeStar := localBest.v != nil && localBest.v.Life > 0 && localBest.v.Leaks > 0 && localBest.v.Leaks <= 2
+		activeBarrage := localBest.v != nil && barrageProgress(localBest.v).waves > 0
+		bossTimeoutPush := localBest.v != nil && !localBest.v.Won && localBest.v.Leaks <= 2 && len(localBest.v.CivilianLosses) == 0 && localBest.v.Elapsed >= 300 && (localBest.v.clearableRemnants() > 0 || len(localBest.v.VulnerabilityWindows) > 0)
 		if (nearThreeStar || activeBarrage || bossTimeoutPush) && time.Since(lnsStart)+8*time.Second < maxLNSWallTime {
 			// 临门一脚（已过关仅差 1~2 漏）、全屏弹幕护卫或 300s+ Boss 超时斩首推进：保持完整批大小并预留后续接力轮次（受墙钟上限约束）
 			maxPerRound = defaultPerRound
 			roundCap := round + 3
-			if (activeBarrage || bossTimeoutPush) && roundCap > 12 {
-				roundCap = 12
+			if (activeBarrage || bossTimeoutPush) && roundCap > 14 {
+				roundCap = 14
 			}
 			if maxRounds < roundCap {
 				maxRounds = roundCap
+			}
+		} else if improved && time.Since(lnsStart)+8*time.Second < maxLNSWallTime {
+			// 仍在持续爬坡且墙钟预算充裕时，不在硬轮次上限处腰斩改进链
+			roundCap := min(18, round+2)
+			if maxRounds < roundCap {
+				maxRounds = roundCap
+			}
+			if time.Since(roundStart) >= slowRoundThreshold {
+				maxPerRound = slowPerRound
 			}
 		} else if time.Since(roundStart) >= slowRoundThreshold {
 			maxPerRound = slowPerRound
@@ -3268,7 +3303,10 @@ func buildZeroLeakRemnantRedeployCandidates(
 		if len(primary) == 0 || target.Close == nil || *target.Close <= target.at+4 {
 			return tacticalCandidate{}, false
 		}
-		retreat := min(*target.Close+0.5, target.at+28)
+		retreat := *target.Close + 0.5
+		if retreat > target.at+45 {
+			retreat = target.at + 45
+		}
 		if retreat >= sd.v.Elapsed-10 {
 			return tacticalCandidate{}, false
 		}
