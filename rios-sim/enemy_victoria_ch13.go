@@ -351,8 +351,8 @@ func victoriaCh13ApplyOpDamage(ctx *simCtx, op *operator, raw float64, dmgType s
 	switch dmgType {
 	case "TRUE":
 		dmg = raw
-	case "ARTS":
-		dmg = resolveDamage(raw, "ARTS", 1.0, op.defense(), op.res(), op.dodgeVs("ARTS"))
+	case "ARTS", "MAGIC":
+		dmg = resolveDamage(raw, dmgType, 1.0, op.defense(), op.res(), op.dodgeVs(dmgType))
 	default:
 		dmg = resolveDamage(raw, "PHYSICAL", 1.0, op.defense(), op.res(), op.dodgeVs("PHYSICAL"))
 	}
@@ -980,7 +980,7 @@ func (victoriaCh13BattleHook) OnEnemyAttack(e *enemy, op *operator, ops []*opera
 				})
 			}
 		}
-		if !logosTrySpawnHomingSkillProjectile(ops, e, op, dest, true, "OtherAttack", "projectile_enemy_dthrow", 8.0, srcName+"→bomb", t, verdict, deliver) {
+		if !spawnEnemySkillProjectile(e.sim, e, op, dest, true, "OtherAttack", "projectile_enemy_dthrow", srcName+"→bomb", t, deliver) {
 			deliver(t, verdict)
 		}
 		return true

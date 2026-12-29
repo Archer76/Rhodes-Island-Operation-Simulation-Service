@@ -231,39 +231,25 @@ func buildAct50MechSpec(st *Stage, raw map[string]json.RawMessage, difficulty st
 	}
 
 	if raw != nil && len(raw["predefines"]) > 0 {
-		var pre struct {
-			TokenInsts []struct {
-				Position struct {
-					Row int `json:"row"`
-					Col int `json:"col"`
-				} `json:"position"`
-				Inst struct {
-					CharacterKey string `json:"characterKey"`
-				} `json:"inst"`
-			} `json:"tokenInsts"`
-			TokenCards []struct {
-				Inst struct {
-					CharacterKey string `json:"characterKey"`
-				} `json:"inst"`
-			} `json:"tokenCards"`
+		pre, err := parseChapterPredefines(raw["predefines"], st.Map.Height)
+		if err != nil {
+			return err
 		}
-		if json.Unmarshal(raw["predefines"], &pre) == nil {
-			for _, tk := range pre.TokenInsts {
-				cell := [2]int{tk.Position.Col, tk.Position.Row}
-				switch tk.Inst.CharacterKey {
-				case "trap_012_mine":
-					cfg.Mines = append(cfg.Mines, cell)
-				case "trap_097_hstone":
-					cfg.Hstones = append(cfg.Hstones, cell)
-				}
+		for _, tk := range pre.Tokens {
+			cell := tk.Cell
+			switch tk.Key {
+			case "trap_012_mine":
+				cfg.Mines = append(cfg.Mines, cell)
+			case "trap_097_hstone":
+				cfg.Hstones = append(cfg.Hstones, cell)
 			}
-			seen := map[string]bool{}
-			for _, tc := range pre.TokenCards {
-				k := tc.Inst.CharacterKey
-				if k != "" && !seen[k] {
-					seen[k] = true
-					cfg.AvailableTokens = append(cfg.AvailableTokens, k)
-				}
+		}
+		seen := map[string]bool{}
+		for _, tc := range pre.TokenCards {
+			k := tc.Inst.CharacterKey
+			if k != "" && !seen[k] {
+				seen[k] = true
+				cfg.AvailableTokens = append(cfg.AvailableTokens, k)
 			}
 		}
 	}
@@ -1150,21 +1136,12 @@ func (act50BattleHook) OnEnemyAttack(e *enemy, op *operator, ops []*operator, en
 
 	case "enemy_7054_xbsmi":
 		// 香草翼兽 SunshineFlames：双目标 1.5x 法术
-		hits := 0
-		for _, u := range ops {
-			if hits >= 2 {
-				break
-			}
-			if u == nil || !u.alive() {
-				continue
-			}
-			if math.Hypot(u.cell[0]-e.position[0], u.cell[1]-e.position[1]) <= math.Max(2.5, e.spec.AttackRange) {
-				dmg := resolveDamage(e.atk()*1.5, "MAGIC", 1.0, u.defense(), u.res(), u.dodgeVs("MAGIC"))
-				u.takeWithMeta(dmg, "MAGIC", nil, 0)
-				hits++
-			}
+		targets := chapterTargets(e, ops, math.Max(2.5, e.spec.AttackRange), t)
+		for _, u := range targets[:min(2, len(targets))] {
+			dmg := resolveDamage(e.atk()*1.5, "MAGIC", 1.0, u.defense(), u.res(), u.dodgeVs("MAGIC"))
+			u.takeWithMeta(dmg, "MAGIC", nil, 0)
 		}
-		return hits > 0
+		return len(targets) > 0
 	}
 	return false
 }
@@ -1422,18 +1399,7 @@ func (act50BattleHook) TickEnemies(ctx *simCtx, dt, t float64) {
 			if !st.RidingReady && ctx.ops != nil {
 				st.LassoCD -= dt
 				if st.LassoCD <= 0 {
-					var tgt *operator
-					bestD := 3.0 + 1e-9
-					for _, op := range *ctx.ops {
-						if op == nil || !op.alive() {
-							continue
-						}
-						d := math.Hypot(op.cell[0]-e.position[0], op.cell[1]-e.position[1])
-						if d <= bestD {
-							bestD = d
-							tgt = op
-						}
-					}
+					tgt := nearestChapterTarget(e, *ctx.ops, 3.0+1e-9, t)
 					if tgt != nil {
 						st.LassoCD = 8.0
 						dmg := resolveDamage(e.atk()*0.45, "MAGIC", 1.0, tgt.defense(), tgt.res(), tgt.dodgeVs("MAGIC"))
@@ -1669,21 +1635,12 @@ func act50TickBossZog(ctx *simCtx, e *enemy, st *act50EnemyState, dt, t float64)
 		} else if st.BossLevel >= 2 {
 			cd = 40.0
 		}
-		hits := 0
-		for _, op := range *ctx.ops {
-			if hits >= 3 {
-				break
-			}
-			if op == nil || !op.alive() {
-				continue
-			}
-			if math.Hypot(op.cell[0]-e.position[0], op.cell[1]-e.position[1]) <= 4.0 {
-				dmg := resolveDamage(e.atk(), "MAGIC", 1.0, op.defense(), op.res(), op.dodgeVs("MAGIC"))
-				op.takeWithMeta(dmg, "MAGIC", nil, 0)
-				hits++
-			}
+		targets := chapterTargets(e, *ctx.ops, 4, t)
+		for _, op := range targets[:min(3, len(targets))] {
+			dmg := resolveDamage(e.atk(), "MAGIC", 1.0, op.defense(), op.res(), op.dodgeVs("MAGIC"))
+			op.takeWithMeta(dmg, "MAGIC", nil, 0)
 		}
-		if hits > 0 {
+		if len(targets) > 0 {
 			st.BallCD = cd
 		}
 	}
@@ -1695,18 +1652,7 @@ func act50TickBossZog(ctx *simCtx, e *enemy, st *act50EnemyState, dt, t float64)
 		if st.Supercharged {
 			cd = 35.0
 		}
-		var tgt *operator
-		bestD := 5.0 + 1e-9
-		for _, op := range *ctx.ops {
-			if op == nil || !op.alive() {
-				continue
-			}
-			d := math.Hypot(op.cell[0]-e.position[0], op.cell[1]-e.position[1])
-			if d <= bestD {
-				bestD = d
-				tgt = op
-			}
-		}
+		tgt := nearestChapterTarget(e, *ctx.ops, 5.0+1e-9, t)
 		if tgt != nil {
 			st.RushCD = cd
 			dmg := resolveDamage(e.atk()*3.0, "PHYSICAL", 1.0, tgt.defense(), tgt.res(), tgt.dodgeVs("PHYSICAL"))

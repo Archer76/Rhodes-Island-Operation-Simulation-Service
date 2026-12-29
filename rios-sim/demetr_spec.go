@@ -352,7 +352,7 @@ func (demetrHandler) AdjustBoundSkill(out *OperatorOut, _ *OperatorStats, _ Depl
 				act.AttackTiming = &t
 				act.Interval = timingInterval(&t, 0)
 			} else if out.AttackInterval > 0 {
-				act.Interval = math.Max(opsMinInterval, out.AttackInterval*100.0/(100.0+r.s3Aspd))
+				act.Interval = math.Max(opsMinInterval, out.AttackInterval*100.0/clampASPD(100.0+r.s3Aspd))
 			}
 		}
 	}

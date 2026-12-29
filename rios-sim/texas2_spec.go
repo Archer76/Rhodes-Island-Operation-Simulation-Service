@@ -39,11 +39,11 @@ var texas2ClaimSpec = PluginClaimSpec{
 	},
 	SkillKeys: map[int]map[string]bool{
 		1: {
-			"atk":                                true,
-			"attack@silence":                     true,
-			"attack@texas2_s_1[dot].dot_damage":  true,
-			"attack@texas2_s_1[dot].duration":    true,
-			"attack@texas2_s_1[dot].interval":    true,
+			"atk":                               true,
+			"attack@silence":                    true,
+			"attack@texas2_s_1[dot].dot_damage": true,
+			"attack@texas2_s_1[dot].duration":   true,
+			"attack@texas2_s_1[dot].interval":   true,
 		},
 		2: {
 			"atk":              true,
@@ -72,16 +72,16 @@ type Texas2Config struct {
 
 	ModYAloneAtkPct float64 // 0.10
 
-	T1AtkPct   float64 // 0.20 (modY 0.28)
-	T1HPRatio  float64 // 1.0
-	T2ASPD     float64 // 8 (P5+ 10, modX 15/17)
-	T2DmgRes   float64 // 0.25 (P5+ 0.30, modX 0.30/0.35)
+	T1AtkPct  float64 // 0.20 (modY 0.28)
+	T1HPRatio float64 // 1.0
+	T2ASPD    float64 // 8 (P5+ 10, modX 15/17)
+	T2DmgRes  float64 // 0.25 (P5+ 0.30, modX 0.30/0.35)
 
-	S1AtkPct    float64 // 0.7
-	S1Silence   float64 // 10.0
-	S1DotDmg    float64 // 400
-	S1DotDur    float64 // 10.0
-	S1DotIntvl  float64 // 1.0
+	S1AtkPct   float64 // 0.7
+	S1Silence  float64 // 10.0
+	S1DotDmg   float64 // 400
+	S1DotDur   float64 // 10.0
+	S1DotIntvl float64 // 1.0
 
 	S2AtkPct      float64 // 0.55
 	S2AppearScale float64 // 2.4
@@ -382,7 +382,7 @@ func (texas2Handler) ModifyInterval(o *operator, cur float64) float64 {
 	if !ok || rt.Config.Elite < 2 || rt.FirstKillUsed || rt.Config.T2ASPD <= 0 {
 		return cur
 	}
-	return cur * 100.0 / math.Max(aspdMin, 100.0+rt.Config.T2ASPD)
+	return cur * 100.0 / clampASPD(100.0+rt.Config.T2ASPD)
 }
 
 // T2「德克萨斯剑术」：部署后首次击杀敌人前，受到的伤害降低 25%/30%（模组 X 30%/35%）。

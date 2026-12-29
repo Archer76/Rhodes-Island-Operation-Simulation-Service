@@ -83,21 +83,17 @@ func TestMatchSquadForStage_AndGlobalCarrySafeCorner(t *testing.T) {
 	if res.OpenerPolicy != OpenerDPSBlitz {
 		t.Fatalf("expected 1-7 OpenerDPSBlitz, got %s", res.OpenerPolicy)
 	}
-	if len(res.Operators) == 0 || res.Operators[0] != "望" {
-		t.Fatalf("expected global carry 望 selected first for 1-7 DPS blitz, got %v", res.Operators)
+	if len(res.Operators) == 0 {
+		t.Fatal("no supported picks")
 	}
-	// 验证为望 S3 注入安全角落高台位
-	injected := injectSafeCornerCandidatesForGlobalCarries(st, nil, roster, res.Operators)
-	foundWangS3 := false
-	for _, c := range injected {
-		if c.Operator == "望" && c.Skill == 3 && c.GlobalSkill == 3 && c.Dwell > 0 && st.Map.Tiles[c.Position[1]][c.Position[0]].DeployableRanged() {
-			foundWangS3 = true
-			break
+	for _, c := range injectSafeCornerCandidatesForGlobalCarries(st, nil, roster, []string{"望"}) {
+		if c.Operator == "望" {
+			t.Fatalf("finite opening treated as unrestricted: %+v", c)
 		}
 	}
-	if !foundWangS3 {
-		t.Fatalf("expected safe corner S3 candidate injected for 望, got %+v", injected)
-	}
+}
+func probeTestMap() StageMap {
+	return StageMap{Width: 1, Height: 1, Tiles: [][]Tile{{{Buildable: "ALL"}}}}
 }
 
 func TestMatcherSkillSupportProduction(t *testing.T) {
@@ -106,24 +102,29 @@ func TestMatcherSkillSupportProduction(t *testing.T) {
 		t.Skipf("gamedata unavailable: %v", err)
 	}
 	shu := core.RosterEntry{CharID: "char_2025_shu", Name: "黍", Elite: 2, Level: 90}
-	module := "uniequip_002_flower"
-	perfumer := core.RosterEntry{CharID: "char_181_flower", Name: "调香师", Elite: 2, Level: 70, Module: &module, ModuleLevel: 3}
-	if !rosterOpHasSupportedSkill(shu, 3) {
+	flowerMod := "uniequip_002_flower"
+	perfumer := core.RosterEntry{CharID: "char_181_flower", Name: "调香师", Elite: 2, Level: 70, Module: &flowerMod, ModuleLevel: 3}
+	if !rosterOpHasSupportedSkill(shu, 3, st) {
 		t.Fatal("Shu incorrectly rejected")
 	}
-	if rosterOpHasSupportedSkill(perfumer, 2) {
-		t.Fatal("unclaimed Perfumer module accepted")
+	if !rosterOpHasSupportedSkill(perfumer, 2, st) {
+		t.Fatal("claimed Perfumer Y3 module incorrectly rejected")
 	}
-	roster := &core.RosterRead{Entries: []core.RosterEntry{perfumer, shu}}
+	unclaimedMod := "uniequip_002_myrrh"
+	myrrh := core.RosterEntry{CharID: "char_117_myrrh", Name: "末药", Elite: 2, Level: 70, Module: &unclaimedMod, ModuleLevel: 3}
+	if rosterOpHasSupportedSkill(myrrh, 2, st) {
+		t.Fatal("unclaimed Myrrh module accepted")
+	}
+	roster := &core.RosterRead{Entries: []core.RosterEntry{myrrh, shu}}
 	got, err := MatchSquadForStage(st, nil, roster, SquadMatchQuery{MaxSquad: 2})
 	if err != nil || len(got.Operators) != 1 || got.Operators[0] != shu.Name {
 		t.Fatalf("operators=%v err=%v", got.Operators, err)
 	}
-	plain := perfumer
+	plain := myrrh
 	plain.Module, plain.ModuleLevel = nil, 0
-	roster.Entries = []core.RosterEntry{perfumer, plain}
+	roster.Entries = []core.RosterEntry{myrrh, plain}
 	// Use a profile that requests a medic, even when the roster has no DPS.
-	st = &Stage{LevelID: "hard_08-04", Code: "H8-4", Options: StageOptions{MaxCost: 99, InitialCost: 10, CostIncreaseTime: 1}, Spawns: []EnemySpawn{{EnemyID: "enemy_1515_bsnake", Count: 1, PreDelay: 20}}}
+	st = &Stage{Map: probeTestMap(), LevelID: "hard_08-04", Code: "H8-4", Options: StageOptions{MaxCost: 99, InitialCost: 10, CostIncreaseTime: 1}, Spawns: []EnemySpawn{{EnemyID: "enemy_1515_bsnake", Count: 1, PreDelay: 20}}}
 	got, err = MatchSquadForStage(st, nil, roster, SquadMatchQuery{MaxSquad: 1})
 	if err != nil || len(got.Operators) != 1 || got.Operators[0] != plain.Name {
 		t.Fatalf("module cache poisoned plain loadout: operators=%v err=%v", got.Operators, err)
@@ -142,11 +143,55 @@ func TestMatcherInesElite(t *testing.T) {
 	}
 }
 
+func TestSupportOperatorInjectedAndMatched(t *testing.T) {
+	st, err := LoadStage("main_01-07")
+	if err != nil {
+		t.Skipf("gamedata unavailable: %v", err)
+	}
+	base := &core.RosterRead{
+		Entries: []core.RosterEntry{{CharID: "char_2025_shu", Name: "黍", Elite: 2, Level: 90, Potential: 1}},
+		Names:   []string{"黍"},
+	}
+	in := newBuildInputs(st.LevelID, "", "")
+	withSup := ensureSupportInRoster(base, st, in, "维什戴尔")
+	if len(base.Entries) != 1 {
+		t.Fatal("base roster mutated")
+	}
+	if len(withSup.Entries) != 2 {
+		t.Fatalf("expected 2 entries with borrowed support, got %d", len(withSup.Entries))
+	}
+	sup := withSup.Entries[1]
+	if sup.Name != "维什戴尔" || sup.CharID != "char_1035_wisdel" || sup.Elite != 2 || sup.Level != 90 {
+		t.Fatalf("unexpected synthesized support entry: %+v", sup)
+	}
+	in.roster = withSup
+	got, err := MatchSquadForStage(st, in, withSup, SquadMatchQuery{MaxSquad: 1, Support: "维什戴尔"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Operators) != 2 || got.Operators[0] != "黍" || got.Operators[1] != "维什戴尔" {
+		t.Fatalf("expected own slot + support slot, got operators=%v sup=%+v slotsSup=%v",
+			got.Operators, sup, supportedRosterSlots(st, in, sup, 3))
+	}
+	if got.Picks[1].Role != "support_carry" {
+		t.Fatalf("expected support_carry role, got %q", got.Picks[1].Role)
+	}
+	// Regression check: builtin SpecBuilder handlers without BuildGapCollector (e.g., Wang, Mcnist) must remain supported.
+	for _, entry := range []core.RosterEntry{
+		{CharID: "char_2027_wang", Name: "望", Elite: 2, Level: 90, Potential: 1},
+		{CharID: "char_4230_mcnist", Name: "机械师", Elite: 2, Level: 90, Potential: 1},
+	} {
+		if !rosterOpHasSupportedSkill(entry, 3, st) {
+			t.Fatalf("builtin operator %s rejected by probeRosterSlot", entry.Name)
+		}
+	}
+}
+
 func TestMatcherLowCostBlockingVanguard(t *testing.T) {
 	if _, err := loadCharTable(); err != nil {
 		t.Skip(err)
 	}
-	st := &Stage{LevelID: "test", Options: StageOptions{MaxCost: 20}}
+	st := &Stage{Map: probeTestMap(), LevelID: "test", Options: StageOptions{MaxCost: 20}}
 	roster := &core.RosterRead{Entries: []core.RosterEntry{
 		{Name: "极境", CharID: "char_401_elysm", Elite: 2, Level: 80},
 		{Name: "桃金娘", CharID: "char_151_myrtle", Elite: 2, Level: 70},
@@ -162,7 +207,7 @@ func TestMatcherLowCostBlockerUnderCostCap(t *testing.T) {
 	if _, err := loadCharTable(); err != nil {
 		t.Skip(err)
 	}
-	st := &Stage{LevelID: "hard_12-04", Code: "H12-4", Options: StageOptions{MaxCost: 20, InitialCost: 10, CostIncreaseTime: 1}}
+	st := &Stage{Map: probeTestMap(), LevelID: "hard_12-04", Code: "H12-4", Options: StageOptions{MaxCost: 20, InitialCost: 10, CostIncreaseTime: 1}}
 	roster := &core.RosterRead{Entries: []core.RosterEntry{
 		{Name: "桃金娘", CharID: "char_151_myrtle", Elite: 2, Level: 70},
 		{Name: "风笛", CharID: "char_222_bpipe", Elite: 2, Level: 90},
@@ -192,7 +237,7 @@ func TestMatcherLowCostBlockersMultiGoalUnderCostCap(t *testing.T) {
 	st := &Stage{
 		LevelID: "test_multi_goal_cap",
 		Options: StageOptions{MaxCost: 20, InitialCost: 10, CostIncreaseTime: 1},
-		Map:     StageMap{Tiles: [][]Tile{{{Key: "tile_end"}, {Key: "tile_end"}}}},
+		Map:     StageMap{Width: 3, Height: 1, Tiles: [][]Tile{{{Key: "tile_end"}, {Key: "tile_end"}, {Buildable: "ALL"}}}},
 	}
 	roster := &core.RosterRead{Entries: []core.RosterEntry{
 		{Name: "桃金娘", CharID: "char_151_myrtle", Elite: 2, Level: 70},

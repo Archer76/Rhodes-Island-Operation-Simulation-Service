@@ -445,6 +445,7 @@ func TestAct4MainssMobs_Muwiz(t *testing.T) {
 
 			// 3. 普攻溅射半径 1.0 内我方单位
 			hook.OnEnemyAttack(mob, op1, ops, enemies, ctx.verdict, 1.0)
+			tickEnemyShots(t, ctx, ops, enemies, .25, 1.25, ctx.verdict)
 			if math.Abs(op1.hp-(10000-750)) > 1e-6 || math.Abs(op2.hp-(10000-750)) > 1e-6 {
 				t.Fatalf("expected basic attack splash 750 magic on op1 & op2, got op1=%.1f op2=%.1f", op1.hp, op2.hp)
 			}

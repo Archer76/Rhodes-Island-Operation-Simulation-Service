@@ -175,6 +175,12 @@ type ActivityDeviceSkillHook interface {
 	OnDeviceSkillUse(ctx *simCtx, cell [2]int, t float64) bool
 }
 
+// ActivityDeviceCellsProvider 汇报当前关卡规格中支持手动 SkillUse 的预置装置格坐标（供求解器零硬编码发现）。
+type ActivityDeviceCellsProvider interface {
+	ActivityBattleHook
+	InteractiveDeviceCells(spec *Spec) [][2]int
+}
+
 var (
 	registeredActivityBattleHooks []ActivityBattleHook
 
@@ -202,6 +208,7 @@ var (
 	actDeployValidators       []ActivityDeployValidator
 	actEnemyControlExitHooks  []ActivityEnemyControlExitHook
 	actDeviceSkillHooks       []ActivityDeviceSkillHook
+	actDeviceCellsProviders   []ActivityDeviceCellsProvider
 )
 
 func registerActivityBattleHook(h ActivityBattleHook) {
@@ -280,6 +287,9 @@ func registerActivityBattleHook(h ActivityBattleHook) {
 	}
 	if v, ok := h.(ActivityDeviceSkillHook); ok {
 		actDeviceSkillHooks = append(actDeviceSkillHooks, v)
+	}
+	if v, ok := h.(ActivityDeviceCellsProvider); ok {
+		actDeviceCellsProviders = append(actDeviceCellsProviders, v)
 	}
 }
 
@@ -793,4 +803,76 @@ func dispatchActivityDeviceSkillUse(ctx *simCtx, cell [2]int, t float64) bool {
 		}
 	}
 	return false
+}
+
+func discoverActivityDeviceCells(spec *Spec) [][2]int {
+	if spec == nil {
+		return nil
+	}
+	seen := map[[2]int]bool{}
+	var out [][2]int
+	for _, p := range actDeviceCellsProviders {
+		for _, c := range p.InteractiveDeviceCells(spec) {
+			if !seen[c] {
+				seen[c] = true
+				out = append(out, c)
+			}
+		}
+	}
+	return out
+}
+
+// Device readiness uses the same live DP and SP seen by OnDeviceSkillUse.
+// Record the first usable frame, including openings before any leak or death.
+type deviceRule struct{ charge, cost, first float64 }
+
+func (ctx *simCtx) observeDevices(t float64) {
+	v := ctx.verdict
+	for _, cell := range v.deviceCells {
+		if _, ok := v.deviceRules[cell]; ok {
+			continue
+		}
+		var rule deviceRule
+		rule.first = t
+		if cs, ok := getCtxActState[victoriaCtxState](ctx, mainVictoriaID); ok {
+			for _, d := range cs.Outsets {
+				if d.Cell == cell {
+					rule.charge, rule.cost = 40, 10
+					if d.SP < rule.charge {
+						rule.first = -1
+					}
+				}
+			}
+		}
+		if cs, ok := getCtxActState[act52CtxState](ctx, act52ID); ok {
+			for _, d := range cs.Synths {
+				if d.Cell == cell {
+					rule.charge, rule.cost = 5, 12
+					if d.SP < rule.charge {
+						rule.first = -1
+					}
+				}
+			}
+		}
+		if cs, ok := getCtxActState[mainReunionCtxState](ctx, mainReunionID); ok {
+			for _, d := range cs.Traps {
+				if d.Cell == cell && d.Key == "trap_002_emp" {
+					rule.cost = 10
+				}
+			}
+		}
+		if cs, ok := getCtxActState[act2MainCtxState](ctx, act2MainID); ok {
+			for _, d := range cs.WeakNodes {
+				if d.Cell == cell {
+					rule.cost = 10
+				}
+			}
+		}
+		if rule.first >= 0 && *ctx.cost >= rule.cost {
+			if v.deviceRules == nil {
+				v.deviceRules = map[[2]int]deviceRule{}
+			}
+			v.deviceRules[cell] = rule
+		}
+	}
 }

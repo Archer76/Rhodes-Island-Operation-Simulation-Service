@@ -8,6 +8,9 @@ import (
 )
 
 func TestFlwr2Production(t *testing.T) {
+	// These protection checks require damage on the attack frame.
+	restore := setTestProjectileCatalog(&ProjectileCatalog{Enemies: map[string]*UnitAttackProfile{"dummy_hitscan": {AttackKind: UnitAttackInstant}}})
+	defer restore()
 	for slot := 1; slot <= 2; slot++ {
 		for level := 0; level <= 3; level++ {
 			t.Run(fmt.Sprintf("S%d/module%d", slot, level), func(t *testing.T) {
@@ -78,7 +81,7 @@ func TestFlwr2Production(t *testing.T) {
 				spec.MaxTime = 7
 				spec.Deploys[0].AutoSkill = false
 				point := [2]float64{5, 3}
-				e := SpawnSpec{Name: "dummy", HP: 1e6, DEF: 10000, RES: 20, Interval: 1, ATK: 200, AttackRange: 5, DamageType: "PHYSICAL", ApplyWay: "RANGED", AttackTimes: 1, Legs: []LegSpec{{Kind: "walk", Points: [][2]float64{point, {5, 4}}, Length: 1}}}
+				e := SpawnSpec{EnemyID: "dummy_hitscan", Name: "dummy", HP: 1e6, DEF: 10000, RES: 20, Interval: 1, ATK: 200, AttackRange: 5, DamageType: "PHYSICAL", ApplyWay: "RANGED", AttackTimes: 1, Legs: []LegSpec{{Kind: "walk", Points: [][2]float64{point, {5, 4}}, Length: 1}}}
 				spec.Spawns = []SpawnSpec{e, e}
 				for i := range spec.Spawns {
 					spec.Spawns[i].ATK = 0

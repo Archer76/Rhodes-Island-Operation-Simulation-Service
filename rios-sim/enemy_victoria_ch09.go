@@ -170,7 +170,7 @@ func victoriaCh09PickTarget(e *enemy, ops []*operator, radius float64) *operator
 		}
 		if math.Hypot(e.position[0]-op.cell[0], e.position[1]-op.cell[1]) <= radius {
 			tl := op.tauntLevel() + op.trenchTauntDelta
-			if picked == nil || tl >= bestTaunt {
+			if picked == nil || tl > bestTaunt || (tl == bestTaunt && op.deploySeq >= picked.deploySeq) {
 				picked = op
 				bestTaunt = tl
 			}

@@ -304,8 +304,11 @@ func TestLogosModYEliteBossSPRecovery(t *testing.T) {
 func TestLogosS3ProjectileSlowAndClear(t *testing.T) {
 	chdirRepoRootForData(t)
 
+	var liveOps []*operator
+	var enemies []*enemy
+	ctx := &simCtx{ops: &liveOps, enemies: &enemies}
 	makeRanged := func(x, y float64) *enemy {
-		return &enemy{
+		return &enemy{sim: ctx,
 			spec: SpawnSpec{
 				EnemyID: "test_ranged", Name: "弩手",
 				HP: 10000, ATK: 200, DamageType: "PHYSICAL",
@@ -318,7 +321,7 @@ func TestLogosS3ProjectileSlowAndClear(t *testing.T) {
 		}
 	}
 
-	// 1. 负对照：无逻各斯 S3 时当帧立即造成伤害
+	// 1. 负对照：无逻各斯 S3 时仍有飞行时间
 	targetBase := &operator{
 		hp: 2000, cell: [2]float64{1, 2},
 		spec: OperatorSpec{Name: "重装", CharID: "char_dummy", MaxHP: 2000},
@@ -326,8 +329,13 @@ func TestLogosS3ProjectileSlowAndClear(t *testing.T) {
 	rangedBase := makeRanged(4, 2)
 	rangedBase.attackTimer = 1.0
 	enemiesAttackMode([]*operator{targetBase}, []*enemy{rangedBase}, gameLogicDT, 1.0, &Spec{FPS: 30, RangedEnemies: true}, &Verdict{}, false)
+	if targetBase.hp != 2000 {
+		t.Fatal("same-frame ranged damage")
+	}
+	liveOps = []*operator{targetBase}
+	tickEnemyShots(t, ctx, liveOps, nil, 0.375, 1.375, nil)
 	if targetBase.hp != 1800 {
-		t.Fatalf("without Logos S3, ranged attack must deal immediate 200 damage, hp=%v", targetBase.hp)
+		t.Fatalf("unimpeded shot hp=%v", targetBase.hp)
 	}
 
 	// 2. 开启 Logos S3（3-4 范围覆盖 x=0..3）：2.0 格距离以 0.4 tiles/s 飞行，2s 内不受伤，6s 后命中
@@ -345,6 +353,8 @@ func TestLogosS3ProjectileSlowAndClear(t *testing.T) {
 	rangedSlow := makeRanged(3, 2)
 	rangedSlow.attackTimer = 1.0
 	opsSlow := []*operator{logos, targetSlow}
+	logos.sim = ctx
+	liveOps = opsSlow
 	specRanged := &Spec{FPS: 30, RangedEnemies: true}
 	vSlow := &Verdict{}
 
@@ -353,21 +363,21 @@ func TestLogosS3ProjectileSlowAndClear(t *testing.T) {
 	if targetSlow.hp != 2000 {
 		t.Fatalf("projectile should not hit on spawn frame, hp=%v", targetSlow.hp)
 	}
-	if len(logos.logosState.S3Projectiles) != 1 {
-		t.Fatalf("expected 1 tracked projectile, got %d", len(logos.logosState.S3Projectiles))
+	if len(ctx.enemyProjectiles.Projectiles) != 1 {
+		t.Fatalf("expected 1 tracked projectile, got %d", len(ctx.enemyProjectiles.Projectiles))
 	}
 	rangedSlow.spec.Interval = 999 // 禁止再次出手
 
 	// 推进 2.0s（60 帧）：0.4 * 2.0 = 0.8 格 < 2.0 格，仍在飞行中
 	for f := 0; f < 60; f++ {
-		logosTick(opsSlow, []*enemy{rangedSlow}, gameLogicDT, 1.0+float64(f)*gameLogicDT, vSlow)
+		tickEnemyShots(t, ctx, opsSlow, []*enemy{rangedSlow}, gameLogicDT, 1.0+float64(f)*gameLogicDT, vSlow)
 	}
 	if targetSlow.hp != 2000 {
 		t.Fatalf("after 2s slow flight (0.8/2.0 tiles), target must still be at 2000 HP, got %v", targetSlow.hp)
 	}
 	// 再推进 4.0s（共 6.0s > 5.0s）：子弹抵达命中
 	for f := 0; f < 120; f++ {
-		logosTick(opsSlow, []*enemy{rangedSlow}, gameLogicDT, 3.0+float64(f)*gameLogicDT, vSlow)
+		tickEnemyShots(t, ctx, opsSlow, []*enemy{rangedSlow}, gameLogicDT, 3.0+float64(f)*gameLogicDT, vSlow)
 	}
 	if targetSlow.hp != 1800 {
 		t.Fatalf("after 6s (>5.0s flight), slowed projectile should land 200 dmg, hp=%v", targetSlow.hp)
@@ -381,24 +391,25 @@ func TestLogosS3ProjectileSlowAndClear(t *testing.T) {
 	rangedClear := makeRanged(3, 2)
 	rangedClear.attackTimer = 1.0
 	opsClear := []*operator{logos, targetClear}
+	liveOps = opsClear
 	vClear := &Verdict{}
 	enemiesAttackMode(opsClear, []*enemy{rangedClear}, gameLogicDT, 1.0, specRanged, vClear, false)
 	rangedClear.spec.Interval = 999
 	for f := 0; f < 30; f++ {
-		logosTick(opsClear, []*enemy{rangedClear}, gameLogicDT, 1.0+float64(f)*gameLogicDT, vClear)
+		tickEnemyShots(t, ctx, opsClear, []*enemy{rangedClear}, gameLogicDT, 1.0+float64(f)*gameLogicDT, vClear)
 	}
-	if len(logos.logosState.S3Projectiles) != 1 {
-		t.Fatalf("expected 1 projectile in flight before S3 end, got %d", len(logos.logosState.S3Projectiles))
+	if len(ctx.enemyProjectiles.Projectiles) != 1 {
+		t.Fatalf("expected 1 projectile in flight before S3 end, got %d", len(ctx.enemyProjectiles.Projectiles))
 	}
 	// S3 结束（通过 deactivate 链路）
 	deactivate(logos)
-	logosTick(opsClear, []*enemy{rangedClear}, gameLogicDT, 2.0, vClear)
-	if len(logos.logosState.S3Projectiles) != 0 {
-		t.Fatalf("expected all in-range projectiles cleared on S3 end, remaining=%d", len(logos.logosState.S3Projectiles))
+	tickEnemyShots(t, ctx, opsClear, []*enemy{rangedClear}, gameLogicDT, 2.0, vClear)
+	if len(ctx.enemyProjectiles.Projectiles) != 0 {
+		t.Fatalf("expected all in-range projectiles cleared on S3 end, remaining=%d", len(ctx.enemyProjectiles.Projectiles))
 	}
 	// 再推进 10s：目标完好无损
 	for f := 0; f < 300; f++ {
-		logosTick(opsClear, []*enemy{rangedClear}, gameLogicDT, 2.0+float64(f)*gameLogicDT, vClear)
+		tickEnemyShots(t, ctx, opsClear, []*enemy{rangedClear}, gameLogicDT, 2.0+float64(f)*gameLogicDT, vClear)
 	}
 	if targetClear.hp != 2000 {
 		t.Fatalf("cleared projectile must deal 0 damage, got hp=%v", targetClear.hp)
@@ -411,12 +422,12 @@ func TestLogosS3ProjectileSlowAndClear(t *testing.T) {
 	rangedExit.attackTimer = 1.0
 	vExit := &Verdict{}
 	enemiesAttackMode(opsClear, []*enemy{rangedExit}, gameLogicDT, 1.0, specRanged, vExit, false)
-	if len(logos.logosState.S3Projectiles) != 1 {
-		t.Fatalf("expected 1 projectile before exit, got %d", len(logos.logosState.S3Projectiles))
+	if len(ctx.enemyProjectiles.Projectiles) != 1 {
+		t.Fatalf("expected 1 projectile before exit, got %d", len(ctx.enemyProjectiles.Projectiles))
 	}
 	(logosHandler{}).OnExit(logos, 1.5, vExit)
-	if len(logos.logosState.S3Projectiles) != 0 {
-		t.Fatalf("expected projectile cleared on Logos exit, remaining=%d", len(logos.logosState.S3Projectiles))
+	if len(ctx.enemyProjectiles.Projectiles) != 0 {
+		t.Fatalf("expected projectile cleared on Logos exit, remaining=%d", len(ctx.enemyProjectiles.Projectiles))
 	}
 
 	// 5. 已飞出 S3 范围的子弹在 S3 结束时不被销毁，继续按原速命中目标
@@ -428,18 +439,19 @@ func TestLogosS3ProjectileSlowAndClear(t *testing.T) {
 		hp: 2000, cell: [2]float64{0, 2},
 		spec: OperatorSpec{Name: "后排", CharID: "char_dummy", MaxHP: 2000},
 	}
-	logosNarrow.logosState.S3Projectiles = []*logosEnemyProjectile{{
-		Pos: [2]float64{0.8, 2}, Source: makeRanged(5, 2), Target: targetOut,
-		EnemyATK: 200, DamageType: "PHYSICAL", AttackTimes: 1,
-	}}
+	logosNarrow.sim = ctx
+	liveOps = []*operator{logosNarrow, targetOut}
+	if !spawnEnemyAttack(makeRanged(0.8, 2), targetOut, liveOps, 200, 1, 1.9) {
+		t.Fatal("no shot")
+	}
 	vOut := &Verdict{}
 	clearLogosS3ProjectilesInRange(logosNarrow, logosNarrow.logosState, 2.0, vOut)
-	if len(logosNarrow.logosState.S3Projectiles) != 1 {
-		t.Fatalf("out-of-range projectile should not be cleared, remaining=%d", len(logosNarrow.logosState.S3Projectiles))
+	if len(ctx.enemyProjectiles.Projectiles) != 1 {
+		t.Fatalf("out-of-range projectile should not be cleared, remaining=%d", len(ctx.enemyProjectiles.Projectiles))
 	}
 	logosNarrow.skillActive = false
 	for f := 0; f < 10; f++ {
-		logosTick([]*operator{logosNarrow, targetOut}, nil, gameLogicDT, 2.0+float64(f)*gameLogicDT, vOut)
+		tickEnemyShots(t, ctx, []*operator{logosNarrow, targetOut}, nil, gameLogicDT, 2.0+float64(f)*gameLogicDT, vOut)
 	}
 	if targetOut.hp != 1800 {
 		t.Fatalf("out-of-range surviving projectile should hit target for 200 dmg, hp=%v", targetOut.hp)

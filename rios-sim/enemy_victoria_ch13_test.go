@@ -126,13 +126,14 @@ func TestVictoriaCh13_DthrowDelayedBombAndSummon(t *testing.T) {
 				t.Fatalf("expected zero immediate damage before 4s fuse")
 			}
 
-			// 推进 3.5s 仍未引爆
-			hook.TickEnemies(ctx, 3.5, 4.5)
+			// Two tiles at 8 tiles/s, then the four-second fuse starts.
+			tickEnemyShots(t, ctx, ops, enemies, .25, 1.25, ctx.verdict)
+			hook.TickEnemies(ctx, 3.5, 4.75)
 			if opIn.hp != 3000 {
 				t.Fatalf("expected bomb not yet exploded at 3.5s")
 			}
 			// 再推进 0.5s（共 4.0s）引爆：r=1.1 内造成 100% ATK 物理伤害
-			hook.TickEnemies(ctx, 0.5, 5.0)
+			hook.TickEnemies(ctx, 0.5, 5.25)
 			if math.Abs(opIn.hp-(3000-tc.atk)) > 1e-6 || math.Abs(opSplash.hp-(2000-tc.atk)) > 1e-6 {
 				t.Fatalf("expected %.0f splash physical damage within r=1.1, got opIn=%v opSplash=%v", tc.atk, opIn.hp, opSplash.hp)
 			}

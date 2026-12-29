@@ -22,7 +22,7 @@ func TestSolverOpeningGap(t *testing.T) {
 		}
 	}
 	run := func() []CandidateRow { return openingGap(sd, roles, idx) }
-	if got := run(); len(got) != 1 || got[0].Position != turn || got[0].Operator != "flag" {
+	if got := run(); len(got) != 2 || got[0].Position != turn || got[0].Operator != "flag" {
 		t.Fatalf("gap candidates %+v", got)
 	}
 	pool := lnsBatch{minOps: 1, maxOps: 3, limit: 1, seen: map[string]bool{}}
@@ -49,8 +49,8 @@ func TestSolverOpeningGap(t *testing.T) {
 	roles["caster"] = opRoleInfo{DeployCost: 12}
 	idx.initialCost = 20
 	idx.costIncreaseTime = 2
-	if len(run()) != 1 {
-		t.Fatal("unused initial DP lost")
+	if got := run(); len(got) != 2 || got[0].Operator != "flag" || got[0].Position != turn {
+		t.Fatal("unused initial DP lost or uncertain repair pruned")
 	}
 }
 
@@ -184,6 +184,75 @@ func TestSolverEscortReturns(t *testing.T) {
 	v.Events = append(v.Events, Event{Kind: "deploy", Who: "guard", T: 55})
 	if len(run()) != 0 {
 		t.Fatal("live operator redeployed")
+	}
+}
+
+func TestSolverEscortRetargetsStalePendingDeploys(t *testing.T) {
+	spots := []Tile{{Buildable: "MELEE"}, {Buildable: "MELEE"}, {Buildable: "MELEE"}, {Buildable: "MELEE"}}
+	st := &Stage{Map: StageMap{Width: len(spots), Height: 1, Tiles: [][]Tile{spots}}}
+	late := 125.0
+	p := core.PlayPlan{
+		Stage: "test_stale_escort",
+		Deploys: []core.DeployOrder{
+			{Operator: "tank", Position: [2]int{0, 0}, Direction: "Left", Skill: 2},
+			{Operator: "tank", Position: [2]int{1, 0}, Direction: "Left", Skill: 2, Time: &late},
+			{Operator: "fast", Position: [2]int{2, 0}, Direction: "Left", Skill: 2, Time: &late},
+		},
+	}
+	v := &Verdict{
+		Elapsed:        124.5,
+		CivilianLosses: []CivilianLoss{{Time: 118.5, Cell: [2]int{3, 0}}},
+		Events: []Event{
+			{Kind: "deploy", Who: "tank", T: 10},
+			{Kind: "death", Who: "tank", T: 30},
+			{Kind: "main_reunion_bsnake_screen_start", T: 100},
+			{Kind: "main_reunion_bsnake_screen_wave", T: 102},
+		},
+	}
+	sd := scoredState{plan: &p, v: v}
+	roles := map[string]opRoleInfo{
+		"tank": {IsMelee: true, Profession: "TANK"},
+		"fast": {IsMelee: true},
+	}
+	cd := map[string]float64{"tank": 70, "fast": 18}
+	got := escortReturns(st, sd, roles, cd, nil)
+	var sawTank, sawFast bool
+	for _, tc := range got {
+		if err := tc.plan.Validate(); err != nil {
+			t.Fatalf("retargeted escort candidate failed Validate(): %v", err)
+		}
+		var tankEarly, tankLate, fastEarly, fastLate bool
+		for _, d := range tc.plan.Deploys {
+			if d.Operator == "tank" && d.Time != nil {
+				if *d.Time < 118.5 {
+					tankEarly = true
+				} else if *d.Time == late {
+					tankLate = true
+				}
+			}
+			if d.Operator == "fast" && d.Time != nil {
+				if *d.Time < 118.5 {
+					fastEarly = true
+				} else if *d.Time == late {
+					fastLate = true
+				}
+			}
+		}
+		if tankEarly && tankLate {
+			t.Fatalf("stale tank deploy was not pruned in %s: %+v", tc.label, tc.plan.Deploys)
+		}
+		if fastEarly && fastLate {
+			t.Fatalf("stale fast deploy was not pruned in %s: %+v", tc.label, tc.plan.Deploys)
+		}
+		if tankEarly {
+			sawTank = true
+		}
+		if fastEarly {
+			sawFast = true
+		}
+	}
+	if !sawTank || !sawFast {
+		t.Fatalf("expected both retargeted tank (%v) and never-deployed fast (%v) candidates, got %d", sawTank, sawFast, len(got))
 	}
 }
 
@@ -350,7 +419,7 @@ func TestSolverInterceptCoverageStableOrder(t *testing.T) {
 	}
 	idx := &leakRouteIndex{byName: map[string][]leakEnemyRoute{"fly": {{arriveTime: 15, cellDwell: dwell, isFlying: true}}}}
 	for _, op := range []string{"a", "b"} {
-		idx.entries = append(idx.entries, opLeakCoverEntry{cand: CandidateRow{Operator: op}, coverSet: cover})
+		idx.entries = append(idx.entries, opLeakCoverEntry{cand: CandidateRow{Operator: op}, coverSet: cover, air: airModes{basic: true}})
 	}
 	seed := scoredState{v: &Verdict{Leaks: 1, LeakEvents: [][3]any{{15.0, "fly", 1}}}}
 	for i := 0; i < 32; i++ {

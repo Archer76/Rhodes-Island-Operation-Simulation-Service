@@ -293,7 +293,7 @@ func (veenHandler) ModifyInterval(o *operator, cur float64) float64 {
 	if o.skillActive {
 		base += r.baseDelta
 	}
-	return math.Max(opsMinInterval, base*100/(base*100/cur+speed))
+	return math.Max(opsMinInterval, base*100/clampASPD(base*100/cur+speed))
 }
 
 func veenStopRequested(ops []*operator) {

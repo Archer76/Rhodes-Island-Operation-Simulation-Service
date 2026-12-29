@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -19,6 +20,9 @@ import (
 // solver_v2.go：求解器 v2 一期增强（故障驱动扩展 + 先锋/早漏前置 + 多技能候选 + 多样性 Beam + 3★ 反向删人精简）。
 
 type opRoleInfo struct {
+	interceptTraining            altSkillChoice
+	CharID                       string
+	Burst                        bool
 	WaveClear                    bool
 	Block                        int
 	Profession                   string
@@ -52,34 +56,16 @@ type solverCharMeta struct {
 	Skills          []struct {
 		SkillID string `json:"skillId"`
 	} `json:"skills"`
-	Phases []struct {
-		AttributesKeyFrames []struct {
-			Data struct {
-				Cost  int `json:"cost"`
-				Block int `json:"blockCnt"`
-			} `json:"data"`
-		} `json:"attributesKeyFrames"`
-	} `json:"phases"`
 }
 
-func (m solverCharMeta) baseBlock() int {
-	if n := len(m.Phases); n > 0 {
-		frames := m.Phases[n-1].AttributesKeyFrames
-		if len(frames) > 0 {
-			return frames[len(frames)-1].Data.Block
-		}
+func rosterEconomics(e core.RosterEntry) (cost, block int) {
+	stats, err := OperatorStatsFor(rosterCalcConfig(e), "round")
+	if err != nil {
+		return 0, 0
 	}
-	return 0
-}
-
-func (m solverCharMeta) maxDeployCost() int {
-	for i := len(m.Phases) - 1; i >= 0; i-- {
-		kfs := m.Phases[i].AttributesKeyFrames
-		if len(kfs) > 0 && kfs[len(kfs)-1].Data.Cost > 0 {
-			return kfs[len(kfs)-1].Data.Cost
-		}
-	}
-	return 0
+	cost, _ = costFromStats(stats)
+	b, _ := totalOrDef(stats.Total, "blockCnt", 0)
+	return cost, int(b)
 }
 
 func isSixStarRarity(v any) bool {
@@ -109,6 +95,17 @@ func loadSolverCharMeta(table map[string]json.RawMessage, charID string) (solver
 // buildOpRoleIndex 从 character_table 读取候选干员的职业角色、地面/高台、部署费用与赋能特征，
 // 用于先锋/早漏前置与多样性 Beam。
 func buildOpRoleIndex(cands []CandidateRow) map[string]opRoleInfo {
+	return resolvedRoles(cands, nil, SolveQuery{})
+}
+
+func resolvedRoles(cands []CandidateRow, roster *core.RosterRead, q SolveQuery) map[string]opRoleInfo {
+	entries := map[string]core.RosterEntry{}
+	if roster != nil {
+		for _, e := range roster.Entries {
+			entries[e.Name] = e
+		}
+	}
+
 	out := make(map[string]opRoleInfo, len(cands))
 	chars, err := loadCharTable()
 	if err != nil {
@@ -124,17 +121,26 @@ func buildOpRoleIndex(cands []CandidateRow) map[string]opRoleInfo {
 			continue
 		}
 		prof := meta.Profession
-		piSlot, piCharge := findProjectileInterceptSkill(skillTable, meta)
+		entry, ok := entries[c.Operator]
+		if !ok {
+			entry = core.RosterEntry{Name: c.Operator, CharID: c.CharID, Level: 1, Elite: max(0, c.Skill-1)}
+		}
+		entry.CharID = c.CharID
+		cost, block := rosterEconomics(entry)
+		pi, piCharge := findProjectileInterceptSkill(skillTable, meta, entry, q)
+		piSlot := pi.Skill
 		out[c.Operator] = opRoleInfo{
+			CharID:                       c.CharID,
 			Profession:                   prof,
-			Block:                        meta.baseBlock(),
+			Block:                        block,
 			IsVanguard:                   prof == "PIONEER",
 			IsFlagBearer:                 strings.EqualFold(meta.SubProfessionID, "bearer"),
-			NoGroundBlockOnSkill:         meta.baseBlock() <= 0 || isUnstableGroundBlockerSubProf(meta.SubProfessionID),
+			NoGroundBlockOnSkill:         block <= 0 || isUnstableGroundBlockerSubProf(meta.SubProfessionID),
 			IsSupport:                    prof == "MEDIC" || prof == "SUPPORT" || prof == "TANK",
 			IsMelee:                      strings.EqualFold(meta.Position, "MELEE"),
-			DeployCost:                   meta.maxDeployCost(),
-			IsAutoSkillEnabler:           findAutoSkillEnablerSlot(skillTable, meta, 2) > 0,
+			DeployCost:                   cost,
+			IsAutoSkillEnabler:           findAutoSkillEnablerSlot(skillTable, meta, entry.Elite) > 0,
+			interceptTraining:            pi,
 			ProjectileIntercept:          piSlot > 0,
 			ProjectileInterceptSkill:     piSlot,
 			ProjectileInterceptChargeSec: piCharge,
@@ -163,41 +169,36 @@ type skillTableBrief struct {
 }
 
 // findProjectileInterceptSkill 从 skill_table 识别具备敌方弹道减速/清除能力的技能槽位与自然充能秒数。
-func findProjectileInterceptSkill(skillTable map[string]json.RawMessage, meta solverCharMeta) (int, float64) {
-	if len(skillTable) == 0 {
-		return 0, 0
-	}
+func findProjectileInterceptSkill(skillTable map[string]json.RawMessage, meta solverCharMeta, e core.RosterEntry, q SolveQuery) (altSkillChoice, float64) {
 	for i, sk := range meta.Skills {
-		if sk.SkillID == "" {
+		slot := i + 1
+		if !q.slotAllowed(e, slot) {
 			continue
 		}
-		raw, ok := skillTable[sk.SkillID]
-		if !ok || len(raw) == 0 {
-			continue
-		}
+		level, mastery, err := resolveSlotTraining(e, slot, q.Skills)
 		var brief skillTableBrief
-		if err := json.Unmarshal(raw, &brief); err != nil || len(brief.Levels) == 0 {
+		if err != nil || json.Unmarshal(skillTable[sk.SkillID], &brief) != nil || level < 1 || level > len(brief.Levels) {
 			continue
 		}
-		lvIdx := 6
-		if lvIdx >= len(brief.Levels) {
-			lvIdx = len(brief.Levels) - 1
-		}
-		lv := brief.Levels[lvIdx]
+		lv := brief.Levels[level-1]
 		desc := descriptionMarkup.ReplaceAllString(lv.Description, "")
-		if (strings.Contains(desc, "敌方子弹") || strings.Contains(desc, "投射物")) &&
-			(strings.Contains(desc, "飞行速度") || strings.Contains(desc, "清除")) {
-			charge := float64(lv.SpData.SpCost - lv.SpData.InitSp)
-			if charge < 0 {
-				charge = 0
-			}
-			return i + 1, charge
+		if (strings.Contains(desc, "敌方子弹") || strings.Contains(desc, "投射物")) && (strings.Contains(desc, "飞行速度") || strings.Contains(desc, "清除")) {
+			return altSkillChoice{Skill: slot, SkillLevel: level, Mastery: mastery}, float64(max(0, lv.SpData.SpCost-lv.SpData.InitSp))
 		}
 	}
-	return 0, 0
+	return altSkillChoice{}, 0
 }
 
-// isGlobalAutoSkillGrantor 检测某个技能是否能令其他干员的技能变为自动开启（如冻河 S2 `skchr_tocka_2`）。
+func (r opRoleInfo) equipInterceptor(d *core.DeployOrder) {
+	d.Skill = r.ProjectileInterceptSkill
+	d.AutoSkill = false
+	d.Mastery, d.MasterySet = r.interceptTraining.Mastery, true
+	d.SkillLevel = nil
+	if lv := r.interceptTraining.SkillLevel; lv > 0 {
+		d.SkillLevel = &lv
+	}
+}
+
 func isGlobalAutoSkillGrantor(skillTable map[string]json.RawMessage, skillID string) bool {
 	if skillID == "" || len(skillTable) == 0 {
 		return false
@@ -622,54 +623,64 @@ func expandMultiSkillCandidates(base []CandidateRow, q SolveQuery, roster *core.
 	}
 	offensePriority := poolHasAutoSkillEnabler(base, chars, skillTable, byName)
 
-	perOpCount := map[string]int{}
-	out := make([]CandidateRow, 0, len(base)*2)
-	extra := make([]CandidateRow, 0, len(base)/2)
+	var out []CandidateRow
 	for _, c := range base {
-		if q.Skills != nil {
-			if _, locked := q.Skills[c.Operator]; locked {
-				out = append(out, c)
+		e := byName[c.Operator]
+		e.Name, e.CharID = c.Operator, c.CharID
+		meta, ok := loadSolverCharMeta(chars, c.CharID)
+		if !ok || len(meta.Skills) == 0 {
+			out = append(out, c)
+			continue
+		}
+		preferred := selectPreferredSkillSlots(priors, skillTable, c.CharID, meta, e.Elite, offensePriority)
+		if c.Skill > 0 && !slices.Contains(preferred, c.Skill) {
+			preferred = append(preferred, c.Skill)
+		}
+		for slot := 1; slot <= min(len(meta.Skills), e.Elite+1); slot++ {
+			if !slices.Contains(preferred, slot) {
+				preferred = append(preferred, slot)
+			}
+		}
+		for _, slot := range preferred {
+			if !q.slotAllowed(e, slot) {
 				continue
 			}
-		}
-		meta, ok := loadSolverCharMeta(chars, c.CharID)
-		if !ok || len(meta.Skills) == 0 || !isSixStarRarity(meta.Rarity) {
-			out = append(out, c)
-			continue
-		}
-		var entryPtr *core.RosterEntry
-		var elite int
-		if e, hasEntry := byName[c.Operator]; hasEntry {
-			eCopy := e
-			entryPtr = &eCopy
-			elite = e.Elite
-		}
-		slots := selectPreferredSkillSlots(priors, skillTable, c.CharID, meta, elite, offensePriority)
-		if len(slots) == 0 {
-			out = append(out, c)
-			continue
-		}
-		primary := c
-		primary.Skill = slots[0]
-		primary.SkillLevel, primary.Mastery = skillTrainingForSlot(meta, slots[0], entryPtr)
-		out = append(out, primary)
-
-		if perOpCount[c.Operator] < 2 && len(slots) > 1 {
-			perOpCount[c.Operator]++
-			for _, slot := range slots[1:] {
-				cp := c
-				cp.Skill = slot
-				cp.SkillLevel, cp.Mastery = skillTrainingForSlot(meta, slot, entryPtr)
-				extra = append(extra, cp)
+			level, m, err := resolveSlotTraining(e, slot, q.Skills)
+			if err != nil {
+				continue
 			}
+			cp := c
+			cp.Skill, cp.SkillLevel, cp.Mastery = slot, level, m
+			out = append(out, cp)
 		}
 	}
-	return append(out, extra...)
+	return out
 }
 
-// rescoreCandidatesWithSkillRange 用「平 A 范围 ∪ 技能真实范围」重算候选价值，
-// 并为医疗/辅助补充可覆盖队友部署格的加权，解决大范围技能干员（银灰/初雪/维什戴尔/凯尔希）
-// 仅按平 A dwell 排序时最优站位落榜的问题。
+// Generate one trained template per eligible loadout before considering positions.
+func searchLoadouts(q SolveQuery, roster *core.RosterRead) map[string][]CandidateRow {
+	out := map[string][]CandidateRow{}
+	if roster == nil {
+		return out
+	}
+	var base []CandidateRow
+	for _, name := range q.Operators {
+		e := rosterForCandidate(CandidateRow{Operator: name}, roster)
+		if e.CharID == "" {
+			e.CharID, _ = byNameCharID(name)
+		}
+		if e.CharID == "" {
+			continue
+		}
+		slot, _, _, _ := resolveDeploymentSkill(core.DeployOrder{Operator: name}, *roster, e.CharID, nil)
+		base = append(base, CandidateRow{Operator: name, CharID: e.CharID, Skill: slot})
+	}
+	for _, c := range expandMultiSkillCandidates(base, q, roster) {
+		out[c.Operator] = append(out[c.Operator], c)
+	}
+	return out
+}
+
 func rescoreCandidatesWithSkillRange(
 	st *Stage,
 	inputs *buildInputs,
@@ -697,11 +708,10 @@ func rescoreCandidatesWithSkillRange(
 		return cands
 	}
 	index := NewArrivalIndex(arrivals)
-	rangeTbl, rerr := LoadRangeTable()
-	chars, cerr := loadCharTable()
-	skillTable, serr := LoadSkillTable()
-	if rerr != nil || cerr != nil || serr != nil {
-		return cands
+	heat := solverHeat(inputs, st, lib, arrivals)
+	var roster *core.RosterRead
+	if inputs != nil {
+		roster = inputs.roster
 	}
 	// 收集全部可部署格，供医疗/辅助计算队友覆盖加权
 	deployableSet := map[[2]int]bool{}
@@ -714,56 +724,39 @@ func rescoreCandidatesWithSkillRange(
 
 	out := make([]CandidateRow, len(cands))
 	copy(out, cands)
+	type key struct {
+		name        string
+		slot, level int
+	}
+	ranges := map[key]loadoutRanges{}
 	for i := range out {
 		c := &out[i]
-		meta, ok := loadSolverCharMeta(chars, c.CharID)
-		if !ok || c.Skill < 1 || c.Skill > len(meta.Skills) {
+		if c.GlobalSkill > 0 && c.Skill == c.GlobalSkill {
 			continue
 		}
-		sid := meta.Skills[c.Skill-1].SkillID
-		rawSkill, ok := skillTable[sid]
-		if !ok || len(rawSkill) == 0 {
+		k := key{c.Operator, c.Skill, c.SkillLevel}
+		r, ok := ranges[k]
+		if !ok {
+			r = resolvedRanges(*c, roster)
+			ranges[k] = r
+		}
+		if len(r.basic)+len(r.active) == 0 {
 			continue
 		}
-		var brief skillTableBrief
-		if err := json.Unmarshal(rawSkill, &brief); err != nil || len(brief.Levels) == 0 {
-			continue
-		}
-		skillRangeID := strings.TrimSpace(brief.Levels[0].RangeID)
-		effDwell := c.Dwell
-		unionCells := c.Cells
-		if skillRangeID != "" {
-			if rawRange, ok := rangeTbl[skillRangeID]; ok {
-				if fp, ferr := Footprint(rawRange, c.Direction, c.Position[0], c.Position[1]); ferr == nil && len(fp) > 0 {
-					seen := make(map[[2]int]bool, len(c.Cells)+len(fp))
-					merged := make([][2]int, 0, len(c.Cells)+len(fp))
-					for _, cell := range c.Cells {
-						if !seen[cell] {
-							seen[cell] = true
-							merged = append(merged, cell)
-						}
-					}
-					for _, cell := range fp {
-						p := [2]int{cell[0], cell[1]}
-						if !seen[p] {
-							seen[p] = true
-							merged = append(merged, p)
-						}
-					}
-					unionCells = merged
-					skillDwell := index.Dwell(merged, negInf(), posInf())
-					if skillDwell > effDwell {
-						effDwell = c.Dwell*0.4 + skillDwell*0.6
-					}
-				}
+		atk := 1.0
+		if c.Dwell > 0 && c.Value > 0 {
+			atk = c.Value / c.Dwell
+		} else if e := rosterForCandidate(*c, roster); e.Level > 0 {
+			if panel, err := OperatorStatsFor(rosterCalcConfig(e), "round"); err == nil {
+				atk, _ = atkOf(panel)
 			}
 		}
-
+		r.score(c, index, heat, atk)
 		// 医疗/辅助：计算范围内可照看的队友部署格数量，避免因自身输出低被排到末尾
 		allyBonus := 1.0
 		if role := roles[c.Operator]; role.IsSupport {
 			allyCount := 0
-			for _, cell := range unionCells {
+			for _, cell := range c.Cells {
 				if deployableSet[cell] && cell != c.Position {
 					allyCount++
 				}
@@ -773,11 +766,7 @@ func rescoreCandidatesWithSkillRange(
 			}
 		}
 
-		if c.Dwell > 0 {
-			atk := c.Value / c.Dwell
-			c.Dwell = effDwell
-			c.Value = effDwell * atk * allyBonus
-		}
+		c.Value *= allyBonus
 	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].Value > out[j].Value })
 	return out
@@ -792,60 +781,45 @@ type altSkillChoice struct {
 // buildAltSkillsByOp 为故障驱动换技能收集每个干员（仅六星）除当前槽之外的高价值备选技能列表。
 func buildAltSkillsByOp(cands []CandidateRow, q SolveQuery, roster *core.RosterRead) map[string][]altSkillChoice {
 	out := map[string][]altSkillChoice{}
-	chars, err := loadCharTable()
-	if err != nil {
-		return out
+	if q.loadouts == nil {
+		q.loadouts = searchLoadouts(q, roster)
 	}
-	priors := loadYituliuSkillPriors()
-	if q.directDefense {
-		priors = nil
-	}
-	skillTable, _ := LoadSkillTable()
-	byName := map[string]core.RosterEntry{}
-	if roster != nil {
-		for _, e := range roster.Entries {
-			byName[e.Name] = e
-		}
-	}
-	offensePriority := poolHasAutoSkillEnabler(cands, chars, skillTable, byName)
-	seenOp := map[string]bool{}
-	for _, c := range cands {
-		if seenOp[c.Operator] {
+	for name, rows := range q.loadouts {
+		if len(rows) < 2 {
 			continue
 		}
-		seenOp[c.Operator] = true
-		if q.Skills != nil {
-			if _, locked := q.Skills[c.Operator]; locked {
-				continue
-			}
+		for _, c := range rows {
+			out[name] = append(out[name], altSkillChoice{Skill: c.Skill, Mastery: c.Mastery, SkillLevel: c.SkillLevel})
 		}
-		meta, ok := loadSolverCharMeta(chars, c.CharID)
-		if !ok || !isSixStarRarity(meta.Rarity) {
-			continue
-		}
-		var entryPtr *core.RosterEntry
-		var elite int
-		if e, hasEntry := byName[c.Operator]; hasEntry {
-			eCopy := e
-			entryPtr = &eCopy
-			elite = e.Elite
-		}
-		slots := selectPreferredSkillSlots(priors, skillTable, c.CharID, meta, elite, offensePriority)
-		if len(slots) <= 1 {
-			continue
-		}
-		list := make([]altSkillChoice, 0, len(slots))
-		for _, s := range slots {
-			lvl, m := skillTrainingForSlot(meta, s, entryPtr)
-			list = append(list, altSkillChoice{Skill: s, Mastery: m, SkillLevel: lvl})
-		}
-		out[c.Operator] = list
 	}
 	return out
 }
 
-// skillTrainingForSlot 与 core.ResolveSkillTraining 同口径地按目标技能槽计算 (skill_level, mastery)，
-// 避免切换技能槽时残留原技能槽的 SkillLevel 导致「请求技能等级与名册实际等级冲突」。
+func (q SolveQuery) slotAllowed(entry core.RosterEntry, slot int) bool {
+	if slot < 1 || slot > entry.Elite+1 {
+		return false
+	}
+	if lock, ok := q.Skills[entry.Name]; ok && lock[0] != slot {
+		return false
+	}
+	if slots, ok := q.supported[entry.Name]; ok && !slices.Contains(slots, slot) {
+		return false
+	}
+	return true
+}
+
+func resolveSlotTraining(e core.RosterEntry, slot int, locks map[string][2]int) (int, int, error) {
+	id, _, err := selectedSkillID(e.CharID, slot)
+	if err != nil {
+		return 0, 0, err
+	}
+	d := core.DeployOrder{Operator: e.Name, Skill: slot}
+	if lock, ok := locks[e.Name]; ok {
+		d.Mastery, d.MasterySet = lock[1], true
+	}
+	return core.ResolveSkillTraining(d, &e, id)
+}
+
 func skillTrainingForSlot(meta solverCharMeta, slot int, entry *core.RosterEntry) (int, int) {
 	level, mastery := 7, 0
 	if entry != nil {
@@ -894,20 +868,8 @@ func candKey(c CandidateRow) string {
 	return fmt.Sprintf("%s@%d,%d:%s:s%d", c.Operator, c.Position[0], c.Position[1], c.Direction, c.Skill)
 }
 
-// stateOrderAwareDedupeKey 改进的去重键：保留「首位干员（决定开局费用轴）+ 其余干员(格,技能)集合」，
-// 避免把「先先锋后核心」与「先核心后先锋」误判为重复状态。
-func stateOrderAwareDedupeKey(state []CandidateRow) string {
-	if len(state) == 0 {
-		return ""
-	}
-	head := fmt.Sprintf("HEAD:%s@%d,%d:s%d|", state[0].Operator, state[0].Position[0], state[0].Position[1], state[0].Skill)
-	rest := make([]string, 0, len(state)-1)
-	for _, c := range state[1:] {
-		rest = append(rest, fmt.Sprintf("%s@%d,%d:s%d", c.Operator, c.Position[0], c.Position[1], c.Skill))
-	}
-	sort.Strings(rest)
-	return head + strings.Join(rest, ";")
-}
+// Identity includes every ordered deployment and facing.
+func stateOrderAwareDedupeKey(state []CandidateRow) string { return exactOrderSig(state) }
 
 // expandDepthStatesV2 构造本层候选状态：
 //  1. 常规尾部追加（base 候选）；

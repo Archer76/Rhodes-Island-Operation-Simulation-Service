@@ -27,11 +27,11 @@ func init() {
 }
 
 type act54MechConfig struct {
-	Enabled         bool     `json:"enabled"`
-	HasTotalAttack  bool     `json:"has_total_attack"`
-	ReplaceCells    [][2]int `json:"replace_cells,omitempty"`
-	BossLevel       int      `json:"boss_level,omitempty"`
-	RprRadiusScale  float64  `json:"rpr_radius_scale,omitempty"`
+	Enabled        bool     `json:"enabled"`
+	HasTotalAttack bool     `json:"has_total_attack"`
+	ReplaceCells   [][2]int `json:"replace_cells,omitempty"`
+	BossLevel      int      `json:"boss_level,omitempty"`
+	RprRadiusScale float64  `json:"rpr_radius_scale,omitempty"`
 }
 
 func buildAct54MechSpec(st *Stage, raw map[string]json.RawMessage, difficulty string, out *MechOut) error {
@@ -41,19 +41,14 @@ func buildAct54MechSpec(st *Stage, raw map[string]json.RawMessage, difficulty st
 	isAct54 := strings.HasPrefix(strings.ToLower(st.Code), "sr-") || strings.Contains(strings.ToLower(st.LevelID), "act54side")
 	hasTotalAttack := false
 	if raw != nil && len(raw["predefines"]) > 0 {
-		var pre struct {
-			TokenInsts []struct {
-				Inst struct {
-					CharacterKey string `json:"characterKey"`
-				} `json:"inst"`
-			} `json:"tokenInsts"`
+		pre, err := parseChapterPredefines(raw["predefines"], st.Map.Height)
+		if err != nil {
+			return err
 		}
-		if json.Unmarshal(raw["predefines"], &pre) == nil {
-			for _, tk := range pre.TokenInsts {
-				if tk.Inst.CharacterKey == "trap_335_totalattack" {
-					hasTotalAttack = true
-					isAct54 = true
-				}
+		for _, tk := range pre.Tokens {
+			if tk.Key == "trap_335_totalattack" {
+				hasTotalAttack = true
+				isAct54 = true
 			}
 		}
 	}
@@ -99,31 +94,31 @@ func buildAct54MechSpec(st *Stage, raw map[string]json.RawMessage, difficulty st
 }
 
 type act54CtxState struct {
-	Enabled         bool
-	HasTotalAttack  bool
-	ReplaceCells    map[[2]int]bool
-	BossLevel       int
-	RprRadiusScale  float64
+	Enabled        bool
+	HasTotalAttack bool
+	ReplaceCells   map[[2]int]bool
+	BossLevel      int
+	RprRadiusScale float64
 
-	PollAccum           float64
-	TotalAttackCDUntil  float64
-	TotalAttackPending  bool
-	TotalAttackSnapAt   float64
-	TotalAttackSnapped  bool
-	TotalAttackHitAt    float64
-	TotalAttackPower    float64
-	TotalAttackCount    int
+	PollAccum          float64
+	TotalAttackCDUntil float64
+	TotalAttackPending bool
+	TotalAttackSnapAt  float64
+	TotalAttackSnapped bool
+	TotalAttackHitAt   float64
+	TotalAttackPower   float64
+	TotalAttackCount   int
 }
 
 type act54EnemyState struct {
-	HasP3R      bool
-	BaseKind    string
-	Phys        int
-	Magic       int
-	Elem        int
-	WeakMax     float64
-	FallDur     float64
-	WeakAccum   float64
+	HasP3R    bool
+	BaseKind  string
+	Phys      int
+	Magic     int
+	Elem      int
+	WeakMax   float64
+	FallDur   float64
+	WeakAccum float64
 
 	// pppdp 炸膛增益
 	BackfireCD   float64

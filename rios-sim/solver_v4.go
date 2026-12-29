@@ -1,8 +1,8 @@
 package main
 
 import (
-	"encoding/json"
 	"fmt"
+	"math"
 	"sort"
 
 	"rios-sim/core"
@@ -22,7 +22,9 @@ import (
 
 // allyCoveragePool 保存所有医疗/保活位在全图合法部署格 × 四朝向上的真实覆盖格（含技能范围并集）。
 type allyCoveragePool struct {
-	entries []allyCoverageEntry
+	rejectHealing map[string]bool
+	roles         map[string]opRoleInfo
+	entries       []allyCoverageEntry
 }
 
 type allyCoverageEntry struct {
@@ -31,6 +33,93 @@ type allyCoverageEntry struct {
 	allyTiles  int // 覆盖到的全图可部署格总数
 	isMedic    bool
 	isTankHeal bool
+	skillOnly  bool
+	basicCover map[[2]int]bool
+}
+
+func (e allyCoverageEntry) canHeal() bool { return e.isMedic || e.isTankHeal || e.skillOnly }
+
+type allyDeath struct {
+	name string
+	at   float64
+}
+
+// Record the live healing geometry at exit. This preserves active skill
+// ranges, displacement and deployment identity without extrapolating timers.
+func (v *Verdict) recordHealingAtDeath(target *operator, ops []*operator, at float64) {
+	if v.healingAtDeath == nil {
+		v.healingAtDeath = map[allyDeath]map[[2]int]bool{}
+	}
+	key := allyDeath{target.spec.Name, at}
+	if !target.acceptsFriendlyHealing() {
+		v.healingAtDeath[key] = nil
+		return
+	}
+	cover := map[[2]int]bool{}
+	for _, op := range ops {
+		if op == target || !op.alive() {
+			continue
+		}
+		if !(op.spec.HealsOnSkill && op.skillActive) && !(op.spec.Heals && math.Abs(op.atkScale()-1) <= 1e-9) {
+			continue
+		}
+		for _, p := range op.targetRange() {
+			cover[p] = true
+		}
+	}
+	v.healingAtDeath[key] = cover
+}
+
+// For imported timelines without runtime snapshots, count only confirmed
+// deployments and their ordinary healing range. Never infer an active skill.
+func liveHealingCover(seed scoredState, pool *allyCoveragePool, target string, at float64) map[[2]int]bool {
+	if cover, ok := seed.v.healingAtDeath[allyDeath{target, at}]; ok {
+		return cover
+	}
+	if pool == nil || pool.rejectHealing[target] {
+		return nil
+	}
+	orders := map[string][]CandidateRow{}
+	if seed.plan != nil {
+		for _, d := range seed.plan.Deploys {
+			orders[d.Operator] = append(orders[d.Operator], CandidateRow{Operator: d.Operator, Position: d.Position, Direction: d.Direction, Skill: d.Skill})
+		}
+	} else {
+		for _, c := range seed.state {
+			orders[c.Operator] = append(orders[c.Operator], c)
+		}
+	}
+	live := map[string]CandidateRow{}
+	for _, ev := range seed.v.Events {
+		if ev.T > at {
+			continue
+		}
+		name := eventOperatorName(ev.Who)
+		switch ev.Kind {
+		case "deploy":
+			if rows := orders[name]; len(rows) > 0 {
+				live[name] = rows[0]
+				orders[name] = rows[1:]
+			}
+		case "death", "retreat":
+			delete(live, name)
+		}
+	}
+	cover := map[[2]int]bool{}
+	for _, e := range pool.entries {
+		c, ok := live[e.cand.Operator]
+		if !ok || !e.isMedic || e.skillOnly || c.Operator == target || c.Position != e.cand.Position || c.Direction != e.cand.Direction {
+			continue
+		}
+		cells := e.basicCover
+		if cells == nil {
+			cells = e.coverSet
+		}
+		for p := range cells {
+			cover[p] = true
+		}
+	}
+	return cover
 }
 
 // buildAllyCoveragePool 为候选名单中的医疗/辅助/重装干员构建全图四朝向队友覆盖池（不以敌人 dwell 剪枝）。
@@ -48,13 +137,10 @@ func buildAllyCoveragePool(
 	if err != nil {
 		return nil
 	}
-	rangeTbl, err := LoadRangeTable()
-	if err != nil {
-		return nil
+	skillTable, _ := loadSkillTableSnapshot()
+	if q.loadouts == nil {
+		q.loadouts = searchLoadouts(q, roster)
 	}
-	skillTable, _ := LoadSkillTable()
-	priors := loadYituliuSkillPriors()
-
 	byName := make(map[string]core.RosterEntry, len(roster.Entries))
 	for _, e := range roster.Entries {
 		byName[e.Name] = e
@@ -77,9 +163,11 @@ func buildAllyCoveragePool(
 		allDeployable[p] = true
 	}
 
-	offensePriority := poolHasAutoSkillEnabler(baseCands, chars, skillTable, byName)
 	dirs := []string{"Right", "Left", "Up", "Down"}
-	pool := &allyCoveragePool{}
+	pool := &allyCoveragePool{rejectHealing: map[string]bool{}}
+	if q.weighted {
+		pool.roles = roles
+	}
 
 	for _, name := range q.Operators {
 		entry, ok := byName[name]
@@ -99,21 +187,30 @@ func buildAllyCoveragePool(
 		if !ok {
 			continue
 		}
-		isMedic := meta.Profession == "MEDIC"
-		isSupport := meta.Profession == "SUPPORT"
-		isTank := meta.Profession == "TANK"
-		if !isMedic && !isSupport && !isTank {
+		entry.CharID = cid
+		stats, err := OperatorStatsFor(rosterCalcConfig(entry), "round")
+		if err != nil {
+			continue
+		}
+		if !stats.acceptsFriendlyHealing() {
+			pool.rejectHealing[name] = true
+		}
+		if !stats.Heals && !stats.HealsOnSkill {
 			continue
 		}
 		// 更新 roles（防止此前被 dwell 剪光的医疗干员不在 roles 里）
 		if roles != nil {
+			cost, block := rosterEconomics(entry)
 			roles[name] = opRoleInfo{
-				Block:              meta.baseBlock(),
+				CharID:             cid,
+				Burst:              roles[name].Burst,
+				WaveClear:          roles[name].WaveClear,
+				Block:              block,
 				Profession:         meta.Profession,
 				IsVanguard:         meta.Profession == "PIONEER",
 				IsSupport:          true,
 				IsMelee:            meta.Position == "MELEE",
-				DeployCost:         meta.maxDeployCost(),
+				DeployCost:         cost,
 				IsAutoSkillEnabler: findAutoSkillEnablerSlot(skillTable, meta, entry.Elite) > 0,
 			}
 		}
@@ -126,112 +223,78 @@ func buildAllyCoveragePool(
 		if melee {
 			spotList = meleeSpots
 		}
-		code, err := operatorRangeCode(cid, entry.Elite)
-		if err != nil {
-			continue
-		}
-		rawRange, ok := rangeTbl[code]
-		if !ok {
-			continue
-		}
-		coversSelf, _ := operatorCoversSelfCell(cid)
-		baseRel := withSelfCell(rawRange, coversSelf)
-
-		// 确定首选技能槽与精确练度
-		slot := 1
-		if sc, ok := sampleByOp[name]; ok && sc.Skill > 0 {
-			slot = sc.Skill
-		} else if len(meta.Skills) > 0 {
-			if isSixStarRarity(meta.Rarity) {
-				if slots := selectPreferredSkillSlots(priors, skillTable, cid, meta, entry.Elite, offensePriority); len(slots) > 0 {
-					slot = slots[0]
-				}
-			} else if len(meta.Skills) >= 2 && entry.Elite >= 1 {
-				slot = 2
+		for _, loadout := range q.loadouts[name] {
+			ranges := resolvedRanges(loadout, roster)
+			baseRel, skillRel := ranges.basic, ranges.active
+			slot, skillLevel, mastery := loadout.Skill, loadout.SkillLevel, loadout.Mastery
+			if !stats.Heals {
+				baseRel = nil
 			}
-		}
-		if q.Skills != nil {
-			if locked, ok := q.Skills[name]; ok && locked[0] > 0 {
-				slot = locked[0]
-			}
-		}
-		eCopy := entry
-		skillLevel, mastery := skillTrainingForSlot(meta, slot, &eCopy)
 
-		// 若技能有独立 rangeId，把技能范围与普攻范围并起来用于队友覆盖判定
-		var skillRel []Cell
-		if slot >= 1 && slot <= len(meta.Skills) {
-			sid := meta.Skills[slot-1].SkillID
-			if rawSk, ok := skillTable[sid]; ok && len(rawSk) > 0 {
-				var brief skillTableBrief
-				if json.Unmarshal(rawSk, &brief) == nil && len(brief.Levels) > 0 {
-					rid := brief.Levels[len(brief.Levels)-1].RangeID
-					if rid != "" {
-						if r, ok := rangeTbl[rid]; ok {
-							skillRel = r
+			for _, sp := range spotList {
+				pos := [2]int{sp[0], sp[1]}
+				for _, dir := range dirs {
+					fp, ferr := Footprint(baseRel, dir, pos[0], pos[1])
+					if ferr != nil {
+						continue
+					}
+					cover := make(map[[2]int]bool, len(fp)+len(skillRel))
+					cells := make([][2]int, 0, len(fp))
+					for _, c := range fp {
+						p := [2]int{c[0], c[1]}
+						if !cover[p] {
+							cover[p] = true
+							cells = append(cells, p)
 						}
 					}
-				}
-			}
-		}
-
-		for _, sp := range spotList {
-			pos := [2]int{sp[0], sp[1]}
-			for _, dir := range dirs {
-				fp, ferr := Footprint(baseRel, dir, pos[0], pos[1])
-				if ferr != nil {
-					continue
-				}
-				cover := make(map[[2]int]bool, len(fp)+len(skillRel))
-				cells := make([][2]int, 0, len(fp))
-				for _, c := range fp {
-					p := [2]int{c[0], c[1]}
-					if !cover[p] {
-						cover[p] = true
-						cells = append(cells, p)
+					basic := make(map[[2]int]bool, len(cover))
+					for cell := range cover {
+						basic[cell] = true
 					}
-				}
-				if len(skillRel) > 0 {
-					if sfp, err := Footprint(skillRel, dir, pos[0], pos[1]); err == nil {
-						for _, c := range sfp {
-							p := [2]int{c[0], c[1]}
-							if !cover[p] {
-								cover[p] = true
-								cells = append(cells, p)
+					if len(skillRel) > 0 {
+						if sfp, err := Footprint(skillRel, dir, pos[0], pos[1]); err == nil {
+							for _, c := range sfp {
+								p := [2]int{c[0], c[1]}
+								if !cover[p] {
+									cover[p] = true
+									cells = append(cells, p)
+								}
 							}
 						}
 					}
-				}
-				allyTiles := 0
-				for p := range cover {
-					if allDeployable[p] && p != pos {
-						allyTiles++
+					allyTiles := 0
+					for _, p := range cells {
+						if allDeployable[p] && p != pos {
+							allyTiles++
+						}
 					}
+					if allyTiles == 0 {
+						continue
+					}
+					pool.entries = append(pool.entries, allyCoverageEntry{
+						cand: CandidateRow{
+							Operator:   name,
+							CharID:     cid,
+							Position:   pos,
+							Direction:  dir,
+							Skill:      slot,
+							Mastery:    mastery,
+							SkillLevel: skillLevel,
+							Value:      float64(allyTiles),
+							Cells:      cells,
+						},
+						coverSet:   cover,
+						allyTiles:  allyTiles,
+						isMedic:    stats.Heals,
+						isTankHeal: stats.HealsOnSkill && meta.Profession == "TANK",
+						skillOnly:  !stats.Heals && stats.HealsOnSkill,
+						basicCover: basic,
+					})
 				}
-				if allyTiles == 0 {
-					continue
-				}
-				pool.entries = append(pool.entries, allyCoverageEntry{
-					cand: CandidateRow{
-						Operator:   name,
-						CharID:     cid,
-						Position:   pos,
-						Direction:  dir,
-						Skill:      slot,
-						Mastery:    mastery,
-						SkillLevel: skillLevel,
-						Value:      float64(allyTiles),
-						Cells:      cells,
-					},
-					coverSet:   cover,
-					allyTiles:  allyTiles,
-					isMedic:    isMedic,
-					isTankHeal: isTank,
-				})
 			}
 		}
-	}
 
+	}
 	sort.SliceStable(pool.entries, func(i, j int) bool {
 		if pool.entries[i].isMedic != pool.entries[j].isMedic {
 			return pool.entries[i].isMedic
@@ -251,7 +314,7 @@ func expandDeathDrivenHealers(
 	maxPerOp int,
 	maxTotal int,
 ) []CandidateRow {
-	if pool == nil || len(pool.entries) == 0 || seed.v == nil || seed.v.OperatorDeaths == 0 {
+	if pool == nil || len(pool.entries) == 0 || seed.v == nil || (seed.v.OperatorDeaths == 0 && (pool.roles == nil || len(seed.state) < 2)) {
 		return nil
 	}
 	if maxPerOp <= 0 {
@@ -269,22 +332,40 @@ func expandDeathDrivenHealers(
 		placedPositions = append(placedPositions, c.Position)
 	}
 	dyingPositions := map[[2]int]bool{}
+	uncovered := map[[2]int]bool{}
 	for _, ev := range seed.v.Events {
 		if ev.Kind == "death" {
-			if p, ok := posByOp[eventOperatorName(ev.Who)]; ok {
+			name := eventOperatorName(ev.Who)
+			if p, ok := posByOp[name]; ok && !pool.rejectHealing[name] {
+				cover := liveHealingCover(seed, pool, name, ev.T)
+				if cover == nil {
+					continue
+				}
+				if !cover[p] {
+					uncovered[p] = true
+				}
 				dyingPositions[p] = true
 			}
 		}
 	}
 	// 若判决记录了阵亡数但事件未含具体名字，则视全部在场干员为需保护目标
 	if len(dyingPositions) == 0 {
-		for _, p := range placedPositions {
-			dyingPositions[p] = true
+		for _, ev := range seed.v.Events {
+			if ev.Kind == "death" {
+				return nil
+			}
+		}
+		for _, c := range seed.state {
+			if !pool.rejectHealing[c.Operator] {
+				dyingPositions[c.Position] = true
+			}
 		}
 	}
 
 	type scoredHealer struct {
 		cand       CandidateRow
+		hub        float64
+		uncovered  int
 		dyingCover int
 		allyCover  int
 		allyTiles  int
@@ -292,13 +373,16 @@ func expandDeathDrivenHealers(
 	}
 	hits := make([]scoredHealer, 0, 16)
 	for _, e := range pool.entries {
-		if usedOp[e.cand.Operator] || usedPos[e.cand.Position] {
+		if !e.canHeal() || usedOp[e.cand.Operator] || usedPos[e.cand.Position] {
 			continue
 		}
-		dyingCover := 0
-		for dp := range dyingPositions {
-			if e.coverSet[dp] {
+		dyingCover, missing := 0, 0
+		for _, dp := range placedPositions {
+			if dyingPositions[dp] && e.coverSet[dp] {
 				dyingCover++
+				if uncovered[dp] {
+					missing++
+				}
 			}
 		}
 		if dyingCover == 0 {
@@ -311,7 +395,9 @@ func expandDeathDrivenHealers(
 			}
 		}
 		hits = append(hits, scoredHealer{
+			hub:        hubScore(seed, e.coverSet, pool.roles, dyingPositions),
 			cand:       e.cand,
+			uncovered:  missing,
 			dyingCover: dyingCover,
 			allyCover:  allyCover,
 			allyTiles:  e.allyTiles,
@@ -322,6 +408,12 @@ func expandDeathDrivenHealers(
 		return nil
 	}
 	sort.SliceStable(hits, func(i, j int) bool {
+		if hits[i].uncovered != hits[j].uncovered {
+			return hits[i].uncovered > hits[j].uncovered
+		}
+		if hits[i].hub != hits[j].hub {
+			return hits[i].hub > hits[j].hub
+		}
 		if hits[i].dyingCover != hits[j].dyingCover {
 			return hits[i].dyingCover > hits[j].dyingCover
 		}
@@ -383,106 +475,37 @@ func buildMultiDirFallbackPool(
 		return nil
 	}
 	index := NewArrivalIndex(arrivals)
-	chars, err := loadCharTable()
-	if err != nil {
-		return nil
+	var roster *core.RosterRead
+	if inputs != nil {
+		roster = inputs.roster
 	}
-	rangeTbl, err := LoadRangeTable()
-	if err != nil {
-		return nil
-	}
-	skillTable, _ := LoadSkillTable()
-
-	existing := make(map[string]bool, len(baseCands))
+	heat := solverHeat(inputs, st, lib, arrivals)
+	existing := map[string]bool{}
 	for _, c := range baseCands {
-		existing[fmt.Sprintf("%s@%d,%d:%s", c.Operator, c.Position[0], c.Position[1], c.Direction)] = true
+		existing[candKey(c)] = true
 	}
-
-	dirs := []string{"Left", "Down", "Up", "Right"}
 	perOp := map[string]int{}
-	out := make([]CandidateRow, 0, len(baseCands))
-
+	var out []CandidateRow
 	for _, c := range baseCands {
-		if perOp[c.Operator] >= maxAltPerOp {
+		if perOp[c.Operator] >= maxAltPerOp || c.GlobalSkill > 0 || c.Dwell <= 0 {
 			continue
 		}
-		meta, ok := loadSolverCharMeta(chars, c.CharID)
-		if !ok {
-			continue
-		}
-		// 取该干员技能范围（若有）与普攻范围
-		var skillRel []Cell
-		if c.Skill >= 1 && c.Skill <= len(meta.Skills) {
-			sid := meta.Skills[c.Skill-1].SkillID
-			if rawSk, ok := skillTable[sid]; ok && len(rawSk) > 0 {
-				var brief skillTableBrief
-				if json.Unmarshal(rawSk, &brief) == nil && len(brief.Levels) > 0 {
-					if rid := brief.Levels[len(brief.Levels)-1].RangeID; rid != "" {
-						skillRel = rangeTbl[rid]
-					}
-				}
-			}
-		}
-		code, err := operatorRangeCode(c.CharID, 2)
-		if err != nil {
-			continue
-		}
-		baseRel, ok := rangeTbl[code]
-		if !ok {
-			continue
-		}
-		coversSelf, _ := operatorCoversSelfCell(c.CharID)
-		baseRel = withSelfCell(baseRel, coversSelf)
-
-		bestDir := ""
-		bestDwell := 0.0
-		var bestCells [][2]int
-		for _, dir := range dirs {
-			if dir == c.Direction {
-				continue
-			}
-			key := fmt.Sprintf("%s@%d,%d:%s", c.Operator, c.Position[0], c.Position[1], dir)
-			if existing[key] {
-				continue
-			}
-			fp, err := Footprint(baseRel, dir, c.Position[0], c.Position[1])
-			if err != nil {
-				continue
-			}
-			seen := map[[2]int]bool{}
-			merged := make([][2]int, 0, len(fp)+len(skillRel))
-			for _, cell := range fp {
-				p := [2]int{cell[0], cell[1]}
-				if !seen[p] {
-					seen[p] = true
-					merged = append(merged, p)
-				}
-			}
-			if len(skillRel) > 0 {
-				if sfp, err := Footprint(skillRel, dir, c.Position[0], c.Position[1]); err == nil {
-					for _, cell := range sfp {
-						p := [2]int{cell[0], cell[1]}
-						if !seen[p] {
-							seen[p] = true
-							merged = append(merged, p)
-						}
-					}
-				}
-			}
-			d := index.Dwell(merged, negInf(), posInf())
-			if d > bestDwell {
-				bestDwell = d
-				bestDir = dir
-				bestCells = merged
-			}
-		}
-		if bestDir != "" && bestDwell >= c.Dwell*0.55 {
+		ranges := resolvedRanges(c, roster)
+		var best CandidateRow
+		for _, dir := range cardinalDirections {
 			alt := c
-			alt.Direction = bestDir
-			alt.Dwell = bestDwell
-			alt.Cells = bestCells
-			out = append(out, alt)
-			existing[fmt.Sprintf("%s@%d,%d:%s", alt.Operator, alt.Position[0], alt.Position[1], alt.Direction)] = true
+			alt.Direction = dir
+			if existing[candKey(alt)] {
+				continue
+			}
+			ranges.score(&alt, index, heat, c.Value/c.Dwell)
+			if alt.Dwell > best.Dwell {
+				best = alt
+			}
+		}
+		if best.Dwell >= c.Dwell*0.55 {
+			out = append(out, best)
+			existing[candKey(best)] = true
 			perOp[c.Operator]++
 		}
 	}
@@ -648,7 +671,7 @@ func expandDepthStatesWithHealers(
 	}
 
 	for _, seedWrap := range seeds {
-		if seedWrap.v == nil || seedWrap.v.OperatorDeaths == 0 {
+		if seedWrap.v == nil || (seedWrap.v.OperatorDeaths == 0 && (allyPool == nil || allyPool.roles == nil)) {
 			continue
 		}
 		seed := seedWrap.state

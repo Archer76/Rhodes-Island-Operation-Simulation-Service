@@ -364,7 +364,7 @@ func (agoat2Handler) ModifyInterval(o *operator, cur float64) float64 {
 	if !ok || rt.Config.ModYASPD <= 0 {
 		return cur
 	}
-	return cur * 100.0 / math.Max(aspdMin, 100.0+rt.Config.ModYASPD)
+	return cur * 100.0 / clampASPD(100.0+rt.Config.ModYASPD)
 }
 
 func (rt *Agoat2Runtime) applyT1HoT(ally *operator, curATK float64) {

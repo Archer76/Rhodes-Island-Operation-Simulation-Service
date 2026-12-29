@@ -280,7 +280,7 @@ func TestRadianProductionS1BarrierResDamageAndRetreatEndToEnd(t *testing.T) {
 	specDmg.MaxTime = 3.5 // 攻击间隔 1.6s -> t=1.6, 3.2 各出手 1 次
 	specDmg.Operators[0].Skill = nil
 	specDmg.Deploys[0].AutoSkill = false
-	res50HP := math.Floor(atk*0.5*1.5) // 1 击打不死，第 2 击击杀
+	res50HP := math.Floor(atk * 0.5 * 1.5) // 1 击打不死，第 2 击击杀
 	specDmg.Spawns = []SpawnSpec{
 		{
 			EnemyID: "res50", Name: "法抗靶", Time: 0.0, HP: res50HP, RES: 50, MoveSpeed: 0,
@@ -382,11 +382,11 @@ func TestRadianProductionS1BarrierResDamageAndRetreatEndToEnd(t *testing.T) {
 }
 
 // TestRadianProductionS3SluggishMagicFragileAndTokenTickEndToEnd 验证：
-// 1) S3【手牵手】生产 BuildSpecFull -> runSim：命中施加 2.0s 停顿（减速 80%）与 35% 法术脆弱；
-//    后续法术伤害按 1.35x 放大，而物理友方攻击不吃法术脆弱（负对照）；
-// 2) 已有 RadianTokenEntity 实例（戴乌 / 棱镜塔）在 radianHandler.Tick -> radian_sim_tick.go 中推进，
-//    经 resolveDamage 抗性结算、S1 屏障联动、S3 脆弱/停顿协同、正确累计 Verdict.DamageDealt 与击杀；
-// 3) retreat() 与阵亡 hurt() 均即时清理 radianState（技能态、屏障与在场召唤塔）。
+//  1. S3【手牵手】生产 BuildSpecFull -> runSim：命中施加 2.0s 停顿（减速 80%）与 35% 法术脆弱；
+//     后续法术伤害按 1.35x 放大，而物理友方攻击不吃法术脆弱（负对照）；
+//  2. 已有 RadianTokenEntity 实例（戴乌 / 棱镜塔）在 radianHandler.Tick -> radian_sim_tick.go 中推进，
+//     经 resolveDamage 抗性结算、S1 屏障联动、S3 脆弱/停顿协同、正确累计 Verdict.DamageDealt 与击杀；
+//  3. retreat() 与阵亡 hurt() 均即时清理 radianState（技能态、屏障与在场召唤塔）。
 func TestRadianProductionS3SluggishMagicFragileAndTokenTickEndToEnd(t *testing.T) {
 	spec := radianBuildSpecForTest(t, 2, 90, 5, 3, 7, map[string]int{"skchr_radian_3": 3}, 4.0)
 	opSpec := spec.Operators[0]

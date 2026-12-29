@@ -49,22 +49,13 @@ func buildAct3MainMechSpec(st *Stage, raw map[string]json.RawMessage, difficulty
 		}
 	}
 	if raw != nil && len(raw["predefines"]) > 0 {
-		var pre struct {
-			TokenInsts []struct {
-				Position struct {
-					Row int `json:"row"`
-					Col int `json:"col"`
-				} `json:"position"`
-				Inst struct {
-					CharacterKey string `json:"characterKey"`
-				} `json:"inst"`
-			} `json:"tokenInsts"`
+		pre, err := parseChapterPredefines(raw["predefines"], st.Map.Height)
+		if err != nil {
+			return err
 		}
-		if json.Unmarshal(raw["predefines"], &pre) == nil {
-			for _, tk := range pre.TokenInsts {
-				if tk.Inst.CharacterKey == "trap_271_fowstn" {
-					cfg.FowstnCells = append(cfg.FowstnCells, [2]int{tk.Position.Col, tk.Position.Row})
-				}
+		for _, tk := range pre.Tokens {
+			if tk.Key == "trap_271_fowstn" {
+				cfg.FowstnCells = append(cfg.FowstnCells, tk.Cell)
 			}
 		}
 	}
@@ -597,18 +588,8 @@ func (act3MainBattleHook) TickEnemies(ctx *simCtx, dt, t float64) {
 					st.ThrowStoneRem = st.ThrowStoneCD
 					// ThrowStone: 150% ATK 物伤 + 10s 晕眩（优先最近在场干员）
 					var tgt *operator
-					bestD := math.MaxFloat64
 					if ctx.ops != nil {
-						for _, op := range *ctx.ops {
-							if op == nil || !op.alive() {
-								continue
-							}
-							d := math.Hypot(op.cell[0]-e.position[0], op.cell[1]-e.position[1])
-							if d < bestD {
-								bestD = d
-								tgt = op
-							}
-						}
+						tgt = nearestChapterTarget(e, *ctx.ops, math.Inf(1), t)
 					}
 					if tgt != nil {
 						target := tgt
@@ -628,11 +609,7 @@ func (act3MainBattleHook) TickEnemies(ctx *simCtx, dt, t float64) {
 								st.IncreasedDmgUntil[target] = hitT + 20.0
 							}
 						}
-						var ops []*operator
-						if ctx.ops != nil {
-							ops = *ctx.ops
-						}
-						if !logosTrySpawnHomingSkillProjectile(ops, e, target, [2]float64{}, false, "ThrowStone", "projectile_enemy_mirbst_s", 5.0, e.spec.Name+"→ThrowStone", t, ctx.verdict, deliver) {
+						if !spawnEnemySkillProjectile(ctx, e, target, [2]float64{}, false, "ThrowStone", "projectile_enemy_mirbst_s", e.spec.Name+"→ThrowStone", t, deliver) {
 							deliver(t, ctx.verdict)
 						}
 					}
@@ -656,16 +633,8 @@ func (act3MainBattleHook) TickEnemies(ctx *simCtx, dt, t float64) {
 					st.RangeAtkRem = st.RangeAtkCD
 					center := e.position
 					if ctx.ops != nil {
-						bestD := math.MaxFloat64
-						for _, op := range *ctx.ops {
-							if op == nil || !op.alive() {
-								continue
-							}
-							d := math.Hypot(op.cell[0]-e.position[0], op.cell[1]-e.position[1])
-							if d < bestD {
-								bestD = d
-								center = op.cell
-							}
+						if target := nearestChapterTarget(e, *ctx.ops, math.Inf(1), t); target != nil {
+							center = target.cell
 						}
 					}
 					dest := center
@@ -687,11 +656,7 @@ func (act3MainBattleHook) TickEnemies(ctx *simCtx, dt, t float64) {
 							}
 						}
 					}
-					var ops []*operator
-					if ctx.ops != nil {
-						ops = *ctx.ops
-					}
-					if !logosTrySpawnHomingSkillProjectile(ops, e, nil, dest, true, "PowerAttack", "projectile_enemy_folchr_power", 8.0, e.spec.Name+"→PowerAttack", t, ctx.verdict, deliver) {
+					if !spawnEnemySkillProjectile(ctx, e, nil, dest, true, "PowerAttack", "projectile_enemy_folchr_power", e.spec.Name+"→PowerAttack", t, deliver) {
 						deliver(t, ctx.verdict)
 					}
 				}

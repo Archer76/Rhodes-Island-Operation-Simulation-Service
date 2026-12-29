@@ -15,7 +15,7 @@ func openingGap(sd scoredState, roles map[string]opRoleInfo, idx *leakRouteIndex
 		return nil
 	}
 	path := sd.v.LeakPaths[0]
-	if path.IsFlying || len(path.Visits) < 2 || idx.costIncreaseTime <= 0 {
+	if path.IsFlying || len(path.Visits) < 2 {
 		return nil
 	}
 	deployed := extractVerdictFacts(sd.v).deployTime
@@ -36,6 +36,11 @@ func openingGap(sd scoredState, roles map[string]opRoleInfo, idx *leakRouteIndex
 	spare := 0.0
 	if cost := roles[sd.state[0].Operator].DeployCost; first == 0 && cost > 0 {
 		spare = max(0, idx.initialCost-float64(cost))
+	}
+	step := idx.costIncreaseTime
+	if len(sd.v.stints) > 0 {
+		spare = idx.availableDP(sd.v, first)
+		step = sd.v.dpStep
 	}
 	type choice struct {
 		row   CandidateRow
@@ -63,13 +68,10 @@ func openingGap(sd scoredState, roles map[string]opRoleInfo, idx *leakRouteIndex
 		} else if occupied[c.Position] {
 			continue
 		}
-		if idx.initialMaxCost > 0 && float64(r.DeployCost) > idx.initialMaxCost {
+		if len(sd.v.stints) == 0 && idx.initialMaxCost > 0 && float64(r.DeployCost) > idx.initialMaxCost {
 			continue
 		}
-		eta := first + max(0, float64(r.DeployCost)-spare)*idx.costIncreaseTime
-		if eta >= path.Time {
-			continue
-		}
+		eta := first + max(0, float64(r.DeployCost)-spare)*step
 		for i, u := range path.Visits {
 			if u.Cell != c.Position {
 				continue
@@ -78,11 +80,12 @@ func openingGap(sd scoredState, roles map[string]opRoleInfo, idx *leakRouteIndex
 			if i+1 < len(path.Visits) {
 				end = path.Visits[i+1].At
 			}
-			// Base costs omit potential reductions. Allow one cell of slack.
-			if end+(end-u.At) < eta {
-				continue
+			// Rank plausible arrivals first, retain uncertain ones for replay.
+			delta := end - eta
+			if delta < 0 {
+				delta = path.Time - delta
 			}
-			candidates = append(candidates, choice{c, end - eta})
+			candidates = append(candidates, choice{c, delta})
 			break
 		}
 	}
@@ -413,7 +416,7 @@ func hiddenCrossings(st *Stage, sd scoredState, roles map[string]opRoleInfo, ski
 		for _, e := range idx.entries {
 			c := e.cand
 			r := roles[c.Operator]
-			if c.Position != u.Cell || used[c.Operator] || !r.IsMelee || !r.IsVanguard || r.Block <= 0 || r.DeployCost <= 0 || (idx.initialMaxCost > 0 && float64(r.DeployCost) > idx.initialMaxCost) {
+			if c.Position != u.Cell || used[c.Operator] || !r.IsMelee || !r.IsVanguard || r.Block <= 0 || r.DeployCost <= 0 {
 				continue
 			}
 			// One DP tick allows for cost reductions from potential.

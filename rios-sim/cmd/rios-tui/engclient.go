@@ -52,15 +52,31 @@ func (b *bridgeClient) call(cmd string, id int, extra map[string]any, timeout ti
 	return b.inner.Call(context.Background(), cmd, id, extra, timeout)
 }
 
-func checkUpdates() (*updateInfo, error)        { return bootstrap.NewService().CheckUpdates(context.Background()) }
-func updateActions(u *updateInfo) []string      { return bootstrap.UpdateActions(u) }
-func ensureLevelFile(level string) (bool, int, error) { return catalog.NewService().EnsureLevelFile(context.Background(), level) }
+func checkUpdates() (*updateInfo, error) {
+	return bootstrap.NewService().CheckUpdates(context.Background())
+}
+func updateActions(u *updateInfo) []string { return bootstrap.UpdateActions(u) }
+func ensureLevelFile(level string) (bool, int, error) {
+	return catalog.NewService().EnsureLevelFile(context.Background(), level)
+}
 
-func fetchRoster() (*rosterData, error)       { return account.NewService().FetchRoster(context.Background()) }
-func fetchPing() (*pingData, error)           { return account.NewService().Ping(context.Background()) }
-func fetchAccounts() (*accountsData, error)   { return account.NewService().ListAccounts(context.Background()) }
-func pollLogin() (*loginPollData, error)      { return account.NewService().LoginPollOnce(context.Background()) }
-func activateAccount(uid string) error        { return account.NewService().Activate(context.Background(), uid) }
-func logoutAccount() error                    { return account.NewService().Logout(context.Background()) }
-func fillAccounts() (*fillResult, error)      { return account.NewService().FillAccounts(context.Background()) }
-func fetchLoginStart() (*loginStartData, error) { return account.NewService().LoginStartOnce(context.Background()) }
+func fetchRoster() (*rosterData, error) {
+	return account.NewService().FetchRoster(context.Background())
+}
+func fetchPing() (*pingData, error) { return account.NewService().Ping(context.Background()) }
+func fetchAccounts() (*accountsData, error) {
+	return account.NewService().ListAccounts(context.Background())
+}
+func pollLogin() (*loginPollData, error) {
+	return account.NewService().LoginPollOnce(context.Background())
+}
+func activateAccount(uid string) error {
+	return account.NewService().Activate(context.Background(), uid)
+}
+func logoutAccount() error { return account.NewService().Logout(context.Background()) }
+func fillAccounts() (*fillResult, error) {
+	return account.NewService().FillAccounts(context.Background())
+}
+func fetchLoginStart() (*loginStartData, error) {
+	return account.NewService().LoginStartOnce(context.Background())
+}

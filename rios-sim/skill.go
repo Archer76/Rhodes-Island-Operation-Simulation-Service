@@ -448,20 +448,43 @@ func spOnHit(op *operator, dealt float64) {
 	op.sp = op.spClock.AddNumeric(op.sp, sk.Increment, sk.SPCost)
 }
 
-// useSkill 手动开技能的一次请求：时刻到了，找**站在这一格上的、活着的**干员
-// 记一笔请求（`sim.use_skill` → `_alive_op_at(position)`）。
-//
-// 找不到人（已阵亡 / 没部署 / 那格上站的不是它）就什么也不发生——
-// 请求不是命令，能不能开还要看那一刻的技力（在 `skillTick` 里判）。
-func useSkill(ops []*operator, cell [2]int) {
-	for _, op := range ops {
-		if !op.alive() {
+// Only legacy cell-only specs try a device before looking for an operator.
+// A failed typed action is consumed once and never retargeted or queued.
+func (ctx *simCtx) requestSkill(u SkillUseSpec, t float64) bool {
+	switch u.Kind {
+	case "device":
+		return u.Operator == "" && u.DeployIndex == nil && dispatchActivityDeviceSkillUse(ctx, u.Cell, t)
+	case "operator":
+		if u.Operator == "" || u.DeployIndex == nil || *u.DeployIndex < 0 {
+			return false
+		}
+	case "":
+		if u.Operator != "" || u.DeployIndex != nil {
+			return false
+		}
+		if dispatchActivityDeviceSkillUse(ctx, u.Cell, t) {
+			return true
+		}
+	default:
+		return false
+	}
+	matched := false
+	for _, op := range *ctx.ops {
+		if op == nil || !op.alive() {
 			continue
 		}
-		if int(op.cell[0]) == cell[0] && int(op.cell[1]) == cell[1] {
+		if u.Kind == "operator" && (op.deploymentRow == 0 || op.deploymentRow-1 != *u.DeployIndex || (op.spec.Name != u.Operator && op.spec.CharID != u.Operator)) {
+			continue
+		}
+		if int(op.cell[0]) == u.Cell[0] && int(op.cell[1]) == u.Cell[1] {
 			op.skillReq = true
+			matched = true
 		}
 	}
+	if matched {
+		veenStopRequested(*ctx.ops)
+	}
+	return matched
 }
 
 // ---------------------------------------------------------------- 跟踪
@@ -628,6 +651,9 @@ func (o *operator) tauntLevel() float64 {
 
 // Only skill and handler overrides enter resolveDamage. Talent dodge rolls in takeWithMeta.
 func (o *operator) dodgeVs(damageType string) float64 {
+	if damageType == "ARTS" {
+		damageType = "MAGIC"
+	}
 	if dv, ok := operatorHandlerFor(o.spec.CharID).(DodgeOverride); ok {
 		if d, hit := dv.DodgeVs(o, damageType); hit {
 			return d
@@ -689,7 +715,7 @@ func (o *operator) interval() float64 {
 			interval = bm.ModifyBaseAttackTime(o, interval)
 		}
 		if extraAspd != 0 {
-			interval *= 100 / math.Max(aspdMin, 100+extraAspd)
+			interval *= 100 / clampASPD(100+extraAspd)
 		}
 	}
 	if im, ok := operatorHandlerFor(o.spec.CharID).(IntervalModifier); ok {

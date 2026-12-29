@@ -56,11 +56,10 @@ func TestValidateAllowsRedeploy(t *testing.T) {
 	}
 }
 
-// TestValidateRefusesSameTile 同格重叠**仍拒**——正反两侧都要看：
+// TestValidateRefusesSameTile 同格校验边界：
 //
-//	· 两个**不同**干员挤同一格 ⇒ 拒（这一条是原版就有的）；
-//	· 同一干员**撤了再上同一格** ⇒ **也拒**（副作用，具名登记：要放开得先在模拟器
-//	  里加一条具名占格拒收，现在两侧都不校验占格）。
+//	· 两个不同干员无 time 且无撤退地挤在同一格 ⇒ 静态拒收；
+//	· 带撤退或显式 time 的跨时间同格复用（同干员原格再上 / 不同干员接力同格）⇒ 放行至模拟器运行期占格校验。
 func TestValidateRefusesSameTile(t *testing.T) {
 	diff := PlayPlan{Stage: "main_01-07", Deploys: []DeployOrder{
 		deployAt("甲", [2]int{1, 1}),
@@ -68,16 +67,23 @@ func TestValidateRefusesSameTile(t *testing.T) {
 	}}
 	err := diff.Validate()
 	if err == nil || !strings.Contains(err.Error(), "两个干员挤在同一格") {
-		t.Errorf("两个干员同格：err = %v，应当拒「两个干员挤在同一格」", err)
+		t.Errorf("两个干员无时间同格：err = %v，应当拒「两个干员挤在同一格」", err)
 	}
 	same := PlayPlan{Stage: "main_01-07", Deploys: []DeployOrder{
 		deployAt("砾", [2]int{1, 1}),
 		deployAt("砾", [2]int{1, 1}),
 	}}
 	same.Retreats = []RetreatOrder{{Operator: "砾", Time: 30}}
-	err = same.Validate()
-	if err == nil || !strings.Contains(err.Error(), "两个干员挤在同一格") {
-		t.Errorf("同一人同格再上：err = %v，应当仍拒（占格无人校验）", err)
+	if err := same.Validate(); err != nil {
+		t.Errorf("同一人撤退后同格再上应当放行给模拟器运行期校验，got err = %v", err)
+	}
+	t60 := 60.0
+	relay := PlayPlan{Stage: "main_01-07", Deploys: []DeployOrder{
+		deployAt("甲", [2]int{1, 1}),
+		{Operator: "乙", Position: [2]int{1, 1}, Direction: "Right", Skill: 0, Time: &t60},
+	}}
+	if err := relay.Validate(); err != nil {
+		t.Errorf("带显式 time 的跨时间同格接力应当放行给模拟器运行期校验，got err = %v", err)
 	}
 }
 

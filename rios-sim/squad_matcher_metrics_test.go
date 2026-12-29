@@ -133,36 +133,13 @@ func TestEstimateGroundSelfDurability_ShieldHealAndTankVsFragile(t *testing.T) {
 	}
 	// Pure DEF/dodge protector (Hoshiguma-like).
 	protectorMeta := makeMatcherTestChar(3800, 490, 780, 0, 1.2, "protector", "sk_def_buff")
-	protectorMeta.Talents = []struct {
-		Candidates []struct {
-			UnlockCondition struct {
-				Phase any `json:"phase"`
-				Level int `json:"level"`
-			} `json:"unlockCondition"`
-			Description string `json:"description"`
-			Blackboard  []struct {
-				Key   string  `json:"key"`
-				Value float64 `json:"value"`
-			} `json:"blackboard"`
-		} `json:"candidates"`
-	}{{
-		Candidates: []struct {
-			UnlockCondition struct {
-				Phase any `json:"phase"`
-				Level int `json:"level"`
-			} `json:"unlockCondition"`
-			Description string `json:"description"`
-			Blackboard  []struct {
-				Key   string  `json:"key"`
-				Value float64 `json:"value"`
-			} `json:"blackboard"`
-		}{{
-			Description: "获得25%的物理和法术抵挡",
-			Blackboard: []struct {
-				Key   string  `json:"key"`
-				Value float64 `json:"value"`
-			}{{Key: "prob", Value: 0.25}},
-		}},
+	protectorMeta.Talents = []matcherTalent{{Candidates: []matcherTalentRank{{
+		Description: "获得25%的物理和法术抵挡",
+		Blackboard: []struct {
+			Key   string  `json:"key"`
+			Value float64 `json:"value"`
+		}{{Key: "prob", Value: 0.25}},
+	}},
 	}}
 	protector := scoredRosterOp{
 		entry: core.RosterEntry{Name: "protector_tank", Elite: 2, Level: 60},
@@ -173,36 +150,13 @@ func TestEstimateGroundSelfDurability_ShieldHealAndTankVsFragile(t *testing.T) {
 
 	// Juggernaut with periodic shield + 20% HP heal on break (Mudrock-like).
 	juggMeta := makeMatcherTestChar(4000, 820, 620, 10, 1.6, "unyield", "")
-	juggMeta.Talents = []struct {
-		Candidates []struct {
-			UnlockCondition struct {
-				Phase any `json:"phase"`
-				Level int `json:"level"`
-			} `json:"unlockCondition"`
-			Description string `json:"description"`
-			Blackboard  []struct {
-				Key   string  `json:"key"`
-				Value float64 `json:"value"`
-			} `json:"blackboard"`
-		} `json:"candidates"`
-	}{{
-		Candidates: []struct {
-			UnlockCondition struct {
-				Phase any `json:"phase"`
-				Level int `json:"level"`
-			} `json:"unlockCondition"`
-			Description string `json:"description"`
-			Blackboard  []struct {
-				Key   string  `json:"key"`
-				Value float64 `json:"value"`
-			} `json:"blackboard"`
-		}{{
-			Description: "每隔9秒获得一层护盾，抵挡一次伤害，护盾被打破时恢复20%最大生命",
-			Blackboard: []struct {
-				Key   string  `json:"key"`
-				Value float64 `json:"value"`
-			}{{Key: "interval", Value: 9.0}, {Key: "hp_ratio", Value: 0.20}},
-		}},
+	juggMeta.Talents = []matcherTalent{{Candidates: []matcherTalentRank{{
+		Description: "每隔9秒获得一层护盾，抵挡一次伤害，护盾被打破时恢复20%最大生命",
+		Blackboard: []struct {
+			Key   string  `json:"key"`
+			Value float64 `json:"value"`
+		}{{Key: "interval", Value: 9.0}, {Key: "hp_ratio", Value: 0.20}},
+	}},
 	}}
 	jugg := scoredRosterOp{
 		entry: core.RosterEntry{Name: "jugg_tank", Elite: 2, Level: 60},

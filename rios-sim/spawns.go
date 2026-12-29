@@ -127,12 +127,11 @@ func parseLocalEnemyDefs(raw map[string]json.RawMessage) ([]localEnemyDef, error
 	return out, nil
 }
 
-// localEnemies 复刻 `Stage.local_enemies`（`stage.py:690`）：只有 `useDb is False`
-// 且 id 非空的那几条（`is False` 是**精确判等**，缺键不算）。
+// Both DB entries and local prefab aliases can carry stage overrides.
 func localEnemies(defs []localEnemyDef) map[string]map[string]json.RawMessage {
 	out := map[string]map[string]json.RawMessage{}
 	for _, d := range defs {
-		if d.isLocal() {
+		if len(d.Overwritten) > 0 {
 			out[d.ID] = d.Overwritten
 		}
 	}
@@ -380,6 +379,7 @@ type enemyView struct {
 	EpResistance       float64
 	MoveSpeed          float64
 	AttackInterval     float64
+	AttackSpeed        *float64
 	LifeCost           int
 	KillCost           int
 	TauntLevel         float64
@@ -488,6 +488,7 @@ func viewOf(es *EnemyStats, enemyID string, level int, legs []RouteLeg,
 	v.EpResistance = deref(es.EpResistance)
 	v.MoveSpeed = derefNone(es.MoveSpeed, 1.0)
 	v.AttackInterval = derefOr(es.BaseAttackTime, 1.0)
+	v.AttackSpeed = es.AttackSpeed
 	if es.LifePointReduce != nil {
 		v.LifeCost = int(*es.LifePointReduce)
 	} else {
@@ -683,6 +684,9 @@ func unitSpecOf(v *enemyView, t float64, reborn []map[string]any) map[string]any
 		"pm2_invincible":  v.Pm2Invincible,
 
 		"legs": legsSpec(v.Legs),
+	}
+	if v.AttackSpeed != nil && *v.AttackSpeed != 100 {
+		out["attack_speed"] = *v.AttackSpeed
 	}
 	if v.LevelType != "" {
 		out["level_type"] = v.LevelType
@@ -1093,23 +1097,14 @@ func computeSpawnsOf(level, path, difficulty string, p3rArmed bool, inputs *buil
 	return out, nil
 }
 
-// enemyStatsFor 复刻 `enemy_stats`（`frontend/enemy_stats.py:37-55`）。
-//
-// 库里取不到时走**关卡本地定义** ＋ `with_overwrite`；两边都没有就照原样
-// 把错误抛出去——静默返回一个空数值会让召唤链「看起来跑了、其实什么都没算」。
+// Apply the stage override before difficulty multipliers and derived mechanics.
 func enemyStatsFor(lib *EnemyLibrary, locals map[string]map[string]json.RawMessage,
 	id string, level int, cnt *spawnCounter) (*EnemyStats, error) {
 	cnt.scan("enemy_lookup")
-	st, err := lib.At(id, level)
-	if err == nil {
-		return st, nil
+	if len(locals[id]) > 0 {
+		cnt.hit("local_override")
 	}
-	local, ok := locals[id]
-	if !ok {
-		return nil, err
-	}
-	cnt.hit("local_override")
-	return lib.WithOverwrite(id, level, local)
+	return lib.stageStats(id, level, locals[id])
 }
 
 // markSpec 复刻 `_spawn_spec` 里造天标那一段（`spec.py:932-948`）。

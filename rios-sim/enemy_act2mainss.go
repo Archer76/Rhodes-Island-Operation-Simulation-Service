@@ -44,22 +44,14 @@ func buildAct2MainMechSpec(st *Stage, raw map[string]json.RawMessage, difficulty
 		PrtsTimeout: 420.0,
 	}
 	if raw != nil && len(raw["predefines"]) > 0 {
-		var pre struct {
-			TokenInsts []struct {
-				Position struct {
-					Row int `json:"row"`
-					Col int `json:"col"`
-				} `json:"position"`
-				Inst struct {
-					CharacterKey string `json:"characterKey"`
-				} `json:"inst"`
-			} `json:"tokenInsts"`
+		pre, err := parseChapterPredefines(raw["predefines"], st.Map.Height)
+		if err != nil {
+			return err
 		}
-		if json.Unmarshal(raw["predefines"], &pre) == nil {
-			for _, tk := range pre.TokenInsts {
-				if tk.Inst.CharacterKey == "trap_227_mpweak" {
-					cfg.WeakNodes = append(cfg.WeakNodes, [2]int{tk.Position.Col, tk.Position.Row})
-				}
+
+		for _, tk := range pre.Tokens {
+			if tk.Key == "trap_227_mpweak" {
+				cfg.WeakNodes = append(cfg.WeakNodes, tk.Cell)
 			}
 		}
 	}
@@ -202,6 +194,23 @@ func (act2MainBattleHook) OnEnemyInit(e *enemy) {
 	}
 }
 
+func (act2MainBattleHook) InteractiveDeviceCells(spec *Spec) [][2]int {
+	if spec == nil || spec.MechConfig == nil {
+		return nil
+	}
+	raw, ok := spec.MechConfig[act2MainID]
+	if !ok {
+		return nil
+	}
+	var cfg act2MainMechConfig
+	if err := json.Unmarshal(raw, &cfg); err != nil || !cfg.Enabled || len(cfg.WeakNodes) == 0 {
+		return nil
+	}
+	out := make([][2]int, len(cfg.WeakNodes))
+	copy(out, cfg.WeakNodes)
+	return out
+}
+
 func (act2MainBattleHook) OnDeviceSkillUse(ctx *simCtx, cell [2]int, t float64) bool {
 	cs, ok := getCtxActState[act2MainCtxState](ctx, act2MainID)
 	if !ok || !cs.Enabled || ctx.cost == nil {
@@ -276,13 +285,20 @@ func (act2MainBattleHook) OnEnemyAttack(e *enemy, op *operator, ops []*operator,
 			return true
 		}
 		if st.Hovering {
-			// 浮空态：同时攻击至多 2 名目标
+			// 浮空态：同时攻击攻击半径内至多 2 名目标（重生前 3.5，重生后 4.5）
+			flyRadius := 3.5
+			if st.RebornCount > 0 {
+				flyRadius = 4.5
+			}
 			targets := []*operator{op}
 			for _, cand := range ops {
 				if len(targets) >= 2 {
 					break
 				}
 				if cand == nil || !cand.alive() || cand == op {
+					continue
+				}
+				if math.Hypot(cand.cell[0]-e.position[0], cand.cell[1]-e.position[1]) > flyRadius {
 					continue
 				}
 				targets = append(targets, cand)
@@ -393,10 +409,11 @@ func (act2MainBattleHook) OnEnemyDamagedTyped(e *enemy, dealt float64, dmgType s
 			st.PrtsSP += 1.0
 		}
 	case "mpprme":
-		// 浮空态损失 30% 最大生命提前坠地
+		// 浮空态损失 30% 最大生命提前坠地（同时终止链式反应光线）
 		if st.Hovering && e.spec.HP > 0 && st.HoverStartHP-e.hp >= e.spec.HP*0.30 {
 			st.Hovering = false
 			st.HoverRem = 0
+			st.RayActiveRem = 0
 			e.spec.IsFlying = false
 			e.spec.Interval = st.BaseInterval
 		}
@@ -577,18 +594,8 @@ func (act2MainBattleHook) TickEnemies(ctx *simCtx, dt, t float64) {
 			if st.FireBallRem <= 0 {
 				st.FireBallRem = st.FireBallCD
 				var center *operator
-				bestD := math.MaxFloat64
 				if ctx.ops != nil {
-					for _, op := range *ctx.ops {
-						if op == nil || !op.alive() {
-							continue
-						}
-						d := math.Hypot(op.cell[0]-e.position[0], op.cell[1]-e.position[1])
-						if d < bestD {
-							bestD = d
-							center = op
-						}
-					}
+					center = nearestChapterTarget(e, *ctx.ops, math.Inf(1), t)
 				}
 				if center != nil {
 					dest := center.cell
@@ -612,37 +619,85 @@ func (act2MainBattleHook) TickEnemies(ctx *simCtx, dt, t float64) {
 							}
 						}
 					}
-					if !logosTrySpawnHomingSkillProjectile(*ctx.ops, e, center, dest, true, "FireBall", "projectile_enemy_mpprme_ball", 2.0, e.spec.Name+"→FireBall", t, ctx.verdict, deliver) {
+					if !spawnEnemySkillProjectile(ctx, e, center, dest, true, "FireBall", "projectile_enemy_mpprme_ball", e.spec.Name+"→FireBall", t, deliver) {
 						deliver(t, ctx.verdict)
 					}
 				}
 			}
-			// StartFlyRay (cd=30/init=10, 重生后): 20s 光束每秒 50% ATK 法伤
+			// StartFlyRay (cd=30/init=10, 重生后): 场上存在未被我方激活的弱化节点时触发，
+			// 向各未激活弱化节点发射 20s 光线，仅对光线路径上的我方单位每秒造成 50% ATK 法伤，
+			// 且近地悬浮期间损失 >= 30% 最大生命会提前坠落并中断光线。
 			if st.RebornCount > 0 {
 				if st.RayActiveRem > 0 {
 					st.RayActiveRem -= dt
+					if st.RayActiveRem <= 0 {
+						st.RayActiveRem = 0
+					}
 					st.RayTickAccum += dt
 					for st.RayTickAccum >= 1.0 {
 						st.RayTickAccum -= 1.0
-						if ctx.ops != nil {
+						if ctx.ops != nil && len(cs.WeakNodes) > 0 {
 							for _, op := range *ctx.ops {
 								if op == nil || !op.alive() {
 									continue
 								}
-								dmg := resolveDamage(e.atk()*0.50, "MAGIC", 1.0, op.defense(), op.res(), op.dodgeVs("MAGIC"))
-								op.takeWithMeta(dmg, "MAGIC", nil, 0)
+								hit := false
+								for _, n := range cs.WeakNodes {
+									if n.PlayerRem > 0 {
+										continue
+									}
+									if act2MainPointToSegmentDist(op.cell[0], op.cell[1], e.position[0], e.position[1], float64(n.Cell[0]), float64(n.Cell[1])) <= 0.6 {
+										hit = true
+										break
+									}
+								}
+								if hit {
+									dmg := resolveDamage(e.atk()*0.50, "MAGIC", 1.0, op.defense(), op.res(), op.dodgeVs("MAGIC"))
+									op.takeWithMeta(dmg, "MAGIC", nil, 0)
+								}
 							}
 						}
 					}
 				} else {
 					st.FlyRayRem -= dt
 					if st.FlyRayRem <= 0 {
-						st.FlyRayRem = st.FlyRayCD
-						st.RayActiveRem = 20.0
-						st.RayTickAccum = 0
+						hasUnclaimedNode := false
+						for _, n := range cs.WeakNodes {
+							if n.PlayerRem <= 0 {
+								hasUnclaimedNode = true
+								break
+							}
+						}
+						if hasUnclaimedNode {
+							st.FlyRayRem = st.FlyRayCD
+							st.RayActiveRem = 20.0
+							st.RayTickAccum = 0
+							if !st.Hovering {
+								st.Hovering = true
+								st.HoverRem = 20.0
+								st.HoverStartHP = e.hp
+								e.spec.IsFlying = true
+								releaseEnemyBlock(e)
+							}
+						}
 					}
 				}
 			}
 		}
 	}
+}
+
+func act2MainPointToSegmentDist(px, py, ax, ay, bx, by float64) float64 {
+	dx, dy := bx-ax, by-ay
+	lenSq := dx*dx + dy*dy
+	if lenSq <= 1e-9 {
+		return math.Hypot(px-ax, py-ay)
+	}
+	t := ((px-ax)*dx + (py-ay)*dy) / lenSq
+	if t < 0 {
+		t = 0
+	} else if t > 1 {
+		t = 1
+	}
+	return math.Hypot(px-(ax+t*dx), py-(ay+t*dy))
 }

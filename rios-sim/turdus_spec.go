@@ -298,7 +298,7 @@ func (turdusHandler) ModifyInterval(o *operator, cur float64) float64 {
 	if timing := o.spec.AttackTiming; timing != nil && timing.BaseAttackTime > 0 {
 		base = timing.BaseAttackTime
 	}
-	return math.Max(opsMinInterval, base*100.0/(base*100.0/cur+rt.S1ASPD))
+	return math.Max(opsMinInterval, base*100.0/clampASPD(base*100.0/cur+rt.S1ASPD))
 }
 
 func turdusPerformChainHeal(op *operator, rt *turdusRuntime, ops []*operator) []*operator {

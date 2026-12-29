@@ -165,9 +165,11 @@ func TestLogosS3RespectsInstantAndNonAdjustableEnemies(t *testing.T) {
 			spec: OperatorSpec{Name: "目标干员", CharID: "char_dummy", MaxHP: 2000},
 		}
 	}
+	ctx := &simCtx{}
+	logos.sim = ctx
 	makeEnemy := func(id string) *enemy {
 		return &enemy{
-			hp: 5000, position: [2]float64{3, 2},
+			sim: ctx, hp: 5000, position: [2]float64{3, 2},
 			rebornAt: -1, rebornChargeAt: -1,
 			spec: SpawnSpec{
 				Name: id, EnemyID: id, HP: 5000, ATK: 200,
@@ -183,16 +185,16 @@ func TestLogosS3RespectsInstantAndNonAdjustableEnemies(t *testing.T) {
 	tgt1 := makeTarget()
 	e1 := makeEnemy("enemy_instant_caster")
 	enemiesAttackMode([]*operator{logos, tgt1}, []*enemy{e1}, gameLogicDT, 1.0, specRanged, &Verdict{}, false)
-	if tgt1.hp != 1800 || len(logos.logosState.S3Projectiles) != 0 {
-		t.Fatalf("instant ranged enemy should bypass Logos S3: hp=%g projs=%d", tgt1.hp, len(logos.logosState.S3Projectiles))
+	if tgt1.hp != 1800 || len(ctx.enemyProjectiles.Projectiles) != 0 {
+		t.Fatalf("instant ranged enemy should bypass Logos S3: hp=%g projs=%d", tgt1.hp, len(ctx.enemyProjectiles.Projectiles))
 	}
 
 	// 2. Non-adjustable AttachToTarget projectile: must hit immediately, 0 projectiles spawned.
 	tgt2 := makeTarget()
 	e2 := makeEnemy("enemy_attach_proj")
 	enemiesAttackMode([]*operator{logos, tgt2}, []*enemy{e2}, gameLogicDT, 1.0, specRanged, &Verdict{}, false)
-	if tgt2.hp != 1800 || len(logos.logosState.S3Projectiles) != 0 {
-		t.Fatalf("non-adjustable projectile should bypass Logos S3: hp=%g projs=%d", tgt2.hp, len(logos.logosState.S3Projectiles))
+	if tgt2.hp != 1800 || len(ctx.enemyProjectiles.Projectiles) != 0 {
+		t.Fatalf("non-adjustable projectile should bypass Logos S3: hp=%g projs=%d", tgt2.hp, len(ctx.enemyProjectiles.Projectiles))
 	}
 
 	// 3. Real projectile (Speed=4.0): spawned with Speed=4.0 -> 0.2 cells/s inside S3!
@@ -200,34 +202,36 @@ func TestLogosS3RespectsInstantAndNonAdjustableEnemies(t *testing.T) {
 	tgt3 := makeTarget()
 	e3 := makeEnemy("enemy_real_proj")
 	enemiesAttackMode([]*operator{logos, tgt3}, []*enemy{e3}, gameLogicDT, 1.0, specRanged, &Verdict{}, false)
-	if len(logos.logosState.S3Projectiles) != 1 || logos.logosState.S3Projectiles[0].Speed != 4.0 {
-		t.Fatalf("expected 1 tracked projectile at speed 4.0, got count=%d", len(logos.logosState.S3Projectiles))
+	if len(ctx.enemyProjectiles.Projectiles) != 1 || ctx.enemyProjectiles.Projectiles[0].Speed != 4.0 {
+		t.Fatalf("expected 1 tracked projectile at speed 4.0, got count=%d", len(ctx.enemyProjectiles.Projectiles))
 	}
 	for f := 0; f < 150; f++ {
-		logosTick([]*operator{logos, tgt3}, []*enemy{e3}, gameLogicDT, 1.0+float64(f)*gameLogicDT, &Verdict{})
+		tickEnemyShots(t, ctx, []*operator{logos, tgt3}, []*enemy{e3}, gameLogicDT, 1.0+float64(f)*gameLogicDT, &Verdict{})
 	}
 	if tgt3.hp != 2000 {
 		t.Fatalf("slowed speed=4.0 projectile should not hit after 5s across 2 tiles, got hp=%g", tgt3.hp)
 	}
 	clearLogosS3ProjectilesInRange(logos, logos.logosState, 6.0, &Verdict{})
-	if len(logos.logosState.S3Projectiles) != 0 {
-		t.Fatalf("expected clearable projectile removed, remaining=%d", len(logos.logosState.S3Projectiles))
+	if len(ctx.enemyProjectiles.Projectiles) != 0 {
+		t.Fatalf("expected clearable projectile removed, remaining=%d", len(ctx.enemyProjectiles.Projectiles))
 	}
 
 	// 4. Slowable-only (NotClearable=true): slowed during S3, survives S3 end and hits target!
 	tgt4 := makeTarget()
 	e4 := makeEnemy("enemy_slow_only")
+	ctx.ops = &[]*operator{logos, tgt4}
+	ctx.enemies = &[]*enemy{e4}
 	enemiesAttackMode([]*operator{logos, tgt4}, []*enemy{e4}, gameLogicDT, 1.0, specRanged, &Verdict{}, false)
-	if len(logos.logosState.S3Projectiles) != 1 || !logos.logosState.S3Projectiles[0].NotClearable {
-		t.Fatalf("expected 1 NotClearable projectile, got %+v", logos.logosState.S3Projectiles)
+	if len(ctx.enemyProjectiles.Projectiles) != 1 || !ctx.enemyProjectiles.Projectiles[0].NotClearable {
+		t.Fatalf("expected 1 NotClearable projectile, got %+v", ctx.enemyProjectiles.Projectiles)
 	}
 	clearLogosS3ProjectilesInRange(logos, logos.logosState, 2.0, &Verdict{})
-	if len(logos.logosState.S3Projectiles) != 1 {
-		t.Fatalf("NotClearable projectile must survive S3 clear, remaining=%d", len(logos.logosState.S3Projectiles))
+	if len(ctx.enemyProjectiles.Projectiles) != 1 {
+		t.Fatalf("NotClearable projectile must survive S3 clear, remaining=%d", len(ctx.enemyProjectiles.Projectiles))
 	}
 	logos.skillActive = false
 	for f := 0; f < 30; f++ {
-		logosTick([]*operator{logos, tgt4}, []*enemy{e4}, gameLogicDT, 2.0+float64(f)*gameLogicDT, &Verdict{})
+		tickEnemyShots(t, ctx, []*operator{logos, tgt4}, []*enemy{e4}, gameLogicDT, 2.0+float64(f)*gameLogicDT, &Verdict{})
 	}
 	if tgt4.hp != 1800 {
 		t.Fatalf("surviving NotClearable projectile should land 200 dmg after S3 ends, got hp=%g", tgt4.hp)

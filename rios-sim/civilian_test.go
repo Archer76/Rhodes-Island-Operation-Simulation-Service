@@ -103,4 +103,19 @@ func TestReserveFireWindow(t *testing.T) {
 	if len(reserveFire(sd, idx, rr, 2)) != 0 {
 		t.Fatal("hidden target")
 	}
+	// Dual-leak medium-duration paths (15-29s) should also emit queued tail candidates.
+	v.LeakPaths = []LeakPathRecord{
+		{Time: 65, Visits: []routeVisit{{[2]int{0, 2}, 40}, {[2]int{9, 9}, 60}}},
+		{Time: 108, Visits: []routeVisit{{[2]int{1, 2}, 88}, {cell, 98}}},
+	}
+	dual := reserveFire(sd, idx, rr, 2)
+	sawTail := false
+	for _, tc := range dual {
+		if len(tc.plan.Deploys) == 2 && tc.plan.Deploys[1].Time == nil {
+			sawTail = true
+		}
+	}
+	if !sawTail {
+		t.Fatalf("expected queued tail candidate for second medium-duration leak, got %d", len(dual))
+	}
 }

@@ -15,7 +15,7 @@ import (
 //   1. analyzeStageProfile: 从真实关卡 JSON + 敌方数据库提取经济、早漏、地形、防空、物法抗性、生存/元素高压与反隐需求；
 //   2. decideOpenerPolicy: 根据关卡画像自动决定开局形态（超大杯输出直接碾压 / 低费盾先堵门 / 单先锋展开 / 双先锋抢节奏）；
 //   3. MatchSquadForStage: 从博士真实 box（RosterRead + character_table + skill_table）按练度与职能匹配最优编队，输出可审计理由；
-//   4. injectSafeCornerCandidatesForGlobalCarries: 为全图技能超大杯（如望 S3、澄闪 S3）自动注入远离敌方路线的安全角落高台位，
+//   4. injectSafeCornerCandidatesForGlobalCarries: 为全图技能超大杯（如澄闪 S3）自动注入远离敌方路线的安全角落高台位，
 //      绕开普通攻击范围 Dwell==0 剪枝，支持「安全角落单通 / 双通」。
 
 type OpenerPolicy string
@@ -72,11 +72,14 @@ type StageProfile struct {
 }
 
 type SquadMatchQuery struct {
+	skills        map[string][2]int
+	baseline      bool
 	directDefense bool
 	Roster        string  `json:"roster,omitempty"`
 	Difficulty    string  `json:"difficulty,omitempty"`
 	MaxSquad      int     `json:"max_squad,omitempty"`
 	SpeedScale    float64 `json:"speed_scale,omitempty"`
+	Support       string  `json:"support,omitempty"`
 }
 
 type SquadPick struct {
@@ -114,6 +117,7 @@ func airWaveBonus(prof StageProfile, tags map[string]bool) float64 {
 }
 
 type SquadMatchResult struct {
+	supported    map[string][]int
 	Operators    []string     `json:"operators"`
 	OpenerPolicy OpenerPolicy `json:"opener_policy"`
 	Profile      StageProfile `json:"profile"`
@@ -121,6 +125,8 @@ type SquadMatchResult struct {
 }
 
 type matcherCharMeta struct {
+	GroupID         string   `json:"groupId"`
+	TeamID          string   `json:"teamId"`
 	Name            string   `json:"name"`
 	Profession      string   `json:"profession"`
 	SubProfessionID string   `json:"subProfessionId"`
@@ -155,19 +161,23 @@ type matcherCharMeta struct {
 			MagicResistance float64 `json:"magicResistance"`
 		} `json:"data"`
 	} `json:"favorKeyFrames"`
-	Talents []struct {
-		Candidates []struct {
-			UnlockCondition struct {
-				Phase any `json:"phase"`
-				Level int `json:"level"`
-			} `json:"unlockCondition"`
-			Description string `json:"description"`
-			Blackboard  []struct {
-				Key   string  `json:"key"`
-				Value float64 `json:"value"`
-			} `json:"blackboard"`
-		} `json:"candidates"`
-	} `json:"talents"`
+	Talents []matcherTalent `json:"talents"`
+}
+type matcherTalent struct {
+	Candidates []matcherTalentRank `json:"candidates"`
+}
+type matcherTalentRank struct {
+	Name            string `json:"name"`
+	UnlockCondition struct {
+		Phase any `json:"phase"`
+		Level int `json:"level"`
+	} `json:"unlockCondition"`
+	RequiredPotential int    `json:"requiredPotentialRank"`
+	Description       string `json:"description"`
+	Blackboard        []struct {
+		Key   string  `json:"key"`
+		Value float64 `json:"value"`
+	} `json:"blackboard"`
 }
 
 func (m matcherCharMeta) rarityStars() int {
@@ -203,13 +213,6 @@ func (m matcherCharMeta) maxCost() int {
 		}
 	}
 	return 15
-}
-
-func isNeutralCivilianID(enemyID string) bool {
-	return isCivilianID(enemyID) ||
-
-		strings.HasPrefix(enemyID, "enemy_3002_ftrtal") ||
-		strings.HasPrefix(enemyID, "enemy_3008_lramiy")
 }
 
 func isEnemyBossLevelType(lt any) bool {
@@ -332,7 +335,7 @@ func analyzeStageProfile(st *Stage, inputs *buildInputs, difficulty string) Stag
 	}
 
 	for _, sp := range st.Spawns {
-		if isNeutralCivilianID(sp.EnemyID) {
+		if friendlyNeutralSpawn(sp.EnemyID) {
 			continue
 		}
 		cnt := sp.Count
@@ -526,16 +529,8 @@ func decideOpenerPolicy(p *StageProfile, isHard bool) {
 	p.OpenerReason = fmt.Sprintf("中高压展开(pressure=%s, boss=%d, max_atk=%.0f)，采用单先锋爆费展开", p.SurvivalPressure, p.BossCount, p.MaxEnemyATK)
 }
 
-// globalCarrySkillSlot 判断干员是否拥有全图打击技能（如望 S3、澄闪 S3、安比尔 S2 等），返回对应技能槽（1..3），无则返回 0。
+// globalCarrySkillSlot 判断干员是否拥有全图打击技能（如澄闪 S3、安比尔 S2 等），返回对应技能槽（1..3），无则返回 0。
 func globalCarrySkillSlot(charID string, meta matcherCharMeta, skillTable map[string]json.RawMessage) int {
-	switch charID {
-	case "char_2027_wang": // 望 S3：全图棋局/跨图打击，可放安全角落单通大量关卡
-		return 3
-	case "char_377_gdglow": // 澄闪 S3：全图浮游单元
-		return 3
-	case "char_302_glaze": // 安比尔 S2：全图狙击
-		return 2
-	}
 	if skillTable == nil {
 		return 0
 	}
@@ -551,8 +546,9 @@ func globalCarrySkillSlot(charID string, meta matcherCharMeta, skillTable map[st
 		if json.Unmarshal(rawSk, &brief) != nil || len(brief.Levels) == 0 {
 			continue
 		}
-		desc := brief.Levels[len(brief.Levels)-1].Description
-		if strings.Contains(desc, "整个战场") || strings.Contains(desc, "全图") {
+		lv := brief.Levels[len(brief.Levels)-1]
+		desc := descriptionMarkup.ReplaceAllString(lv.Description, "")
+		if lv.RangeID == "" && (strings.Contains(desc, "攻击范围扩大至整个战场") || strings.Contains(desc, "攻击范围扩大至全图")) {
 			return i + 1
 		}
 	}
@@ -560,6 +556,8 @@ func globalCarrySkillSlot(charID string, meta matcherCharMeta, skillTable map[st
 }
 
 type scoredRosterOp struct {
+	panel           *OperatorStats
+	auras           []squadAura
 	redeploy        float64
 	entry           core.RosterEntry
 	meta            matcherCharMeta
@@ -605,8 +603,16 @@ func buildRosterCandidatesForMatcher(roster *core.RosterRead) []scoredRosterOp {
 			continue
 		}
 		stars := meta.rarityStars()
-		cost := meta.maxCost()
-		block := meta.maxBlock()
+		panel, err := OperatorStatsFor(rosterCalcConfig(entry), "round")
+		if err != nil {
+			continue
+		}
+		cost, err := costFromStats(panel)
+		if err != nil {
+			continue
+		}
+		blockValue, _ := totalOrDef(panel.Total, "blockCnt", 0)
+		block := int(blockValue)
 		// 跳过明显未练的低星干员
 		if stars < 4 && entry.Elite == 0 && entry.Level < 20 {
 			continue
@@ -619,16 +625,11 @@ func buildRosterCandidatesForMatcher(roster *core.RosterRead) []scoredRosterOp {
 				maxMastery = m
 			}
 		}
-		power := float64(stars)*25.0 +
+		power := rarityPower(stars, entry.Elite) +
 			float64(entry.Elite)*50.0 +
 			float64(entry.Level)*0.50 +
 			float64(maxMastery)*14.0 +
 			float64(entry.ModuleLevel)*6.0
-		// 已精二 6★ 超大杯显著加权
-		if stars == 6 && entry.Elite >= 2 {
-			power += 30.0
-		}
-
 		var sb strings.Builder
 		sb.WriteString(meta.Description)
 		for slot, sk := range meta.Skills {
@@ -653,7 +654,7 @@ func buildRosterCandidatesForMatcher(roster *core.RosterRead) []scoredRosterOp {
 		sub := strings.ToLower(meta.SubProfessionID)
 		isMelee := strings.EqualFold(meta.Position, "MELEE")
 
-		rt := rosterRedeploy(entry, meta)
+		rt, _ := totalOrDef(panel.Total, "respawnTime", 0)
 		if fastRedeploy(rt) {
 			tags["fast_redeploy"] = true
 		}
@@ -668,7 +669,6 @@ func buildRosterCandidatesForMatcher(roster *core.RosterRead) []scoredRosterOp {
 			} else if sub == "agent" {
 				tags["vanguard_combat"] = true
 				tags["vanguard_dp"] = true
-				tags["anti_air"] = true
 			} else {
 				tags["vanguard_combat"] = true
 			}
@@ -688,7 +688,7 @@ func buildRosterCandidatesForMatcher(roster *core.RosterRead) []scoredRosterOp {
 			switch sub {
 			case "chainhealer":
 				tags["chain_medic"] = true
-			case "ringhealer":
+			case ringHealerSubProfession:
 				tags["aoe_medic"] = true
 			case "wandermedic":
 				tags["wandering_medic"] = true
@@ -697,14 +697,12 @@ func buildRosterCandidatesForMatcher(roster *core.RosterRead) []scoredRosterOp {
 			}
 		case "CASTER":
 			tags["arts_dps"] = true
-			tags["anti_air"] = true
 			tags["dps"] = true
 			if sub == "soulcaster" {
 				tags["summon_blocker"] = true
 			}
 		case "SNIPER":
 			tags["phys_dps"] = true
-			tags["anti_air"] = true
 			tags["dps"] = true
 		case "WARRIOR":
 			tags["dps"] = true
@@ -713,9 +711,7 @@ func buildRosterCandidatesForMatcher(roster *core.RosterRead) []scoredRosterOp {
 			} else {
 				tags["phys_dps"] = true
 			}
-			if sub == "lord" {
-				tags["anti_air"] = true
-			}
+
 		case "SPECIAL":
 			if sub == "executor" {
 				if block > 0 {
@@ -725,9 +721,6 @@ func buildRosterCandidatesForMatcher(roster *core.RosterRead) []scoredRosterOp {
 				tags["dps"] = true
 				if sub == "skywalker" {
 					tags["phys_dps"] = true
-					tags["anti_air"] = true
-				} else if !isMelee {
-					tags["anti_air"] = true
 				}
 			}
 		case "SUPPORT":
@@ -736,7 +729,6 @@ func buildRosterCandidatesForMatcher(roster *core.RosterRead) []scoredRosterOp {
 				tags["healer_support"] = true
 			}
 			if !isMelee && sub != "bard" {
-				tags["anti_air"] = true
 				tags["arts_dps"] = true
 				tags["dps"] = true
 			}
@@ -751,10 +743,14 @@ func buildRosterCandidatesForMatcher(roster *core.RosterRead) []scoredRosterOp {
 			(strings.Contains(entry.Name, "银灰") && entry.Elite >= 2) {
 			tags["anti_stealth"] = true
 		}
+		var available []int
+		for slot := 1; slot <= min(entry.Elite+1, len(meta.Skills)); slot++ {
+			available = append(available, slot)
+		}
+		setAirTag(tags, entry, available)
 		gSlot := globalCarrySkillSlot(entry.CharID, meta, skillTable)
 		if gSlot > 0 && entry.Elite >= 2 {
 			tags["global_carry"] = true
-			tags["anti_air"] = true
 			tags["dps"] = true
 			tags["range_aoe"] = true
 		}
@@ -802,6 +798,7 @@ func buildRosterCandidatesForMatcher(roster *core.RosterRead) []scoredRosterOp {
 		}
 
 		out = append(out, scoredRosterOp{
+			panel:           panel,
 			entry:           entry,
 			redeploy:        rt,
 			meta:            meta,
@@ -817,89 +814,73 @@ func buildRosterCandidatesForMatcher(roster *core.RosterRead) []scoredRosterOp {
 	return out
 }
 
-// rosterOpHasSupportedSkill 懒预检已注册插件干员在当前模组配置下是否至少有一个技能槽
-// 能通过仿真器的 BuildGaps 闸门，避免将装备未认领模组的干员（如调香师 uniequip_002_flower）
-// 误选进自动配队后在仿真期 100% 拒收。
-func rosterOpHasSupportedSkill(entry core.RosterEntry, skillCount int) (supported bool) {
+// Probe the same placement, panel, training, source and runtime gates as a
+// real deployment. A broken plugin must not establish support for its slot.
+func probeRosterSlot(st *Stage, inputs *buildInputs, entry core.RosterEntry, slot int) (ok bool) {
 	defer func() {
 		if recover() != nil {
-			supported = true
+			ok = false
 		}
 	}()
+	if st == nil || slot > entry.Elite+1 {
+		return false
+	}
 	h := operatorHandlerFor(entry.CharID)
-	if h == nil {
-		return true
+	if _, ok := h.(SpecBuilder); !ok {
+		return false
 	}
-	sb, okSB := h.(SpecBuilder)
-	bgc, okBGC := h.(BuildGapCollector)
-	if !okSB || !okBGC {
-		return true
+	collector, hasCollector := h.(BuildGapCollector)
+	melee, err := isMeleeChar(entry.CharID)
+	if err != nil {
+		return false
 	}
-	maxSlot := skillCount
-	if maxSlot <= 0 {
-		maxSlot = 1
+	spots := st.Map.RangedSpots()
+	if melee {
+		spots = st.Map.MeleeSpots()
 	}
-	if entry.Elite == 0 && maxSlot > 1 {
-		maxSlot = 1
-	} else if entry.Elite == 1 && maxSlot > 2 {
-		maxSlot = 2
+	if len(spots) == 0 {
+		return false
 	}
-	modID := ""
-	if entry.Module != nil {
-		modID = *entry.Module
-	}
-	// Omitted potential means the base operator. Plugin evidence requires 1..6.
 	if entry.Potential == 0 {
 		entry.Potential = 1
 	}
-	modLv := entry.ModuleLevel
-	st := &OperatorStats{
-		CharID:      entry.CharID,
-		Name:        entry.Name,
-		Elite:       entry.Elite,
-		Level:       entry.Level,
-		Potential:   entry.Potential,
-		Module:      modID,
-		ModuleLevel: modLv,
+	roster := core.RosterRead{Entries: []core.RosterEntry{entry}}
+	plan := core.PlayPlan{Stage: st.LevelID, Deploys: []core.DeployOrder{{Operator: entry.Name, Skill: slot, Position: spots[0], Direction: SearchDirections[0], AutoSkill: true}}}
+	rows, err := buildDeployRowsWithInputs(plan, roster, st, inputs)
+	if err != nil || len(rows) != 1 {
+		return false
 	}
-	if entry.Trust != nil {
-		st.Trust = *entry.Trust
+	op, err := buildOperatorOutWithInputs(rows[0], map[string]int{}, "range", inputs)
+	if err != nil || len(op.Placeholders) != 0 {
+		return false
 	}
-	le := LoadoutEntry{
-		Trust:       entry.Trust,
-		CharID:      entry.CharID,
-		Elite:       entry.Elite,
-		Level:       entry.Level,
-		Potential:   entry.Potential,
-		Module:      entry.Module,
-		ModuleLevel: &modLv,
-	}
-	for slot := maxSlot; slot >= 1; slot-- {
-		out := OperatorOut{
-			CharID:       entry.CharID,
-			Name:         entry.Name,
-			AttackTiming: &AttackTimingSpec{ASPD: 100},
-		}
-		row := DeployRow{
-			Operator:  entry.Name,
-			Direction: "Right",
-			Position:  [2]int{0, 0},
-			Entry:     le,
-			Skill:     slot,
-			AutoSkill: true,
-		}
-		if err := sb.BuildSource(&out, st, row, 7); err != nil {
-			return true // An incomplete probe cannot establish an unsupported loadout.
-		}
-		gaps, handled := bgc.BuildGaps(&out, row, true)
-		if !handled || len(gaps) == 0 {
-			return true
+	if hasCollector {
+		if gaps, handled := collector.BuildGaps(&op, rows[0], true); handled && len(gaps) > 0 {
+			return false
 		}
 	}
-	return false
+	data, err := json.Marshal(op)
+	var runtimeOp OperatorSpec
+	if err != nil || json.Unmarshal(data, &runtimeOp) != nil {
+		return false
+	}
+	return len(specMechanismGaps(&Spec{Operators: []OperatorSpec{runtimeOp}})) == 0
 }
 
-// MatchSquadForStage 根据关卡画像与博士练度名册自动生成最优配队与开局策略。
+func supportedRosterSlots(st *Stage, inputs *buildInputs, entry core.RosterEntry, count int) []int {
+	var slots []int
+	for slot := 1; slot <= min(count, entry.Elite+1); slot++ {
+		if probeRosterSlot(st, inputs, entry, slot) {
+			slots = append(slots, slot)
+		}
+	}
+	return slots
+}
+
+func rosterOpHasSupportedSkill(entry core.RosterEntry, skillCount int, stage *Stage) bool {
+	return len(supportedRosterSlots(stage, nil, entry, skillCount)) > 0
+}
+
 func MatchSquadForStage(st *Stage, inputs *buildInputs, roster *core.RosterRead, q SquadMatchQuery) (SquadMatchResult, error) {
 	prof := analyzeStageProfile(st, inputs, q.Difficulty)
 	res := SquadMatchResult{
@@ -933,33 +914,53 @@ func MatchSquadForStage(st *Stage, inputs *buildInputs, roster *core.RosterRead,
 
 	skillTable, _ := LoadSkillTable()
 	for i := range cands {
+		if !q.baseline {
+			cands[i].auras = passiveAuras(cands[i])
+		}
 		cands[i].bossDmg = estimateOpBossDamage(cands[i], prof, skillTable)
 		cands[i].durability = estimateGroundSelfDurability(cands[i], prof, skillTable)
 	}
 
+	var selected []scoredRosterOp
 	picked := map[string]bool{}
-	type probeKey struct {
-		charID, module     string
-		elite, moduleLevel int
+	supReserved := strings.TrimSpace(q.Support)
+	if supReserved != "" {
+		// Reserve the 13th support slot so own 12 slots are never displaced by the support pick.
+		picked[supReserved] = true
 	}
-	simReadyCache := map[probeKey]bool{}
+	// Entry JSON includes training by skill ID, trust (including explicit
+	// zero), level, potential and module. The cache is scoped to this stage.
+	res.supported = map[string][]int{}
+	cache := map[string][]int{}
 	isSimReady := func(c scoredRosterOp) bool {
-		key := probeKey{charID: c.entry.CharID, elite: c.entry.Elite, moduleLevel: c.entry.ModuleLevel}
-		if c.entry.Module != nil {
-			key.module = *c.entry.Module
+		key, err := json.Marshal(c.entry)
+		if err != nil {
+			return false
 		}
-		if ok, cached := simReadyCache[key]; cached {
-			return ok
+		slots, found := cache[string(key)]
+		if !found {
+			slots = supportedRosterSlots(st, inputs, c.entry, len(c.meta.Skills))
+			cache[string(key)] = slots
 		}
-		ready := rosterOpHasSupportedSkill(c.entry, len(c.meta.Skills))
-		simReadyCache[key] = ready
-		return ready
+		if lock, ok := q.skills[c.entry.Name]; ok {
+			if !slices.Contains(slots, lock[0]) {
+				return false
+			}
+			slots = []int{lock[0]}
+		}
+		if len(slots) == 0 {
+			return false
+		}
+		setAirTag(c.tags, c.entry, slots)
+		res.supported[c.entry.Name] = slots
+		return true
 	}
 	addPick := func(c scoredRosterOp, role, reason string) {
 		if picked[c.entry.Name] || len(res.Picks) >= maxSquad {
 			return
 		}
 		picked[c.entry.Name] = true
+		selected = append(selected, c)
 		tags := make([]string, 0, len(c.tags))
 		for k := range c.tags {
 			tags = append(tags, k)
@@ -997,6 +998,9 @@ func MatchSquadForStage(st *Stage, inputs *buildInputs, roster *core.RosterRead,
 			}
 			if !isSimReady(c) {
 				continue
+			}
+			if !q.baseline {
+				sc += synergyBonus(selected, c, prof)
 			}
 			if bestIdx < 0 || sc > bestScore || (sc == bestScore && c.entry.Name < cands[bestIdx].entry.Name) {
 				bestIdx = i
@@ -1133,7 +1137,7 @@ func MatchSquadForStage(st *Stage, inputs *buildInputs, roster *core.RosterRead,
 			if !c.tags["aoe_medic"] && !c.tags["chain_medic"] {
 				return 0, false
 			}
-			return c.power + 25.0, true
+			return sustainedMedicScore(c), true
 		}) {
 			medicTarget--
 		}
@@ -1465,10 +1469,204 @@ func MatchSquadForStage(st *Stage, inputs *buildInputs, roster *core.RosterRead,
 		}
 	}
 
+	// If the caller explicitly requested a support operator, append it as the
+	// 13th slot (12 own + 1 support) without evicting own core picks.
+	if supReserved != "" {
+		delete(picked, supReserved)
+		supIdx := -1
+		for i, c := range cands {
+			if c.entry.Name == supReserved && isSimReady(c) {
+				supIdx = i
+				break
+			}
+		}
+		if supIdx >= 0 {
+			c := cands[supIdx]
+			picked[c.entry.Name] = true
+			tags := make([]string, 0, len(c.tags))
+			for k := range c.tags {
+				tags = append(tags, k)
+			}
+			sort.Strings(tags)
+			res.Operators = append(res.Operators, c.entry.Name)
+			res.Picks = append(res.Picks, SquadPick{
+				Operator:       c.entry.Name,
+				CharID:         c.entry.CharID,
+				Role:           "support_carry",
+				Cost:           c.cost,
+				Power:          math.Round(c.power*10) / 10,
+				BossCycleDmg:   math.Round(c.bossDmg.CycleDmg),
+				BossPenRatio:   math.Round(c.bossDmg.PenRatio*100) / 100,
+				SelfSurviveSec: math.Round(c.durability.SurviveSec*10) / 10,
+				SelfHardness:   math.Round(c.durability.HardnessScore*10) / 10,
+				Tags:           tags,
+				Reason:         "指定满练助战核心",
+			})
+		}
+	}
+
 	return res, nil
 }
 
-// injectSafeCornerCandidatesForGlobalCarries 为拥有全图技能的干员（如望 S3、澄闪 S3）
+// ensureSupportInRoster synthesizes a max-investment (max elite, max level,
+// full trust 100, skill Lv7 + M3, highest supported normal module) RosterEntry
+// in memory for a borrowed support operator when it is absent from or weaker
+// than the local roster. It never mutates the caller's slice or disk roster.
+func ensureSupportInRoster(roster *core.RosterRead, st *Stage, inputs *buildInputs, supportName string) *core.RosterRead {
+	supName := strings.TrimSpace(supportName)
+	if supName == "" {
+		return roster
+	}
+	entry, ok := synthesizeSupportRosterEntry(supName, st, inputs)
+	if !ok {
+		return roster
+	}
+	out := &core.RosterRead{}
+	if roster != nil {
+		out.Entries = append([]core.RosterEntry(nil), roster.Entries...)
+		out.Names = append([]string(nil), roster.Names...)
+	}
+	for i, e := range out.Entries {
+		if e.Name == supName {
+			if e.Elite < entry.Elite || (e.Elite == entry.Elite && e.Level < entry.Level) {
+				out.Entries[i] = entry
+			}
+			return out
+		}
+	}
+	out.Entries = append(out.Entries, entry)
+	out.Names = append(out.Names, supName)
+	sort.Strings(out.Names)
+	return out
+}
+
+func synthesizeSupportRosterEntry(supName string, st *Stage, inputs *buildInputs) (core.RosterEntry, bool) {
+	charTable, err := loadCharTable()
+	if err != nil {
+		return core.RosterEntry{}, false
+	}
+	var matchedID string
+	var matchedRaw json.RawMessage
+	for cid, raw := range charTable {
+		if !strings.HasPrefix(cid, "char_") {
+			continue
+		}
+		var hdr struct {
+			Name string `json:"name"`
+		}
+		if json.Unmarshal(raw, &hdr) == nil && hdr.Name == supName {
+			matchedID = cid
+			matchedRaw = raw
+			break
+		}
+	}
+	if matchedID == "" {
+		return core.RosterEntry{}, false
+	}
+	var info struct {
+		Phases []struct {
+			MaxLevel int `json:"maxLevel"`
+		} `json:"phases"`
+		Skills []struct {
+			SkillID string `json:"skillId"`
+		} `json:"skills"`
+	}
+	if err := json.Unmarshal(matchedRaw, &info); err != nil || len(info.Phases) == 0 {
+		return core.RosterEntry{}, false
+	}
+	maxElite := len(info.Phases) - 1
+	maxLevel := info.Phases[maxElite].MaxLevel
+	if maxLevel <= 0 {
+		maxLevel = 1
+	}
+	trust := 100.0
+	skillLv := 7
+	mastery := map[string]int{}
+	defaultSkill := ""
+	for _, sk := range info.Skills {
+		if sk.SkillID != "" {
+			if maxElite >= 2 {
+				mastery[sk.SkillID] = 3
+			}
+			defaultSkill = sk.SkillID
+		}
+	}
+	entry := core.RosterEntry{
+		Name:           supName,
+		CharID:         matchedID,
+		Elite:          maxElite,
+		Level:          maxLevel,
+		Potential:      1,
+		Trust:          &trust,
+		SkillLevel:     &skillLv,
+		DefaultSkillID: defaultSkill,
+		Mastery:        mastery,
+	}
+	// Pick the first supported non-initial normal combat module at level 3 if available.
+	if maxElite >= 2 {
+		if eqTbl, err := loadExcelTableCached("uniequip_table"); err == nil {
+			var charEquip map[string][]string
+			var equipDict map[string]struct {
+				Type           string `json:"type"`
+				IsSpecialEquip bool   `json:"isSpecialEquip"`
+			}
+			_ = json.Unmarshal(eqTbl["charEquip"], &charEquip)
+			_ = json.Unmarshal(eqTbl["equipDict"], &equipDict)
+			for _, mid := range charEquip[matchedID] {
+				meta, ok := equipDict[mid]
+				if !ok || meta.Type != "ADVANCED" || meta.IsSpecialEquip {
+					continue
+				}
+				m := mid
+				cand := entry
+				cand.Module = &m
+				cand.ModuleLevel = 3
+				if len(supportedRosterSlots(st, inputs, cand, len(info.Skills))) > 0 {
+					entry = cand
+					break
+				}
+			}
+		}
+	}
+	return entry, true
+}
+
+// RoutePlans and its ground legs already use simulator coordinates.
+func matcherDangerCells(st *Stage) map[[2]int]bool {
+	plans, ordered, _ := st.RoutePlans()
+	cells := map[[2]int]bool{}
+	add := func(p RoutePlan) {
+		if len(p.Points) > 0 {
+			cells[cellOf(p.Points[0])] = true
+		}
+		if !p.HasLegs() {
+			for _, pt := range p.Points {
+				cells[cellOf(pt)] = true
+			}
+		}
+		for _, leg := range p.Legs {
+			if leg.Kind == "walk" {
+				for _, pt := range leg.Points {
+					cells[pt] = true
+				}
+			}
+		}
+	}
+	if len(st.Spawns) == 0 {
+		for _, p := range ordered {
+			add(p)
+		}
+	} else {
+		for _, item := range st.ActiveTimeline() {
+			if !friendlyNeutralSpawn(item.Spawn.EnemyID) {
+				add(plans[item.Spawn.RouteIndex])
+			}
+		}
+	}
+	return cells
+}
+
+// injectSafeCornerCandidatesForGlobalCarries 为拥有全图技能的干员（如澄闪 S3）
 // 注入远离所有敌方路径的「安全角落高台位」，绕开传统普攻范围 Dwell==0 的几何剪枝盲区，
 // 让求解器在 depth=1 即可直接尝试安全角落单通。
 func injectSafeCornerCandidatesForGlobalCarries(
@@ -1476,6 +1674,7 @@ func injectSafeCornerCandidatesForGlobalCarries(
 	baseCands []CandidateRow,
 	roster *core.RosterRead,
 	operators []string,
+	queries ...SolveQuery,
 ) []CandidateRow {
 	if st == nil || roster == nil || len(operators) == 0 {
 		return baseCands
@@ -1491,18 +1690,7 @@ func injectSafeCornerCandidatesForGlobalCarries(
 		rosterByName[e.Name] = e
 	}
 
-	// 收集所有敌人路径关键点（MAA 坐标：x=col, y=height-1-row）
-	var routePts [][2]float64
-	H := st.Map.Height
-	for _, rt := range st.Routes {
-		routePts = append(routePts, [2]float64{float64(rt.Start[0]), float64(H - 1 - rt.Start[1])})
-		routePts = append(routePts, [2]float64{float64(rt.End[0]), float64(H - 1 - rt.End[1])})
-		for _, cp := range rt.Checkpoints {
-			if cp.Type == "MOVE" && cp.Position != nil {
-				routePts = append(routePts, [2]float64{float64(cp.Position[0]), float64(H - 1 - cp.Position[1])})
-			}
-		}
-	}
+	routePts := matcherDangerCells(st)
 	if len(routePts) == 0 {
 		return baseCands
 	}
@@ -1521,8 +1709,8 @@ func injectSafeCornerCandidatesForGlobalCarries(
 			}
 
 			minD := math.Inf(1)
-			for _, rp := range routePts {
-				d := math.Hypot(float64(x)-rp[0], float64(y)-rp[1])
+			for rp := range routePts {
+				d := math.Hypot(float64(x-rp[0]), float64(y-rp[1]))
 				if d < minD {
 					minD = d
 				}
@@ -1568,6 +1756,17 @@ func injectSafeCornerCandidatesForGlobalCarries(
 			continue
 		}
 		gSlot := globalCarrySkillSlot(entry.CharID, meta, skillTable)
+		var q SolveQuery
+		if len(queries) > 0 {
+			q = queries[0]
+		}
+		if !q.slotAllowed(entry, gSlot) {
+			continue
+		}
+		level, mastery, err := resolveSlotTraining(entry, gSlot, q.Skills)
+		if err != nil {
+			continue
+		}
 		if gSlot <= 0 || !strings.EqualFold(meta.Position, "RANGED") {
 			continue
 		}
@@ -1593,7 +1792,8 @@ func injectSafeCornerCandidatesForGlobalCarries(
 				Direction:   dir,
 				Skill:       gSlot,
 				GlobalSkill: gSlot,
-				Dwell:       maxDwell + 1.0, // 确保进入 depth=1 优先评估
+				SkillLevel:  level, Mastery: mastery,
+				Dwell: maxDwell + 1.0, // 确保进入 depth=1 优先评估
 			})
 			injected++
 		}
@@ -1622,62 +1822,24 @@ func injectEarlyThreatInterceptCandidates(
 		lib, _ = LoadEnemyLibrary()
 	}
 
-	H := st.Map.Height
-	// 1. 找出 eta <= 32s 的极早威胁路线号及其路径格集合（MAA 坐标）
+	if lib == nil {
+		return baseCands
+	}
+	arrivals, _, err := EnemyArrivals(st, lib, 1, nil)
+	if err != nil {
+		return baseCands
+	}
 	earlyCells := map[[2]int]bool{}
-	for _, sp := range st.Spawns {
-		if isNeutralCivilianID(sp.EnemyID) || sp.RouteIndex < 0 || sp.RouteIndex >= len(st.Routes) {
+	for _, a := range arrivals {
+		if a.ArrivesAt > 32 || a.Vanished {
 			continue
 		}
-		rt := st.Routes[sp.RouteIndex]
-		spd := 0.8
-		isFlying := false
-		if lib != nil {
-			if es, err := lib.At(sp.EnemyID, sp.Level); err == nil && es != nil {
-				if derefFloat(es.MoveSpeed) > 0.05 {
-					spd = derefFloat(es.MoveSpeed)
-				}
-				isFlying = es.IsFlying
-			}
-		}
-		if isFlying {
+		es, err := StatsForSpawn(lib, st, a.EnemyID, a.Level)
+		if err != nil || es.IsFlying {
 			continue
 		}
-		curX, curY := float64(rt.Start[0]), float64(rt.Start[1])
-		dist, wait := 0.0, 0.0
-		pts := [][2]int{{rt.Start[0], H - 1 - rt.Start[1]}}
-		for _, cp := range rt.Checkpoints {
-			switch cp.Type {
-			case "WAIT_FOR_SECONDS":
-				wait += cp.Wait
-			case "MOVE":
-				if cp.Position != nil {
-					dist += math.Hypot(float64(cp.Position[0])-curX, float64(cp.Position[1])-curY)
-					curX, curY = float64(cp.Position[0]), float64(cp.Position[1])
-					pts = append(pts, [2]int{cp.Position[0], H - 1 - cp.Position[1]})
-				}
-			}
-		}
-		dist += math.Hypot(float64(rt.End[0])-curX, float64(rt.End[1])-curY)
-		pts = append(pts, [2]int{rt.End[0], H - 1 - rt.End[1]})
-		eta := sp.FragmentStart + sp.PreDelay + wait + dist/spd
-		if eta > 32.0 {
-			continue
-		}
-		// 沿路径折线插值采样所有经过格
-		for i := 0; i+1 < len(pts); i++ {
-			x0, y0 := pts[i][0], pts[i][1]
-			x1, y1 := pts[i+1][0], pts[i+1][1]
-			steps := int(math.Max(math.Abs(float64(x1-x0)), math.Abs(float64(y1-y0))))
-			if steps == 0 {
-				earlyCells[[2]int{x0, y0}] = true
-				continue
-			}
-			for s := 0; s <= steps; s++ {
-				fx := float64(x0) + float64(x1-x0)*float64(s)/float64(steps)
-				fy := float64(y0) + float64(y1-y0)*float64(s)/float64(steps)
-				earlyCells[[2]int{int(math.Round(fx)), int(math.Round(fy))}] = true
-			}
+		for _, v := range a.Visits {
+			earlyCells[v.Cell] = true
 		}
 	}
 	if len(earlyCells) == 0 {
@@ -1749,6 +1911,42 @@ func MatchSquadByLevel(level, path string, q SquadMatchQuery) (SquadMatchResult,
 	inputs := newBuildInputs(level, path, q.Difficulty)
 	inputs.roster = &rr
 	return MatchSquadForStage(st, inputs, &rr, q)
+}
+
+func rarityPower(stars, elite int) float64 {
+	score := float64(stars) * 25
+	if stars == 6 && elite >= 2 {
+		score += 30
+	}
+	return score
+}
+
+// For the group slot compare sustained throughput against three wounded
+// allies. Remove the generic rarity prior since the panel already reflects
+// rarity. Preserve the investment terms and the later complementary slot.
+func sustainedMedicScore(c scoredRosterOp) float64 {
+	score := c.power - rarityPower(c.stars, c.entry.Elite)
+	if c.panel == nil {
+		return score
+	}
+	base := matcherPanel(c.panel)
+	targets := max(1, c.panel.HealTargets)
+	hps := base.ATK * float64(targets) * base.ASPD / (100 * base.BAT)
+	bb, _ := collectTalentBlackboard(c.entry, c.meta)
+	regenRatio := bb["atk_to_hp_recovery_ratio"]
+	if c.entry.Module != nil && *c.entry.Module != "" && c.entry.ModuleLevel > 0 {
+		if parts, err := moduleParts(*c.entry.Module, c.entry.ModuleLevel); err == nil {
+			pot := c.entry.Potential
+			if pot <= 0 {
+				pot = 1
+			}
+			if v, ok := moduleTalentBBFloat(parts, c.entry.Elite, c.entry.Level, pot, "atk_to_hp_recovery_ratio"); ok {
+				regenRatio = v
+			}
+		}
+	}
+	hps += 3 * base.ATK * regenRatio
+	return score + hps/10
 }
 
 // Group and elemental slots are selected first. Prefer a single-target

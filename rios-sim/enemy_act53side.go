@@ -20,16 +20,16 @@ func init() {
 }
 
 type act53MechConfig struct {
-	Enabled         bool     `json:"enabled"`
-	MailboxCell     *[2]int  `json:"mailbox_cell,omitempty"`
-	MailboxMaxSP    int      `json:"mailbox_max_sp,omitempty"`
-	MailboxLevel    int      `json:"mailbox_level,omitempty"`
-	RabbitInCells   [][2]int `json:"rabbit_in_cells,omitempty"`
-	RabbitOutCells  [][2]int `json:"rabbit_out_cells,omitempty"`
-	ActrDefAuraAdd  float64  `json:"actr_def_aura_add,omitempty"`
-	ActrWeightAdd   float64  `json:"actr_weight_add,omitempty"`
-	PackDamageCnt   int      `json:"pack_damage_cnt,omitempty"`
-	BossLevel       int      `json:"boss_level,omitempty"`
+	Enabled        bool     `json:"enabled"`
+	MailboxCell    *[2]int  `json:"mailbox_cell,omitempty"`
+	MailboxMaxSP   int      `json:"mailbox_max_sp,omitempty"`
+	MailboxLevel   int      `json:"mailbox_level,omitempty"`
+	RabbitInCells  [][2]int `json:"rabbit_in_cells,omitempty"`
+	RabbitOutCells [][2]int `json:"rabbit_out_cells,omitempty"`
+	ActrDefAuraAdd float64  `json:"actr_def_aura_add,omitempty"`
+	ActrWeightAdd  float64  `json:"actr_weight_add,omitempty"`
+	PackDamageCnt  int      `json:"pack_damage_cnt,omitempty"`
+	BossLevel      int      `json:"boss_level,omitempty"`
 }
 
 func buildAct53MechSpec(st *Stage, raw map[string]json.RawMessage, difficulty string, out *MechOut) error {
@@ -57,26 +57,16 @@ func buildAct53MechSpec(st *Stage, raw map[string]json.RawMessage, difficulty st
 		}
 	}
 	if raw != nil && len(raw["predefines"]) > 0 {
-		var pre struct {
-			TokenInsts []struct {
-				Position struct {
-					Row int `json:"row"`
-					Col int `json:"col"`
-				} `json:"position"`
-				Inst struct {
-					CharacterKey string `json:"characterKey"`
-					Level        int    `json:"level"`
-				} `json:"inst"`
-			} `json:"tokenInsts"`
+		pre, err := parseChapterPredefines(raw["predefines"], st.Map.Height)
+		if err != nil {
+			return err
 		}
-		if json.Unmarshal(raw["predefines"], &pre) == nil {
-			for _, tk := range pre.TokenInsts {
-				if tk.Inst.CharacterKey == "trap_334_agmbox" {
-					c := [2]int{tk.Position.Col, tk.Position.Row}
-					cfg.MailboxCell = &c
-					if tk.Inst.Level > 0 {
-						cfg.MailboxLevel = tk.Inst.Level
-					}
+		for _, tk := range pre.Tokens {
+			if tk.Key == "trap_334_agmbox" {
+				c := tk.Cell
+				cfg.MailboxCell = &c
+				if tk.Level > 0 {
+					cfg.MailboxLevel = tk.Level
 				}
 			}
 		}

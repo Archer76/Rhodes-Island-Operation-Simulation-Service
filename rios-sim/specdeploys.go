@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"sort"
 	"strings"
 )
 
@@ -21,25 +22,19 @@ type SpecDeploy struct {
 	PlanOrder   bool    `json:"plan_order,omitempty"`
 }
 
-// SpecSkillUse 是 `skill_uses` 里的一条。
-//
-// 权威 `spec.py:1249-1251` 的 `[{"time": float(u.time), "cell": [x, y]}]`，
-// 而 `u` 来自 `sched.skill_uses`——它在 `verify.py:497-501` 被逐条追加：
-//
-//	for s in plan.skills:                      ← **计划里的顺序**，不排序
-//	    _at, pos, _d, _e = deployed[s.operator]  ← 该干员**落地时**的格子
-//	    sched.use_skill(pos, s.time)
-//
-// ⚠ 顺序是**计划给的**，不是按时刻排的：判据若按时刻重排就会与生产规格分叉，
-// 而两边都「看着合理」。
+// DeployIndex is the zero-based row in the original deployment plan, independent of
+// the order in which deployments succeed. A pointer preserves index zero in JSON.
 type SpecSkillUse struct {
-	Time float64 `json:"time"`
-	Cell [2]int  `json:"cell"`
+	Time        float64 `json:"time"`
+	Cell        [2]int  `json:"cell"`
+	Kind        string  `json:"kind,omitempty"`
+	Operator    string  `json:"operator,omitempty"`
+	DeployIndex *int    `json:"deploy_index,omitempty"`
 }
 
-// BuildSkillUses 造 `skill_uses`（计划顺序）。
+// BuildSkillUses 造 `skill_uses`（计划顺序；若含 device_skills 则按时刻稳定合并）。
 func BuildSkillUses(plan PlayPlan) []SpecSkillUse {
-	out := make([]SpecSkillUse, 0, len(plan.Skills))
+	out := make([]SpecSkillUse, 0, len(plan.Skills)+len(plan.DeviceSkills))
 	for _, s := range plan.Skills {
 		idx := skillDeploymentIndex(plan.Deploys, s)
 		if idx < 0 {
@@ -47,7 +42,15 @@ func BuildSkillUses(plan PlayPlan) []SpecSkillUse {
 			//: 说明校验被绕过了——不静默给 (0,0)，那会变成「在原点开技能」。
 			continue
 		}
-		out = append(out, SpecSkillUse{Time: s.Time, Cell: plan.Deploys[idx].Position})
+		out = append(out, SpecSkillUse{Time: s.Time, Cell: plan.Deploys[idx].Position, Kind: "operator", Operator: s.Operator, DeployIndex: &idx})
+	}
+	if len(plan.DeviceSkills) > 0 {
+		for _, ds := range plan.DeviceSkills {
+			out = append(out, SpecSkillUse{Time: ds.Time, Cell: ds.Cell, Kind: "device"})
+		}
+		sort.SliceStable(out, func(i, j int) bool {
+			return out[i].Time < out[j].Time
+		})
 	}
 	return out
 }
@@ -57,8 +60,16 @@ func BuildSkillUses(plan PlayPlan) []SpecSkillUse {
 // at runtime as usual. The order of the skill requests remains unchanged.
 func skillDeploymentIndex(deploys []DeployOrder, skill SkillOrder) int {
 	first, active := -1, -1
+	occurrence := 0
 	for i, d := range deploys {
 		if d.Operator != skill.Operator {
+			continue
+		}
+		if skill.Occurrence != 0 {
+			occurrence++
+			if occurrence == skill.Occurrence {
+				return i
+			}
 			continue
 		}
 		if first < 0 {

@@ -166,6 +166,15 @@ func buildCrisisRetreatSaveCandidates(
 	}
 	sort.SliceStable(victims, func(i, j int) bool { return victims[i].deathT < victims[j].deathT })
 
+	lastBarrageStart := -1.0
+	if len(seed.v.CivilianLosses) > 0 && barrageProgress(seed.v).waves > 0 {
+		for _, ev := range seed.v.Events {
+			if barrageStartsAt(ev) && ev.T <= seed.v.CivilianLosses[0].Time {
+				lastBarrageStart = ev.T
+			}
+		}
+	}
+
 	for _, vc := range victims {
 		if len(out) >= maxOut {
 			break
@@ -180,6 +189,12 @@ func buildCrisisRetreatSaveCandidates(
 			respawn = 70.0
 		}
 		redeployT := math.Round((retreatT+respawn+1.0)*10) / 10
+		// Once a failing civilian-escort barrage has started, retreating an
+		// operator who is actively absorbing/healing fireballs and cannot return
+		// before the run ends only farms -1 death while breaking the defense line.
+		if lastBarrageStart >= 0 && retreatT >= lastBarrageStart && seed.v.Elapsed > 0 && redeployT > seed.v.Elapsed {
+			continue
+		}
 
 		// ValidateShape reserves every cell for the entire plan.
 		spots := st.Map.RangedSpots()
@@ -367,6 +382,28 @@ func buildRemnantFinisherCandidates(
 		usedOp[c.Operator] = true
 		usedPos[c.Position] = true
 	}
+	path := remnantPath(seed.v.RemnantPositions)
+	type rangeKey struct {
+		name string
+		slot int
+	}
+	ranges := map[rangeKey][]Cell{}
+	cellsFor := func(c CandidateRow) []Cell {
+		key := rangeKey{c.Operator, c.Skill}
+		if rel, ok := ranges[key]; ok {
+			return rel
+		}
+		rel := solverSkillCells(c, roster)
+		ranges[key] = rel
+		return rel
+	}
+	aimBlock := func(c CandidateRow, pos [2]int) CandidateRow {
+		c.Position = pos
+		if dir, hits := bestPathFacing(cellsFor(c), pos, path); hits > 0 {
+			c.Direction = dir
+		}
+		return c
+	}
 	type scoredAdd struct {
 		cand  CandidateRow
 		score float64
@@ -391,9 +428,16 @@ func buildRemnantFinisherCandidates(
 		} else if r.Profession == "MEDIC" {
 			sc += 15.0
 		}
-		// 全图/超远技能核心（如望 S3 安全角落位，按技能槽识别）天生是站桩残局 Boss 的最优收尾手
+		// Only unrestricted skills may bypass the path-facing check.
 		if c.GlobalSkill > 0 && c.Skill == c.GlobalSkill && !r.IsVanguard && r.Profession != "MEDIC" {
 			sc += 80.0
+		}
+		if len(path) > 0 && r.Profession != "MEDIC" && !(c.GlobalSkill > 0 && c.Skill == c.GlobalSkill) {
+			dir, hits := bestPathFacing(cellsFor(c), c.Position, path)
+			if hits == 0 {
+				continue
+			}
+			c.Direction = dir
 		}
 		pool = append(pool, scoredAdd{cand: c, score: sc})
 	}
@@ -456,15 +500,18 @@ func buildRemnantFinisherCandidates(
 			if c.GlobalSkill <= 0 || c.GlobalSkill != c.Skill || roles[c.Operator].IsMelee {
 				continue
 			}
-			for _, axis := range []struct {
-				dx, dy int
-				dir    string
-			}{{0, 1, "Up"}, {0, -1, "Down"}, {1, 0, "Left"}, {-1, 0, "Right"}} {
-				pos := [2]int{rp.Cell[0] + 2*axis.dx, rp.Cell[1] + 2*axis.dy}
-				if usedPos[pos] || !slices.Contains(ranged, pos) {
+			basic := c
+			basic.Skill = 0
+			rel := cellsFor(basic)
+			for _, pos := range ranged {
+				if usedPos[pos] {
 					continue
 				}
-				c.Position, c.Direction = pos, axis.dir
+				dir, hits := bestPathFacing(rel, pos, [][2]int{rp.Cell})
+				if hits == 0 {
+					continue
+				}
+				c.Position, c.Direction = pos, dir
 				pushAdd(c, "残局定向火力")
 			}
 			break
@@ -481,8 +528,7 @@ func buildRemnantFinisherCandidates(
 				if i <= variant {
 					j = variant - i
 				}
-				c.Position = spots[j]
-				c.Direction = "Up"
+				c = aimBlock(c, spots[j])
 				next = append(next, c)
 			}
 			p := planFromStatePreservingTactics(st.LevelID, next, seed.plan, roster)
@@ -496,7 +542,7 @@ func buildRemnantFinisherCandidates(
 			if len(out) >= maxOut {
 				return out
 			}
-			c.Position = pos
+			c = aimBlock(c, pos)
 			pushAdd(c, fmt.Sprintf("残局阻挡 +%s@%v", c.Operator, pos))
 		}
 	}
@@ -519,6 +565,7 @@ func clonePlan(src core.PlayPlan) core.PlayPlan {
 	p.Deploys = append([]core.DeployOrder(nil), src.Deploys...)
 	p.Retreats = append([]core.RetreatOrder(nil), src.Retreats...)
 	p.Skills = append([]core.SkillOrder(nil), src.Skills...)
+	p.DeviceSkills = append([]core.DeviceSkillOrder(nil), src.DeviceSkills...)
 	p.EntityDeploys = append([]core.EntityDeployOrder(nil), src.EntityDeploys...)
 	p.SkillStops = append([]core.SkillStopOrder(nil), src.SkillStops...)
 	return p

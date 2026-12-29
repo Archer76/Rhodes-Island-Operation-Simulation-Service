@@ -31,17 +31,41 @@ type groundDurabilityEstimate struct {
 }
 
 type opBaseStats struct {
-	MaxHP float64
-	ATK   float64
-	DEF   float64
-	RES   float64
-	BAT   float64
+	ASPD       float64
+	production bool
+	MaxHP      float64
+	ATK        float64
+	DEF        float64
+	RES        float64
+	BAT        float64
 }
 
-// interpolateOpBaseStats computes an operator's level/elite/trust-adjusted base
-// stats from character_table keyframes using standard linear interpolation.
+func matcherPanel(panel *OperatorStats) opBaseStats {
+	get := func(key string, fallback float64) float64 {
+		v, _ := totalOrDef(panel.Total, key, fallback)
+		return v
+	}
+	return opBaseStats{production: true, MaxHP: get("maxHp", 0), ATK: get("atk", 0), DEF: get("def", 0), RES: get("magicResistance", 0),
+		BAT: get("baseAttackTime", 1), ASPD: get("attackSpeed", 100) + panel.AttackSpeedBonus.Flat}
+}
+
+func (c scoredRosterOp) baseStats() opBaseStats {
+	if c.panel != nil {
+		return matcherPanel(c.panel)
+	}
+	return interpolateOpBaseStats(c.entry, c.meta)
+}
+
 func interpolateOpBaseStats(entry core.RosterEntry, meta matcherCharMeta) opBaseStats {
-	st := opBaseStats{MaxHP: 1800, ATK: 600, DEF: 300, RES: 0, BAT: 1.0}
+	if entry.CharID != "" {
+		panel, err := OperatorStatsFor(rosterCalcConfig(entry), "round")
+		if err != nil {
+			return opBaseStats{}
+		}
+		return matcherPanel(panel)
+	}
+	// Table-only fixtures without a character ID have no production source.
+	st := opBaseStats{ASPD: 100, BAT: 1}
 	if len(meta.Phases) == 0 {
 		return st
 	}
@@ -78,7 +102,7 @@ func interpolateOpBaseStats(entry core.RosterEntry, meta matcherCharMeta) opBase
 	}
 
 	// Add trust bonus (0..100 display scale, where 100 = 200% in-game trust).
-	trustRatio := 1.0
+	trustRatio := 0.0
 	if entry.Trust != nil {
 		trustRatio = *entry.Trust / 100.0
 		if trustRatio < 0 {
@@ -103,43 +127,24 @@ func interpolateOpBaseStats(entry core.RosterEntry, meta matcherCharMeta) opBase
 	return st
 }
 
-func parsePhaseNum(v any) int {
-	switch p := v.(type) {
-	case string:
-		s := strings.ToUpper(strings.TrimSpace(p))
-		if strings.HasPrefix(s, "PHASE_") && len(s) > 6 {
-			return int(s[6] - '0')
-		}
-	case float64:
-		return int(p)
-	case int:
-		return p
+func matcherTalents(entry core.RosterEntry, meta matcherCharMeta) []resolvedTalent {
+	groups := make([]json.RawMessage, len(meta.Talents))
+	for i, group := range meta.Talents {
+		groups[i] = mustJSON(group)
 	}
-	return 0
+	return resolveTalents(groups, entry.Elite, max(1, entry.Level), entry.Potential)
 }
 
-// collectTalentBlackboard merges unlocked talent blackboards and descriptions
-// for the operator's current elite phase.
 func collectTalentBlackboard(entry core.RosterEntry, meta matcherCharMeta) (map[string]float64, string) {
 	bb := map[string]float64{}
 	var desc strings.Builder
-	for _, tal := range meta.Talents {
-		var bestIdx = -1
-		for i, cand := range tal.Candidates {
-			if parsePhaseNum(cand.UnlockCondition.Phase) <= entry.Elite {
-				bestIdx = i
-			}
-		}
-		if bestIdx < 0 {
-			continue
-		}
-		cand := tal.Candidates[bestIdx]
+	for _, tal := range matcherTalents(entry, meta) {
 		desc.WriteString(" ")
-		desc.WriteString(descriptionMarkup.ReplaceAllString(cand.Description, ""))
-		for _, kv := range cand.Blackboard {
-			k := strings.ToLower(strings.TrimSpace(kv.Key))
-			if prev, ok := bb[k]; !ok || math.Abs(kv.Value) > math.Abs(prev) {
-				bb[k] = kv.Value
+		desc.WriteString(descriptionMarkup.ReplaceAllString(tal.Description, ""))
+		for key, raw := range tal.Blackboard {
+			k := strings.ToLower(strings.TrimSpace(key))
+			if value, ok := toFloat(raw); ok && math.Abs(value) > math.Abs(bb[k]) {
+				bb[k] = value
 			}
 		}
 	}
@@ -204,7 +209,7 @@ func estimateOpBossDamage(
 		targetRES = prof.HeavyEnemyMaxRES
 	}
 
-	base := interpolateOpBaseStats(c.entry, c.meta)
+	base := c.baseStats()
 	talBB, talDesc := collectTalentBlackboard(c.entry, c.meta)
 
 	// Talent-level flat/percent penetration & fragility baselines.
@@ -223,7 +228,7 @@ func estimateOpBossDamage(
 		}
 	}
 	talAtkMult := 1.0
-	if v := talBB["atk"]; v > 0 && v <= 1.5 {
+	if v := talBB["atk"]; !base.production && v > 0 && v <= 1.5 {
 		talAtkMult += v
 	}
 
@@ -288,7 +293,7 @@ func estimateOpBossDamage(
 
 	// Baseline (auto-attack / talent only over 20s).
 	best := evalWindow(
-		base.ATK*talAtkMult, base.BAT, 100, 1, 20.0,
+		base.ATK*talAtkMult, base.BAT, base.ASPD, 1, 20.0,
 		talDefIgnoreFlat, talDefIgnorePct, talResIgnoreFlat, talResIgnorePct, 1.0,
 		false, c.tags["arts_dps"], c.tags["elemental"],
 	)
@@ -333,7 +338,7 @@ func estimateOpBossDamage(
 			atkMult *= v
 		}
 
-		aspd := 100.0
+		aspd := base.ASPD
 		if v := bb["attack_speed"]; v != 0 && v > -80 && v <= 300 {
 			aspd += v
 		}
@@ -435,7 +440,7 @@ func estimateGroundSelfDurability(
 	if !c.tags["melee"] || c.block <= 0 {
 		return groundDurabilityEstimate{}
 	}
-	base := interpolateOpBaseStats(c.entry, c.meta)
+	base := c.baseStats()
 	talBB, talDesc := collectTalentBlackboard(c.entry, c.meta)
 	sub := strings.ToLower(c.meta.SubProfessionID)
 
@@ -447,10 +452,10 @@ func estimateGroundSelfDurability(
 	shieldEHP := 0.0
 
 	// 1. Talent passive durability (DEF/HP/RES buffs, dodge/DR, regen, shields).
-	if v := talBB["max_hp"]; v > 0 && v <= 1.5 {
+	if v := talBB["max_hp"]; !base.production && v > 0 && v <= 1.5 {
 		effHP *= (1.0 + v)
 	}
-	if v := talBB["def"]; v > 0 && v <= 1.5 {
+	if v := talBB["def"]; !base.production && v > 0 && v <= 1.5 {
 		effDEF *= (1.0 + v)
 	}
 	if v := talBB["magic_resistance"]; v > 0 && v <= 60 {

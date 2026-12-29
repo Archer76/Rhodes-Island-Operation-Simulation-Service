@@ -92,3 +92,44 @@ func TestCrisisRetreatSaveCandidates(t *testing.T) {
 		t.Fatalf("expected redeploy at 111.0s (40+70+1), got %+v", p.Deploys)
 	}
 }
+
+func TestBuildCrisisRetreatSkipsUnlandableBarrageRetreat(t *testing.T) {
+	st := &Stage{
+		LevelID: "test_barrage_retreat",
+		Map:     StageMap{Width: 8, Height: 4, Tiles: make([][]Tile, 4)},
+	}
+	for y := 0; y < 4; y++ {
+		st.Map.Tiles[y] = make([]Tile, 8)
+		for x := 0; x < 8; x++ {
+			st.Map.Tiles[y][x] = Tile{Buildable: "MELEE"}
+		}
+	}
+	roles := map[string]opRoleInfo{
+		"星熊": {Profession: "TANK", IsMelee: true, DeployCost: 23},
+	}
+	seedV := &Verdict{
+		Elapsed:        415.0,
+		OperatorDeaths: 1,
+		CivilianLosses: []CivilianLoss{{Time: 415.0, Cell: [2]int{7, 1}}},
+		Events: []Event{
+			{T: 10.0, Kind: "deploy", Who: "星熊"},
+			{T: 400.0, Kind: "main_reunion_bsnake_screen_start", Who: "boss"},
+			{T: 402.0, Kind: "main_reunion_bsnake_screen_wave", Who: "boss"},
+			{T: 410.0, Kind: "death", Who: "星熊（承受 3500 伤害）"},
+		},
+	}
+	seed := scoredState{
+		key:   rankOf(seedV),
+		state: []CandidateRow{{Operator: "星熊", Position: [2]int{5, 1}, Direction: "Left", Skill: 2}},
+		v:     seedV,
+	}
+	// Redeploy at 408+70+1=479 > Elapsed(415) must be skipped during failing barrage.
+	if cands := buildCrisisRetreatSaveCandidates(st, seed, roles, nil, map[string]float64{"星熊": 70}, nil, 4); len(cands) != 0 {
+		t.Fatalf("expected unlandable barrage retreat to be skipped, got %d", len(cands))
+	}
+	// Earlier death whose redeploy (308+70+1=379 <= 415) can return before barrage end stays allowed.
+	seedV.Events[3].T = 310.0
+	if cands := buildCrisisRetreatSaveCandidates(st, seed, roles, nil, map[string]float64{"星熊": 70}, nil, 4); len(cands) == 0 {
+		t.Fatalf("expected landable pre-barrage retreat to remain allowed")
+	}
+}

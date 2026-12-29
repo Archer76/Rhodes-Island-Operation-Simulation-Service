@@ -31,6 +31,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -48,10 +49,10 @@ const (
 	positionTol2 = positionTol * positionTol
 )
 
-// : 攻速下限（`间隔 = 基础间隔 × 100 / max(攻速下限, 总攻速)`）。
-// : 与原版同一口径：`unit.py` / `operator/skill.py` 的 `ASPD_MIN = 20`
-// : （2026-09-16 博士裁定：wiki 写 20、akdata 写 10，取 20）。
-const aspdMin = 20.0
+// PRTS 单位属性: ATTACK_SPEED has a floor of 20 before the formula's 10..600 clamp.
+func clampASPD(speed float64) float64 {
+	return math.Max(20, math.Min(600, speed))
+}
 
 // : 【寒冷】的攻击速度折减。出处：PRTS《敌人一览/数据》tooltip 词典——
 // : 「寒冷：攻击速度下降 30，如果在持续时间内再次受到寒冷效果则会变为冻结」。
@@ -188,7 +189,10 @@ type enemy struct {
 	pm2Applied bool //: 属性改写只做一次（反复乘会让攻击力指数衰减）
 	pm2Clean   bool //: 当前是否处于"清水"
 	//: 无敌到什么时候（原版 `invincible_until`；`take` 里读它）
-	invincibleUntil float64
+	invincibleUntil        float64
+	trackWindow, protected bool
+	windowPhase            int
+	openWindow             int // one-based index into Verdict.VulnerabilityWindows
 	//: 被这一只**标记**过的我方单位（原版 `marked_ops`，存的是身份不是下标）
 	marked map[int]bool
 	//: 移速乘区（原版 `haste_multiplier`）。明识形态会把"清水"状态折进它；
@@ -305,6 +309,32 @@ type enemy struct {
 	tauntDelta      float64
 
 	index int //: 出生顺序（同分排序用，等价于原版敌人列表的顺序）
+}
+
+// Phase reported by the active chapter, if available. A protection
+// transition alone does not imply a new boss form.
+func (e *enemy) bossPhase() int {
+	if st, ok := getEnemyActState[mainReunionEnemyState](e, mainReunionID); ok && st.Phase > 0 {
+		return st.Phase
+	}
+	if cs, ok := getCtxActState[victoriaCh11CtxState](e.sim, victoriaCh11ID); ok {
+		if st := cs.Enemies[e]; st != nil && st.Phase > 0 {
+			return st.Phase
+		}
+	}
+	if st, ok := getEnemyActState[victoriaEnemyState](e, mainVictoriaID); ok && st.Phase > 0 {
+		return st.Phase
+	}
+	if st, ok := getEnemyActState[act1MainEnemyState](e, act1MainID); ok && st.Phase > 0 {
+		return st.Phase
+	}
+	if st, ok := getEnemyActState[act2MainEnemyState](e, act2MainID); ok && st.RebornCount > 0 {
+		return st.RebornCount + 1
+	}
+	if st, ok := getEnemyActState[act3MainEnemyState](e, act3MainID); ok && st.Phase > 0 {
+		return st.Phase
+	}
+	return 0
 }
 
 func (e *enemy) alive() bool { return e.hp > 0 }
@@ -644,14 +674,15 @@ func newEnemy(spec SpawnSpec, index int, position [2]float64, c *simCtx) *enemy 
 		birthClock = *c.time
 	}
 	e := &enemy{
-		countClock: birthClock,
-		spec:       spec,
-		hp:         spec.HP,
-		position:   position,
-		index:      index,
-		invincible: spec.Invincible,
-		deathTime:  -1.0,
-		sim:        c,
+		countClock:  birthClock,
+		spec:        spec,
+		trackWindow: isEnemyBossLevelType(spec.LevelType) || spec.LifeCost > 1,
+		hp:          spec.HP,
+		position:    position,
+		index:       index,
+		invincible:  spec.Invincible,
+		deathTime:   -1.0,
+		sim:         c,
 		// 重生：窗口从 -1 起步（不在窗口里）；防御力基准按原版在
 		// `_build_enemy` 里取一次（`sim.py:1663`）——充能的防御加成按它重算，
 		// 二次重生时不会把上次的加成再乘一遍。
@@ -792,8 +823,9 @@ type operator struct {
 	//: **这一次部署**的身份号（每次部署递增）。原版每次落地都是新的
 	//: `OperatorUnit` 对象，明识形态的"标记退场"记的是对象身份；Go 侧一名
 	//: 干员复用同一个结构体，用这个号代替——"撤了再下同一个人"因此不算同一个。
-	deploySeq  int
-	dreamCells map[[2]int]bool
+	deploySeq     int
+	deploymentRow int // one-based original plan row, zero for unscheduled units
+	dreamCells    map[[2]int]bool
 	// M-X1 通用召唤物/装置归属与离场清理字段
 	isSummon      bool
 	owner         *operator
@@ -1462,7 +1494,15 @@ func runSimContext(cancelCtx context.Context, spec *Spec) (*Verdict, error) {
 	var costClock timing.Accumulator
 	life := spec.Life
 
-	deploys := append([]DeploySpec(nil), spec.Deploys...)
+	// Preserve request identity across deadline sorting and automatic retries.
+	type scheduledDeploy struct {
+		DeploySpec
+		row int
+	}
+	deploys := make([]scheduledDeploy, len(spec.Deploys))
+	for i, d := range spec.Deploys {
+		deploys[i] = scheduledDeploy{d, i + 1}
+	}
 	// Timed-only legacy specs keep deadline ordering. Mixed specs preserve plan
 	// order; timed requests can bypass a blocked automatic queue independently.
 	hasAutomatic := false
@@ -1513,6 +1553,7 @@ func runSimContext(cancelCtx context.Context, spec *Spec) (*Verdict, error) {
 	verdict := &Verdict{
 		Life:           life,
 		SpawnsTotal:    len(spec.Spawns),
+		deviceCells:    discoverActivityDeviceCells(spec),
 		LeakEvents:     [][3]any{},
 		DeployRejected: [][3]any{},
 		CostDenied:     [][4]any{},
@@ -1570,6 +1611,11 @@ func runSimContext(cancelCtx context.Context, spec *Spec) (*Verdict, error) {
 		return nil, startErr
 	}
 	dispatchActivityBattleStart(ctx, spec)
+	verdict.initialDP, verdict.dpCap, verdict.dpStep = cost, spec.CostMax, spec.CostTime
+	if cs, ok := getCtxActState[act54CtxState](ctx, act54ID); ok && cs.Enabled {
+		verdict.replaceCells = cs.ReplaceCells
+	}
+
 	if cs, ok := getCtxActState[victoriaCtxState](ctx, mainVictoriaID); ok && cs.Cfg.H11 != nil {
 		ctx.initH11(cs.Cfg.H11)
 	}
@@ -1663,13 +1709,7 @@ func runSimContext(cancelCtx context.Context, spec *Spec) (*Verdict, error) {
 			last, previouslyLeft := lastLeft[d.CharID]
 			var cooldown timing.Deadline
 			if previouslyLeft {
-				rd := op.spec.RedeployTime
-				if leader != nil {
-					rd = leader.cooldown(d.CharID, rd)
-				}
-				if mul := lastLeftRedeployMul[d.CharID]; mul > 0 {
-					rd *= mul
-				}
+				rd := deploymentCooldown(op, leader, lastLeftRedeployMul[d.CharID])
 				cooldown.Set(last, rd)
 			}
 			if previouslyLeft && !cooldown.Due(int64(frameNo)) {
@@ -1690,6 +1730,22 @@ func runSimContext(cancelCtx context.Context, spec *Spec) (*Verdict, error) {
 				relayReplace = dec.ReplaceOp
 				relayMul = dec.RedeployMul
 			}
+			// ②.6 运行期占格校验：同格跨时间复用（前任阵亡/撤退后放行；常规干员在场时具名拒收）
+			cellBlockedBy := ""
+			for _, existing := range ops {
+				if existing == nil || existing.isSummon || !existing.alive() || existing.retreated || existing == relayReplace {
+					continue
+				}
+				if existing.spec.Cell == op.spec.Cell {
+					cellBlockedBy = existing.spec.Name
+					break
+				}
+			}
+			if cellBlockedBy != "" {
+				verdict.DeployRejected = append(verdict.DeployRejected,
+					[3]any{t, op.spec.Name, fmt.Sprintf("目标格 (%d,%d) 已有干员 %s 在场", op.spec.Cell[0], op.spec.Cell[1], cellBlockedBy)})
+				continue
+			}
 			// ③ 部署位满了吗（博士 2026-09-29 定的规则）
 			//
 			// 「即时关卡部署上限是 9 人或更少，**编队中的 12 人依旧都可以上场**，
@@ -1704,7 +1760,9 @@ func runSimContext(cancelCtx context.Context, spec *Spec) (*Verdict, error) {
 			// ⚠ **召唤物也占位**，而 Go 侧现在**没有友方召唤物**（令那一族整个没建模）
 			// ⇒ 这一条现在只数干员，缺口已登记在 `docs/retreat-audit.md` §2.5。
 			if spec.DeployLimit > 0 {
-				if onFieldCountWithOps(onField, ops) >= spec.DeployLimit {
+				slots := onFieldCountWithOps(onField, ops)
+				verdict.peakSlots = max(verdict.peakSlots, slots)
+				if slots >= spec.DeployLimit {
 					verdict.DeployRejected = append(verdict.DeployRejected,
 						[3]any{t, op.spec.Name,
 							fmt.Sprintf("部署位已满（同时上限 %d）", spec.DeployLimit)})
@@ -1793,6 +1851,7 @@ func runSimContext(cancelCtx context.Context, spec *Spec) (*Verdict, error) {
 			// 于是用这个号代替对象身份——否则"撤了再下同一个人"会被误认成同一次
 			// 部署，标记退场给的病害就永远算不对。
 			op.deploySeq = ctx.nextDeploySeq()
+			op.deploymentRow = d.row
 			// 技能状态从零起（等价于原版"每次部署一个全新的 OperatorUnit"）：
 			// 技力回到 `init_sp`，开启次数归零，上一局的持续/弹药不带到这一局。
 			op.autoSkill = d.AutoSkill
@@ -1940,6 +1999,9 @@ func runSimContext(cancelCtx context.Context, spec *Spec) (*Verdict, error) {
 			}
 			cost = math.Max(0, cost-float64(d.Cost))
 			op.paidCost = d.Cost
+			verdict.peakSlots = max(verdict.peakSlots, onFieldCountWithOps(onField, ops))
+			verdict.stints = append(verdict.stints, deploymentStint{index: d.Index, name: op.spec.Name, cell: op.spec.Cell, start: t, end: math.Inf(1), balance: cost, paid: d.Cost})
+
 			verdict.Events = append(verdict.Events,
 				Event{T: t, Kind: "deploy", Who: op.spec.Name})
 			mechanisms.Act55OnOperatorDeploy(d.Index, op.spec.CharID, op.spec.Cell)
@@ -2016,19 +2078,22 @@ func runSimContext(cancelCtx context.Context, spec *Spec) (*Verdict, error) {
 			}
 		}
 
+		if len(verdict.deviceCells) > 0 {
+			ctx.observeDevices(t)
+		}
 		// ---- 1b. 手动开技能的请求（原版 2006-2009，紧随部署之后）
-		//
-		// 与原版同一套判据：**按格子找人**，找不到就什么也不发生。这里只记请求，
-		// 真正开不开在下面的技能阶段判（那一刻的技力说了算）。
 		//
 		// Doctor ruling: execute on the first frame not earlier than the request.
 		// Half-frame requests are no longer silently discarded or executed early.
 		for len(skillUses) > 0 && timing.Reached(int64(frameNo), skillUses[0].Time) {
 			u := skillUses[0]
 			skillUses = skillUses[1:]
-			if !dispatchActivityDeviceSkillUse(ctx, u.Cell, t) {
-				useSkill(ops, u.Cell)
-				veenStopRequested(ops)
+			if !ctx.requestSkill(u, t) {
+				who := u.Operator
+				if who == "" {
+					who = fmt.Sprintf("%s%v", u.Kind, u.Cell)
+				}
+				verdict.Events = append(verdict.Events, Event{T: t, Kind: "skill_missed", Who: who})
 			}
 		}
 
@@ -2088,6 +2153,9 @@ func runSimContext(cancelCtx context.Context, spec *Spec) (*Verdict, error) {
 			refund := 0
 			if op.spec.RetreatRefund {
 				refund = op.paidCost
+			} else if !op.isSummon && op.paidCost > 0 {
+				// 常规干员主动撤退返还当前部署费用的 50%（向下取整）；召唤物不返费
+				refund = op.paidCost / 2
 			}
 			op.retreat()
 			if refund > 0 {
@@ -2384,6 +2452,11 @@ func runSimContext(cancelCtx context.Context, spec *Spec) (*Verdict, error) {
 		// ---- 4. 阻挡（1846 → 2289）
 		updateBlocking(ops, enemies)
 		intrinsicCountTick(enemies, t)
+		for _, e := range enemies {
+			if e.trackWindow {
+				observeWindow(e, t, verdict)
+			}
+		}
 
 		// ---- 4.9 职业特性「**自身生命会不断流失**」（怪杰那一族；原版 `_trait_tick`）
 		//
@@ -2507,6 +2580,10 @@ func runSimContext(cancelCtx context.Context, spec *Spec) (*Verdict, error) {
 		for _, tk := range operatorTickers {
 			tk.Tick(ops, ctx.operatorEnemies(), dt, t, spec, verdict)
 		}
+		// Use this frame's skill fields, but advance only previously fired shots.
+		if err := ctx.enemyProjectiles.Tick(dt, t, ops, enemies, nil, verdict); err != nil {
+			return nil, err
+		}
 		for _, cg := range operatorCostGenerators {
 			if delta := cg.GenerateCost(ops, dt, t, spec); delta != 0 {
 				cost = math.Min(spec.CostMax, math.Max(0, cost+delta))
@@ -2587,13 +2664,18 @@ func runSimContext(cancelCtx context.Context, spec *Spec) (*Verdict, error) {
 		for _, op := range ops {
 			if op.leftAt < 0 && (op.retreated || op.hp <= 0) {
 				op.leftAt = t
+				if !op.isSummon && !op.retreated {
+					verdict.recordHealingAtDeath(op, ops, t)
+				}
 				if !op.isSummon {
+					verdict.finishStint(op, t, cost, leader, lastLeftRedeployMul[op.spec.CharID])
 					lastLeft[op.spec.CharID] = int64(frameNo)
 				}
 				op.removeSummonFromOnField()
 				op.runExitCleanup(t, verdict)
 			}
 		}
+
 		if life <= 0 {
 			won = false
 			break
@@ -2699,6 +2781,7 @@ func runSimContext(cancelCtx context.Context, spec *Spec) (*Verdict, error) {
 // 每次现取，不能在第一帧把切片头存下来（否则机制看到的是一个冻结的、越用越旧的
 // 列表——这类错只在"敌人变多的那一刻"才现形）。
 type simCtx struct {
+	enemyProjectiles   ProjectileEngine
 	h11                *h11Battle
 	blackSnakeReleases []float64
 	absentSnake        *enemy
@@ -3787,13 +3870,6 @@ func advance(e *enemy, dt, speedScale, speedMult float64) {
 			// 循环体一次都不进、直接 `return points[-1]` —— 也就是
 			// **位置钉死、`progress` 一直在涨**。
 			//
-			// ⚠ 这不是无关紧要的记账：索敌排序键是 `(嘲讽等级, progress)`
-			// （`_pick_targets`，sim.py:3649），**progress 大的先挨打**。
-			// 这里曾经直接 `break`、把 `progress` 冻在 0，于是"自缚的甲"
-			// 永远输给任何走上来的敌人——`hsex07` t=17.0 凛冬因此把主目标
-			// 从甲换成了除秽（原版甲的 progress 已涨到 4.9，除秽才 0.98），
-			// 溅射落点整体位移，判决差出 杀 +1 / 用时 +12.7s。
-			//
 			// `legU` **不涨**：它只喂 `pointAt`，涨了会被 `reachedEnd` 当成
 			// 走到终点（原版靠"路线长度 > 0 才算走到终点"达到同一效果）。
 			e.progress += speed * left
@@ -4038,10 +4114,12 @@ func operatorsAttackMode(ops []*operator, enemies []*enemy, dt, t float64, spec 
 		if op.isSummon && interval <= 0 {
 			continue
 		}
-		if op.skillActive {
-			if op.spec.CharID == sariaID {
-				interval = sariaInterval(op, interval)
-			}
+		if op.skillActive && op.spec.CharID == sariaID {
+			interval = sariaInterval(op, interval)
+		}
+		if frameMode && !op.skillActive {
+			interval = timing.AttackInterval(interval)
+		} else if op.skillActive {
 			interval, err = quantizedSkillInterval(interval)
 			if err != nil {
 				return err
@@ -4188,7 +4266,7 @@ func operatorsAttackMode(ops []*operator, enemies []*enemy, dt, t float64, spec 
 			targets = nil
 			// 黍「嘉禾盈仓」：专注治疗范围内**至多两名**友方。其余守护者
 			// （斑点那一族）仍然只治一名。
-			healCount := 1
+			healCount := max(1, op.spec.HealTargets)
 			if op.spec.CharID == shuCharID && op.shuState != nil && op.skillActive &&
 				op.shuState.Config.Slot == 2 {
 				healCount = op.shuState.Config.S2MaxTarget
@@ -4992,17 +5070,36 @@ func pickHeals(op *operator, ops []*operator, n int) []*operator {
 	return out
 }
 
+// Only walk legs contribute distance. legU measures seconds during waits.
+func (e *enemy) remainDist() float64 {
+	var remaining float64
+	for i := e.legIndex; i < len(e.spec.Legs); i++ {
+		leg := &e.spec.Legs[i]
+		if leg.Kind != "walk" {
+			continue
+		}
+		if i == e.legIndex {
+			remaining += math.Max(0, leg.Length-e.legU)
+		} else {
+			remaining += leg.Length
+		}
+	}
+	return remaining
+}
+
 // pickTargets 目标选择（`_pick_targets`，sim.py 2343）。
 //
-// 先打**自己挡住的**，再打范围里"离防守点最近"的——用 `progress` 当"离防守点
-// 多远"的代理（越大越近）。嘲讽等级高的优先，负数表示非首要目标。
+// 先选阻挡中的敌人，再按优先规则和剩余步行距离补足目标。
 func pickTargets(op *operator, enemies []*enemy, n int, t float64) []*enemy {
+	if n <= 0 {
+		return nil
+	}
 	out := make([]*enemy, 0, n)
 	for _, e := range op.blocking {
 		if op.spec.CharID == aphrisCharID {
 			break
 		} // tile-based AoE includes the caster's own tile below
-		if e.hp > 0 && !e.leaked && !e.isNeutralAlly() && !e.disguisedNeutral {
+		if e.hp > 0 && !e.leaked && !e.isNeutralAlly() && !e.disguisedNeutral && !slices.Contains(out, e) {
 			out = append(out, e)
 			if len(out) >= n {
 				return out
@@ -5017,15 +5114,10 @@ func pickTargets(op *operator, enemies []*enemy, n int, t float64) []*enemy {
 		if op.spec.CharID == juCharID && e.juWound != nil {
 			continue
 		}
-		// Crushers hit each target once per swing. A blocker was
-		// already selected before filling the remaining range slots.
-		if op.spec.CharID == ulpiaCharID && e.blockedBy == op {
+		if slices.Contains(out, e) {
 			continue
 		}
-		if op.spec.CharID == clemntID && (e.spec.IsFlying || e.blockedBy == op) {
-			continue
-		}
-		if (op.spec.CharID == wisdelCharID || op.spec.CharID == catap2CharID) && e.spec.IsFlying {
+		if e.spec.IsFlying && !allowsFlyingTarget(op.spec.CharID) {
 			continue
 		}
 		if !enemySelectableByOperator(e, selAbility) {
@@ -5052,7 +5144,7 @@ func pickTargets(op *operator, enemies []*enemy, n int, t float64) []*enemy {
 	}
 	//: ---- 选目标的**优先链** ----
 	//:
-	//: 排位是**嘲讽 → 空中 → 防御最高 → 使用远程武器 → 推进度**。
+	//: 排位是**嘲讽 → 空中 → 防御最高 → 使用远程武器 → 剩余路径长度**。
 	//:
 	//:   · 嘲讽是「被强制吸引」，它压过一切优先规则（本仓既有排序把它放第一位）；
 	//:   · 空中：**特性**「优先攻击空中单位」（狙击·速射手那一族）；
@@ -5067,6 +5159,16 @@ func pickTargets(op *operator, enemies []*enemy, n int, t float64) []*enemy {
 	//: 敌人」——两条同时命中时谁先谁后**没有取证**（全库只有他一位这样的干员），
 	//: 本实现把空中排在前面并**具名登记**这条次序未经取证。写成别的次序会改判决，
 	//: 所以这一条不是实现细节，是欠账。
+	// Compare against the default choice before the stable sort changes tie order.
+	var def *enemy
+	if traceOn && len(out) == 0 && len(inRange) > 1 {
+		for _, e := range inRange {
+			if def == nil || e.tauntLevel() > def.tauntLevel() ||
+				(e.tauntLevel() == def.tauntLevel() && e.remainDist() < def.remainDist()) {
+				def = e
+			}
+		}
+	}
 	sort.SliceStable(inRange, func(i, j int) bool {
 		a, b := inRange[i], inRange[j]
 		at, bt := a.tauntLevel(), b.tauntLevel()
@@ -5089,7 +5191,7 @@ func pickTargets(op *operator, enemies []*enemy, n int, t float64) []*enemy {
 				return ar
 			}
 		}
-		return a.progress > b.progress
+		return a.remainDist() < b.remainDist()
 	})
 	for _, e := range inRange {
 		out = append(out, e)
@@ -5100,40 +5202,31 @@ func pickTargets(op *operator, enemies []*enemy, n int, t float64) []*enemy {
 	//: ★ 行使指纹：**只有这一次选择真的被优先规则改变过**才打。
 	//:
 	//: 判据一律是同一个：**「默认规则会选的那一个」与「实际选中的那一个」不是同一个**。
-	//: 默认规则＝(嘲讽, 推进度) 那条既有排序。这一条比「选中的是飞行的」强得多——
+	//: 默认规则＝(嘲讽, 剩余路径长度) 那条既有排序。这一条比「选中的是飞行的」强得多——
 	//: 后者在满屏飞行单位的关卡里恒真，是零信息量的绿；而「默认会选 A、实际选了 B」
 	//: 才是"这条规则真的插进来做了事"。
-	if traceOn && n > 0 && len(out) > 0 && len(inRange) > 1 {
-		var def *enemy
-		for _, e := range inRange {
-			if def == nil || e.spec.TauntLevel > def.spec.TauntLevel ||
-				(e.spec.TauntLevel == def.spec.TauntLevel && e.progress > def.progress) {
-				def = e
-			}
-		}
-		if def != nil && def != out[0] {
-			//: ⚠⚠ 归因**必须逐条判「这条规则是不是真的偏好选中者」**，不能只看
-			//: 「这个干员带不带这条规则」。
-			switch {
-			case op.spec.AirPriority && preferFlying(out[0], def):
-				trace("TRAITAIR t=%.4f op=%s pick=%s def=%s",
-					t, op.spec.Name, out[0].spec.Name, def.spec.Name)
-			case op.spec.PreferHighestDef && out[0].def() > def.def():
-				trace("TRAITDEF t=%.4f op=%s pick=%s(def=%.1f) def=%s(def=%.1f)",
-					t, op.spec.Name, out[0].spec.Name, out[0].def(),
-					def.spec.Name, def.def())
-			case op.spec.PreferHeaviest && out[0].weight() > def.weight():
-				trace("TRAITWEIGHT t=%.4f op=%s pick=%s(w=%.1f) def=%s(w=%.1f)",
-					t, op.spec.Name, out[0].spec.Name, out[0].weight(),
-					def.spec.Name, def.weight())
-			case op.spec.PreferRanged && preferRangedWay(out[0], def):
-				//: 打出来的两个量是**判据本身**（是不是地面 ＋ 远程攻击范围），
-				//: 不是 `ApplyWay`——后者只是旁证，写成它会让读的人以为判据是那个。
-				trace("TRAITRANGE t=%.4f op=%s pick=%s(fly=%t rng=%.2f) def=%s(fly=%t rng=%.2f)",
-					t, op.spec.Name, out[0].spec.Name, out[0].spec.IsFlying,
-					out[0].spec.AttackRange,
-					def.spec.Name, def.spec.IsFlying, def.spec.AttackRange)
-			}
+	if def != nil && def != out[0] {
+		//: ⚠⚠ 归因**必须逐条判「这条规则是不是真的偏好选中者」**，不能只看
+		//: 「这个干员带不带这条规则」。
+		switch {
+		case op.spec.AirPriority && preferFlying(out[0], def):
+			trace("TRAITAIR t=%.4f op=%s pick=%s def=%s",
+				t, op.spec.Name, out[0].spec.Name, def.spec.Name)
+		case op.spec.PreferHighestDef && out[0].def() > def.def():
+			trace("TRAITDEF t=%.4f op=%s pick=%s(def=%.1f) def=%s(def=%.1f)",
+				t, op.spec.Name, out[0].spec.Name, out[0].def(),
+				def.spec.Name, def.def())
+		case op.spec.PreferHeaviest && out[0].weight() > def.weight():
+			trace("TRAITWEIGHT t=%.4f op=%s pick=%s(w=%.1f) def=%s(w=%.1f)",
+				t, op.spec.Name, out[0].spec.Name, out[0].weight(),
+				def.spec.Name, def.weight())
+		case op.spec.PreferRanged && preferRangedWay(out[0], def):
+			//: 打出来的两个量是**判据本身**（是不是地面 ＋ 远程攻击范围），
+			//: 不是 `ApplyWay`——后者只是旁证，写成它会让读的人以为判据是那个。
+			trace("TRAITRANGE t=%.4f op=%s pick=%s(fly=%t rng=%.2f) def=%s(fly=%t rng=%.2f)",
+				t, op.spec.Name, out[0].spec.Name, out[0].spec.IsFlying,
+				out[0].spec.AttackRange,
+				def.spec.Name, def.spec.IsFlying, def.spec.AttackRange)
 		}
 	}
 	return out
@@ -5334,6 +5427,16 @@ func (a *TeamAuraSpec) current(owner, target *operator) (float64, float64) {
 // 所以这里在部署当帧就判一次，不等它"走进来"。
 func regenAuraTick(ops []*operator, dt float64) {
 	for _, owner := range ops {
+		// Continuous regeneration uses current ATK and includes allies outside
+		// direct healing range, including units that reject targeted healing.
+		if owner.spec.GlobalRegenATKRatio > 0 && owner.alive() {
+			amount := owner.atk() * owner.spec.GlobalRegenATKRatio * dt
+			for _, ally := range ops {
+				if ally.alive() && ally.hp < ally.maxHP() {
+					ally.heal(amount)
+				}
+			}
+		}
 		au := owner.spec.RegenAura
 		if au == nil {
 			continue
@@ -5458,7 +5561,7 @@ func enemiesAttackMode(ops []*operator, enemies []*enemy, dt, t float64, spec *S
 		due := false
 		if frameMode {
 			e.attackTimer = e.attackClock.StepTime(e.attackTimer, 1)
-			due = e.attackClock.TimeAtLeast(e.interval())
+			due = e.attackClock.TimeAtLeast(timing.AttackInterval(e.interval()))
 		} else {
 			e.attackClock.Reset()
 			e.attackTimer += dt
@@ -5493,11 +5596,6 @@ func enemiesAttackMode(ops []*operator, enemies []*enemy, dt, t float64, spec *S
 		if act55OnEnemyAttack(e, op, ops, enemies, verdict, t) || dispatchActivityOnEnemyAttack(e, op, ops, enemies, verdict, t) {
 			continue
 		}
-		if e.blockedBy == nil && e.spec.ApplyWay == "RANGED" {
-			if logosTrySpawnEnemyProjectile(ops, e, op, t, verdict) {
-				continue
-			}
-		}
 		atkOverride := -1.0
 		dScale := e.act55DamageScaleToTarget(op)
 		if actScale := dispatchActivityEnemyDamageScale(e, op); actScale != 1.0 {
@@ -5505,6 +5603,9 @@ func enemiesAttackMode(ops []*operator, enemies []*enemy, dt, t float64, spec *S
 		}
 		if dScale != 1.0 {
 			atkOverride = computeEnemyAttackATK(e, ops) * dScale
+		}
+		if spawnEnemyAttack(e, op, ops, atkOverride, times, t) {
+			continue
 		}
 		resolveEnemyAttackHits(e, op, ops, enemies, atkOverride, times, e.spec.DamageType, e.rebornChargeBonus(), t, verdict)
 	}
@@ -5789,6 +5890,48 @@ func (o *operator) hasCamouflage() bool {
 	return false
 }
 
+func higherEnemyPriority(a, b *operator) bool {
+	at, bt := a.tauntLevel()+a.trenchTauntDelta, b.tauntLevel()+b.trenchTauntDelta
+	if at != bt {
+		return at > bt
+	}
+	return a.deploySeq > b.deploySeq
+}
+
+// For targeted chapter abilities only. Area damage and collision checks do
+// not select operators and must not inherit camouflage or taunt filtering.
+func chapterTargets(e *enemy, ops []*operator, radius float64, t float64) []*operator {
+	var pool []*operator
+	for _, op := range ops {
+		if op == nil || !CanEnemySelectOperator(e, op, selAbility, op.blockCamo, t) {
+			continue
+		}
+		if radius > 0 && math.Hypot(e.position[0]-op.cell[0], e.position[1]-op.cell[1]) > radius {
+			continue
+		}
+		pool = append(pool, op)
+	}
+	sort.SliceStable(pool, func(i, j int) bool { return higherEnemyPriority(pool[i], pool[j]) })
+	return pool
+}
+
+// Distance is the primary rule for skills explicitly targeting the nearest unit.
+// Break distance ties using the normal taunt and deployment priorities.
+func nearestChapterTarget(e *enemy, ops []*operator, radius, t float64) *operator {
+	var best *operator
+	bestD := radius
+	for _, op := range ops {
+		if op == nil || !CanEnemySelectOperator(e, op, selAbility, op.blockCamo, t) {
+			continue
+		}
+		d := math.Hypot(op.cell[0]-e.position[0], op.cell[1]-e.position[1])
+		if d < bestD || d == bestD && (best == nil || higherEnemyPriority(op, best)) {
+			best, bestD = op, d
+		}
+	}
+	return best
+}
+
 // enemyTarget 敌人该打谁（`_enemy_target`，sim.py 2851）。
 //
 // ① 挡住自己的干员最优先；② 否则射程内嘲讽等级最高且**最后部署**的那一个（同嘲讽值下后下优先）。
@@ -5805,7 +5948,7 @@ func enemyTarget(e *enemy, ops []*operator, ranged bool) *operator {
 	}
 	var picked *operator
 	bestTaunt := math.Inf(-1)
-	for _, op := range ops { // 列表顺序 = 部署顺序，越靠后越晚
+	for _, op := range ops {
 		if !op.alive() || op.dozeTimer > 0 {
 			continue
 		}
@@ -5826,7 +5969,7 @@ func enemyTarget(e *enemy, ops []*operator, ranged bool) *operator {
 		if num.Hypot(e.position[0]-op.cell[0], e.position[1]-op.cell[1]) <=
 			e.spec.AttackRange {
 			tl := op.tauntLevel() + op.trenchTauntDelta
-			if picked == nil || tl >= bestTaunt {
+			if picked == nil || tl > bestTaunt || (tl == bestTaunt && op.deploySeq >= picked.deploySeq) {
 				picked = op
 				bestTaunt = tl
 			}
@@ -5851,6 +5994,9 @@ func resolve(enemies []*enemy, cost *float64, life *int, t float64,
 			if n := len(e.visits); n == 0 || e.visits[n-1].Cell != cell {
 				e.visits = append(e.visits, routeVisit{cell, t})
 			}
+		}
+		if e.openWindow != 0 && !e.alive() {
+			closeWindow(e, t, verdict)
 		}
 		if e.hp <= 0 && !e.leaked && !e.costAwarded {
 			// 乌尔比安天赋二「血脉的哺养」：击倒敌人时叠加层数（Mod Y Lv2/3 下任意【深海猎人】击倒均叠加）
@@ -5909,13 +6055,21 @@ func resolve(enemies []*enemy, cost *float64, life *int, t float64,
 		if e.hp > 0 && !e.leaked && !e.offMap && e.reachedEnd() {
 			e.leaked = true
 			e.leakTime = t
+			closeWindow(e, t, verdict)
 			if e.isNeutralAlly() {
 				continue
 			}
 			*life -= e.spec.LifeCost
 			verdict.LeakEvents = append(verdict.LeakEvents,
 				[3]any{t, e.spec.Name, e.spec.LifeCost})
+			var bossID string
+			var phase int
+			if e.spec.LevelType == "BOSS" {
+				bossID = e.spec.EnemyID
+				phase = max(1, e.bossPhase())
+			}
 			verdict.LeakPaths = append(verdict.LeakPaths, LeakPathRecord{
+				BossID: bossID, BossPhase: phase,
 				HP: e.hp, MaxHP: e.spec.HP,
 				RevealAt: e.revealAt, RevealCell: e.revealCell, Blocker: e.revealedBy, Hidden: e.disguisedNeutral || e.targetFree&tfHidden != 0, Visits: e.visits,
 				Time:     t,
@@ -6013,13 +6167,9 @@ func (e *enemy) cannotClear() bool {
 // 判决上看不出"是冻结没生效"还是"本来就没人冻它"。写成方法，漏读会编译不过。
 func (e *enemy) frozen() bool { return e.freezeTimer > 0 || e.frozenSnow }
 
-// interval 是这一只**这一刻**的出手间隔：`基础间隔 × 100 / max(20, 总攻速)`。
-//
-// 与干员侧同一条公式（原版 `SkillEffects.attack_interval`）。这条攻速轴上目前
-// 唯一的修正是【寒冷】−30；**没有寒冷时 `× 100/100` 恒等于 `spec.Interval`**，
-// 所以既有的对拍基线一位都不动——这条是刻意的，别在这里顺手加别的因子。
+// Apply the ASPD bounds to the total, then round only at the attack clock.
 func (e *enemy) interval() float64 {
-	aspd := 100.0
+	aspd := derefNone(e.spec.AttackSpeed, 100)
 	if e.coldTimer > 0 {
 		aspd -= coldASPDDown
 	}
@@ -6031,7 +6181,7 @@ func (e *enemy) interval() float64 {
 	if d := dispatchActivityEnemyAspdDelta(e); d != 0 {
 		aspd += d
 	}
-	return e.spec.Interval * 100.0 / math.Max(aspdMin, aspd)
+	return e.spec.Interval * 100.0 / clampASPD(aspd)
 }
 
 // res 是这一只**这一刻**的法术抗性：冻结期间 −15（PRTS《敌人一览/数据》tooltip）。
@@ -6222,6 +6372,9 @@ func (e *enemy) takeTyped(amount float64, dmgType string, src *operator, ignores
 			*e.sim.time, e.spec.Name, e.index, who, amount, dealt, e.hp)
 	}
 	if dealt > 0 && e.sim != nil {
+		if src != nil && e.sim.verdict != nil && e.spec.LevelType == "BOSS" {
+			e.sim.verdict.bossOpDamage += dealt
+		}
 		// 挨打的附加效果（原版 `_enemy_on_hit`）。放在 `take` 里而不是放在
 		// 各个调用点上：普攻、技能、机制伤害都会走到这里，漏一个就是
 		// "某一族效果静默不生效"。
@@ -6840,6 +6993,13 @@ func (o *operator) hurtWithMeta(dealt float64, dmgType string, srcOp *operator, 
 	hpBefore := o.hp
 	o.hp = math.Max(0, o.hp-dealt)
 	o.damageTaken += dealt
+	if o.sim != nil && o.sim.verdict != nil && o.spec.MaxHP > 0 && dealt > 0 {
+		v := o.sim.verdict
+		if v.pressure == nil {
+			v.pressure = make(map[string]float64)
+		}
+		v.pressure[o.spec.Name] += dealt / o.spec.MaxHP
+	}
 	if o.spec.CharID == fartthID && dmgType != "LIFE_LOSS" {
 		if rt, ok := getOperatorState[fartthRuntime](o); ok {
 			rt.remaining = rt.delay
@@ -7028,7 +7188,7 @@ func resolveDamage(atk float64, damageType string, scale, defense, res,
 	floor := raw * 0.05
 	var dealt float64
 	switch damageType {
-	case "MAGIC":
+	case "MAGIC", "ARTS":
 		if res >= 100.0 {
 			dealt = 0
 		} else {

@@ -158,51 +158,39 @@ func buildMainReunionMechSpec(st *Stage, raw map[string]json.RawMessage, difficu
 		}
 	}
 	if raw != nil && len(raw["predefines"]) > 0 {
-		var pre struct {
-			TokenInsts []struct {
-				Position struct {
-					Row int `json:"row"`
-					Col int `json:"col"`
-				} `json:"position"`
-				Hidden    bool
-				Alias     string
-				Direction any `json:"direction"`
-				Inst      struct {
-					CharacterKey string `json:"characterKey"`
-				} `json:"inst"`
-			} `json:"tokenInsts"`
+		pre, err := parseChapterPredefines(raw["predefines"], st.Map.Height)
+		if err != nil {
+			return err
 		}
-		if json.Unmarshal(raw["predefines"], &pre) == nil {
-			hidden := map[string][2]int{}
-			for _, tk := range pre.TokenInsts {
-				if tk.Hidden && tk.Inst.CharacterKey == "trap_021_flame" {
-					hidden[tk.Alias] = [2]int{tk.Position.Col, st.Map.Height - 1 - tk.Position.Row}
-					continue
-				}
-				if isMainReunionTrapKey(tk.Inst.CharacterKey) {
-					cfg.Traps = append(cfg.Traps, mainReunionTrapSpec{
-						Key:  tk.Inst.CharacterKey,
-						Cell: [2]int{tk.Position.Col, tk.Position.Row},
-						Dir:  mainReunionNormalizeDir(tk.Direction),
-					})
-				}
+		hidden := map[string][2]int{}
+		for _, tk := range pre.Tokens {
+			if tk.Hidden && tk.Key == "trap_021_flame" {
+				hidden[tk.Alias] = tk.Cell
+				continue
 			}
-			if len(hidden) > 0 {
-				var branches map[string]struct {
-					Phases []struct{ Actions []waveAction }
-				}
-				if err := json.Unmarshal(raw["branches"], &branches); err != nil {
-					return err
-				}
-				for _, ph := range branches["bsnake_flame"].Phases {
-					var cells [][2]int
-					for _, a := range ph.Actions {
-						if cell, ok := hidden[a.Key]; ok {
-							cells = append(cells, cell)
-						}
+			if isMainReunionTrapKey(tk.Key) {
+				cfg.Traps = append(cfg.Traps, mainReunionTrapSpec{
+					Key:  tk.Key,
+					Cell: tk.Cell,
+					Dir:  mainReunionNormalizeDir(tk.Direction),
+				})
+			}
+		}
+		if len(hidden) > 0 {
+			var branches map[string]struct {
+				Phases []struct{ Actions []waveAction }
+			}
+			if err := json.Unmarshal(raw["branches"], &branches); err != nil {
+				return err
+			}
+			for _, ph := range branches["bsnake_flame"].Phases {
+				var cells [][2]int
+				for _, a := range ph.Actions {
+					if cell, ok := hidden[a.Key]; ok {
+						cells = append(cells, cell)
 					}
-					cfg.FlameGroups = append(cfg.FlameGroups, cells)
 				}
+				cfg.FlameGroups = append(cfg.FlameGroups, cells)
 			}
 		}
 	}
@@ -553,6 +541,12 @@ func mrEmitEvent(ctx *simCtx, t float64, kind, who string) {
 	}
 }
 
+func mrScreenEvent(ctx *simCtx, t float64, kind string, e *enemy) {
+	if ctx != nil && ctx.verdict != nil {
+		ctx.verdict.Events = append(ctx.verdict.Events, Event{T: t, Kind: kind, Who: e.spec.Name, enemyIndex: e.index})
+	}
+}
+
 // ---- BattleHook 实现 ----
 
 type mainReunionBattleHook struct{}
@@ -744,6 +738,20 @@ func (mainReunionBattleHook) ValidateOperatorDeploy(ctx *simCtx, op *operator, c
 		return ActivityDeployDecision{RejectReason: "tile_sealed_by_ice_shield"}
 	}
 	return ActivityDeployDecision{}
+}
+
+func (mainReunionBattleHook) InteractiveDeviceCells(spec *Spec) [][2]int {
+	var cfg mainReunionMechConfig
+	if spec == nil || json.Unmarshal(spec.MechConfig[mainReunionID], &cfg) != nil || !cfg.Enabled {
+		return nil
+	}
+	var out [][2]int
+	for _, tr := range cfg.Traps {
+		if tr.Key == "trap_002_emp" {
+			out = append(out, tr.Cell)
+		}
+	}
+	return out
 }
 
 func (mainReunionBattleHook) OnDeviceSkillUse(ctx *simCtx, cell [2]int, t float64) bool {
@@ -951,11 +959,16 @@ func (mainReunionBattleHook) OnEnemyAttack(e *enemy, op *operator, ops []*operat
 	case mrBossTalula:
 		if e.blockedBy != nil {
 			// 被阻挡：近战 1.0*ATK 真实伤害
-			op.hurt(op.take(atk))
+			op.take(atk)
 		} else {
 			// 未阻挡：远程 0.4*ATK 法术伤害
-			dmg := resolveDamage(atk, "MAGIC", 0.4, op.defense(), op.res(), op.dodgeVs("MAGIC"))
-			op.hurt(op.take(dmg))
+			deliver := func(float64, *Verdict) {
+				dmg := resolveDamage(atk, "MAGIC", 0.4, op.defense(), op.res(), op.dodgeVs("MAGIC"))
+				op.take(dmg)
+			}
+			if !spawnEnemySkillProjectile(e.sim, e, op, [2]float64{}, false, "", "projectile_enemy_talula", e.spec.Name, t, deliver) {
+				deliver(t, verdict)
+			}
 		}
 		return true
 
@@ -966,20 +979,18 @@ func (mainReunionBattleHook) OnEnemyAttack(e *enemy, op *operator, ops []*operat
 			r = 2.5
 		}
 		targets := []*operator{op}
-		for _, cand := range ops {
+		for _, cand := range chapterTargets(e, ops, r, t) {
 			if len(targets) >= 2 {
 				break
 			}
-			if cand == nil || cand == op || !cand.alive() {
+			if cand == op {
 				continue
 			}
-			if mrDist(e.position, cand.cell) <= r {
-				targets = append(targets, cand)
-			}
+			targets = append(targets, cand)
 		}
 		for _, tgt := range targets {
 			dmg := resolveDamage(atk, "MAGIC", 1.0, tgt.defense(), tgt.res(), tgt.dodgeVs("MAGIC"))
-			tgt.hurt(tgt.take(dmg))
+			tgt.take(dmg)
 		}
 		return true
 
@@ -1000,7 +1011,7 @@ func (mainReunionBattleHook) OnEnemyAttack(e *enemy, op *operator, ops []*operat
 	case mrBossFrstar2:
 		// 远程法术 + 5s 寒冷
 		dmg := resolveDamage(atk, "MAGIC", 1.0, op.defense(), op.res(), op.dodgeVs("MAGIC"))
-		op.hurt(op.take(dmg))
+		op.take(dmg)
 		cs.applyOperatorCold(op, 5.0)
 		return true
 
@@ -1008,7 +1019,7 @@ func (mainReunionBattleHook) OnEnemyAttack(e *enemy, op *operator, ops []*operat
 		if e.blockedBy != nil {
 			// 被阻挡：近战 1.0*ATK 物理
 			dmg := resolveDamage(atk, "PHYSICAL", 1.0, op.defense(), op.res(), op.dodgeVs("PHYSICAL"))
-			op.hurt(op.take(dmg))
+			op.take(dmg)
 		} else {
 			// 未阻挡：远程榴弹 0.26*ATK 物理溅射 + 5s 减防 50%
 			for _, cand := range ops {
@@ -1018,7 +1029,7 @@ func (mainReunionBattleHook) OnEnemyAttack(e *enemy, op *operator, ops []*operat
 				if cand == op || mrDist(op.cell, cand.cell) <= 1.0 {
 					cs.applyOperatorDefDebuff(cand, 0.5, 5.0)
 					dmg := resolveDamage(atk, "PHYSICAL", 0.26, cand.defense(), cand.res(), cand.dodgeVs("PHYSICAL"))
-					cand.hurt(cand.take(dmg))
+					cand.take(dmg)
 				}
 			}
 		}
@@ -1034,23 +1045,21 @@ func (mainReunionBattleHook) OnEnemyAttack(e *enemy, op *operator, ops []*operat
 		if !cs.isHighGroundOp(op) {
 			targets = append(targets, op)
 		}
-		for _, cand := range ops {
+		for _, cand := range chapterTargets(e, ops, r, t) {
 			if len(targets) >= 2 {
 				break
 			}
-			if cand == nil || cand == op || !cand.alive() || cs.isHighGroundOp(cand) {
+			if cand == op || cs.isHighGroundOp(cand) {
 				continue
 			}
-			if mrDist(e.position, cand.cell) <= r || e.blockedBy == cand {
-				targets = append(targets, cand)
-			}
+			targets = append(targets, cand)
 		}
 		if len(targets) == 0 {
 			targets = append(targets, op)
 		}
 		for _, tgt := range targets {
 			dmg := resolveDamage(atk, "MAGIC", 1.0, tgt.defense(), tgt.res(), tgt.dodgeVs("MAGIC"))
-			tgt.hurt(tgt.take(dmg))
+			tgt.take(dmg)
 		}
 		return true
 	}
@@ -1267,8 +1276,26 @@ func (mainReunionBattleHook) TickEnemies(ctx *simCtx, dt, t float64) {
 
 func (cs *mainReunionCtxState) tickOperatorStatuses(ctx *simCtx, ops []*operator, dt, t float64) {
 	// 烈焚灼息 (dragon_fire)：每 1.0s 真实伤害 50 + 6*t（30s 内线性爬坡至 230/s），持续 30.5s
-	for op, df := range cs.DragonFire {
-		if op == nil || !op.alive() {
+	// Simultaneous damage can trigger deaths, summon placement and RNG.
+	// Resolve it in deployment order, independent of Go map iteration.
+	var burning []*operator
+	for op := range cs.DragonFire {
+		if op == nil {
+			delete(cs.DragonFire, op)
+			continue
+		}
+		burning = append(burning, op)
+	}
+	sort.Slice(burning, func(i, j int) bool {
+		a, b := burning[i], burning[j]
+		if a.deploySeq != b.deploySeq {
+			return a.deploySeq < b.deploySeq
+		}
+		return a.spec.Name < b.spec.Name
+	})
+	for _, op := range burning {
+		df := cs.DragonFire[op]
+		if df == nil || !op.alive() {
 			delete(cs.DragonFire, op)
 			continue
 		}
@@ -1335,7 +1362,7 @@ func (cs *mainReunionCtxState) tickOperatorStatuses(ctx *simCtx, ops []*operator
 			if b.Rem <= 0 {
 				if b.Target != nil && b.Target.alive() {
 					dmg := resolveDamage(b.ATK, "PHYSICAL", 1.8, b.Target.defense(), b.Target.res(), b.Target.dodgeVs("PHYSICAL"))
-					b.Target.hurt(b.Target.take(dmg))
+					b.Target.take(dmg)
 					mrEmitEvent(ctx, t, "main_reunion_w_c4_explode", b.Target.spec.Name)
 				}
 				continue
@@ -1411,7 +1438,7 @@ func (cs *mainReunionCtxState) tickTraps(ctx *simCtx, ops []*operator, enemies [
 						continue
 					}
 					if mrOpCell(op) == targetCell {
-						op.hurt(op.take(500.0))
+						op.take(500.0)
 					}
 				}
 				for _, e := range enemies {
@@ -1487,7 +1514,7 @@ func (cs *mainReunionCtxState) tickTraps(ctx *simCtx, ops []*operator, enemies [
 				hit := cs.findFirstOpInDir(ops, tr.Cell, tr.Dir)
 				if hit != nil {
 					dmg := resolveDamage(3000.0, "PHYSICAL", 1.0, hit.defense(), hit.res(), hit.dodgeVs("PHYSICAL"))
-					hit.hurt(hit.take(dmg))
+					hit.take(dmg)
 					mrEmitEvent(ctx, t, "main_reunion_ballista_hit", hit.spec.Name)
 				}
 			}
@@ -1565,8 +1592,8 @@ func (cs *mainReunionCtxState) tickTalula(ctx *simCtx, e *enemy, st *mainReunion
 	st.DragonFireTimer -= dt
 	if st.DragonFireTimer <= 0 {
 		st.DragonFireTimer += dfCD
-		for _, op := range ops {
-			if op != nil && op.alive() && !cs.hasDragonFire(op) {
+		for _, op := range chapterTargets(e, ops, 0, t) {
+			if !cs.hasDragonFire(op) {
 				cs.applyDragonFire(op)
 				mrEmitEvent(ctx, t, "main_reunion_dragon_fire", op.spec.Name)
 				break
@@ -1584,7 +1611,7 @@ func (cs *mainReunionCtxState) tickTalula(ctx *simCtx, e *enemy, st *mainReunion
 			}
 			if mrDist(e.position, op.cell) <= 2.5 {
 				dmg := resolveDamage(atk, "MAGIC", 1.0, op.defense(), op.res(), op.dodgeVs("MAGIC"))
-				op.hurt(op.take(dmg))
+				op.take(dmg)
 			}
 		}
 		mrEmitEvent(ctx, t, "main_reunion_dance_fire", e.spec.Name)
@@ -1615,7 +1642,7 @@ func (cs *mainReunionCtxState) tickSmephi(ctx *simCtx, e *enemy, st *mainReunion
 			dmg := float64(len(st.PoisonStacks)) * perStack
 			for _, op := range ops {
 				if op != nil && op.alive() {
-					op.hurt(op.take(dmg))
+					op.take(dmg)
 				}
 			}
 		}
@@ -1732,7 +1759,7 @@ func (cs *mainReunionCtxState) tickBsnake(ctx *simCtx, e *enemy, st *mainReunion
 			e.invincible = true
 			e.spec.Unblockable = true
 			releaseEnemyBlock(e)
-			mrEmitEvent(ctx, t, "main_reunion_bsnake_screen_start", e.spec.Name)
+			mrScreenEvent(ctx, t, "main_reunion_bsnake_screen_start", e)
 		}
 		return
 	}
@@ -1760,10 +1787,10 @@ func (cs *mainReunionCtxState) tickBsnake(ctx *simCtx, e *enemy, st *mainReunion
 				e.hp = 0
 				e.deathTime = t
 				releaseEnemyBlock(e)
-				mrEmitEvent(ctx, t, "main_reunion_bsnake_final_death", e.spec.Name)
+				mrScreenEvent(ctx, t, "main_reunion_bsnake_final_death", e)
 			} else if st.ScreenReturnInvinc > 0 {
 				e.invincibleUntil = math.Max(e.invincibleUntil, t+st.ScreenReturnInvinc)
-				mrEmitEvent(ctx, t, "main_reunion_bsnake_screen_end", e.spec.Name)
+				mrScreenEvent(ctx, t, "main_reunion_bsnake_screen_end", e)
 			}
 		}
 		return
@@ -1780,18 +1807,34 @@ func (cs *mainReunionCtxState) tickBsnake(ctx *simCtx, e *enemy, st *mainReunion
 			mrEmitEvent(ctx, t, "main_reunion_bsnake_summon", e.spec.Name)
 		}
 	}
-	// 3. Ignite (cd=19/init=19)：对至多 2 名未携带烈焚灼息的干员施加
+	// 3. Ignite (cd=19/init=19)：按嘲讽优先、后部署优先对至多 2 名未携带烈焚灼息的可选中我方单位施加
 	st.IgniteTimer -= dt
 	if st.IgniteTimer <= 1e-9 {
 		st.IgniteTimer += 19.0
-		cnt := 0
+		var cands []*operator
 		for _, op := range ops {
-			if op != nil && op.alive() && !cs.hasDragonFire(op) {
-				cs.applyDragonFire(op)
-				cnt++
-				if cnt >= 2 {
-					break
-				}
+			if op == nil || !op.alive() || cs.hasDragonFire(op) {
+				continue
+			}
+			if !CanEnemySelectOperator(e, op, selAbility, op.blockCamo, t) {
+				continue
+			}
+			cands = append(cands, op)
+		}
+		sort.SliceStable(cands, func(i, j int) bool {
+			ti := cands[i].tauntLevel() + cands[i].trenchTauntDelta
+			tj := cands[j].tauntLevel() + cands[j].trenchTauntDelta
+			if ti != tj {
+				return ti > tj
+			}
+			return cands[i].deploySeq > cands[j].deploySeq
+		})
+		cnt := 0
+		for _, op := range cands {
+			cs.applyDragonFire(op)
+			cnt++
+			if cnt >= 2 {
+				break
 			}
 		}
 		if cnt > 0 {
@@ -1850,7 +1893,7 @@ func (cs *mainReunionCtxState) tickPatriot(ctx *simCtx, e *enemy, st *mainReunio
 					continue
 				}
 				if mrDist(e.position, op.cell) <= 1.75 {
-					op.hurt(op.take(dmg))
+					op.take(dmg)
 				}
 			}
 		}
@@ -1889,18 +1932,18 @@ func (cs *mainReunionCtxState) tickPatriot(ctx *simCtx, e *enemy, st *mainReunio
 			var farthest *operator
 			bestDist := -1.0
 			for _, op := range ops {
-				if op == nil || !op.alive() || !cs.isHighGroundOp(op) {
+				if op == nil || !CanEnemySelectOperator(e, op, selAbility, op.blockCamo, t) || !cs.isHighGroundOp(op) {
 					continue
 				}
 				d := mrDist(e.position, op.cell)
-				if d <= 20.0 && d > bestDist {
+				if d <= 20.0 && (d > bestDist || d == bestDist && higherEnemyPriority(op, farthest)) {
 					bestDist = d
 					farthest = op
 				}
 			}
 			if farthest != nil {
 				dmg := resolveDamage(e.atk(), "PHYSICAL", 1.35, farthest.defense(), farthest.res(), farthest.dodgeVs("PHYSICAL"))
-				farthest.hurt(farthest.take(dmg))
+				farthest.take(dmg)
 				mrEmitEvent(ctx, t, "main_reunion_patriot_spear", farthest.spec.Name)
 			}
 		}
@@ -1967,7 +2010,7 @@ func (cs *mainReunionCtxState) tickFrstar2(ctx *simCtx, e *enemy, st *mainReunio
 					scale = 2.0
 				}
 				dmg := resolveDamage(atk, "MAGIC", scale, op.defense(), op.res(), op.dodgeVs("MAGIC"))
-				op.hurt(op.take(dmg))
+				op.take(dmg)
 				cs.applyOperatorCold(op, 10.0)
 			}
 		}
@@ -2011,7 +2054,7 @@ func (cs *mainReunionCtxState) tickFrstar(ctx *simCtx, e *enemy, st *mainReunion
 			}
 			if mrDist(e.position, op.cell) <= 2.0 {
 				dmg := resolveDamage(atk, "MAGIC", 1.5, op.defense(), op.res(), op.dodgeVs("MAGIC"))
-				op.hurt(op.take(dmg))
+				op.take(dmg)
 				cs.applyOperatorAspdDebuff(op, -50.0, 8.0)
 			}
 		}
@@ -2100,7 +2143,7 @@ func (cs *mainReunionCtxState) sealTilesAround(ctx *simCtx, center [2]float64, r
 		cs.SealedCells[ct.cell] = true
 		sealed++
 		if op := opAt[ct.cell]; op != nil && op.alive() {
-			op.hurt(op.take(op.hp + 999999.0))
+			op.take(op.hp + 999999.0)
 		}
 	}
 	if sealed > 0 {
@@ -2146,21 +2189,8 @@ func (cs *mainReunionCtxState) tickFaust(ctx *simCtx, e *enemy, st *mainReunionE
 			scale = 2.5
 		}
 		st.CritTimer += cd
-		// 选择射程内最后部署的干员（若射程 <= 0 则全图索敌）
-		var target *operator
-		for _, op := range ops {
-			if op == nil || !op.alive() {
-				continue
-			}
-			if e.spec.AttackRange > 0 && mrDist(e.position, op.cell) > e.spec.AttackRange {
-				continue
-			}
-			if target == nil || op.deploySeq > target.deploySeq {
-				target = op
-			}
-		}
-		if target != nil {
-			tgt := target
+		if candidates := chapterTargets(e, ops, e.spec.AttackRange, t); len(candidates) > 0 {
+			tgt := candidates[0]
 			atkVal := e.atk()
 			sc := scale
 			deliver := func(hitT float64, _ *Verdict) {
@@ -2168,10 +2198,10 @@ func (cs *mainReunionCtxState) tickFaust(ctx *simCtx, e *enemy, st *mainReunionE
 					return
 				}
 				dmg := resolveDamage(atkVal, "PHYSICAL", sc, tgt.defense(), tgt.res(), tgt.dodgeVs("PHYSICAL"))
-				tgt.hurt(tgt.take(dmg))
+				tgt.take(dmg)
 				mrEmitEvent(ctx, hitT, "main_reunion_faust_crit", tgt.spec.Name)
 			}
-			if !logosTrySpawnHomingSkillProjectile(ops, e, tgt, [2]float64{}, false, "CriticalHit", "projectile_faust_s1", 10.0, e.spec.Name+"→"+tgt.spec.Name, t, ctx.verdict, deliver) {
+			if !spawnEnemySkillProjectile(ctx, e, tgt, [2]float64{}, false, "CriticalHit", "projectile_faust_s1", e.spec.Name+"→"+tgt.spec.Name, t, deliver) {
 				deliver(t, ctx.verdict)
 			}
 		}
@@ -2267,14 +2297,9 @@ func (cs *mainReunionCtxState) tickW(ctx *simCtx, e *enemy, st *mainReunionEnemy
 		if st.HalfHP {
 			maxTargets = 3
 		}
-		var cands []*operator
-		for _, op := range ops {
-			if op != nil && op.alive() {
-				cands = append(cands, op)
-			}
-		}
-		// 优先按距离升序选择目标
-		sort.Slice(cands, func(i, j int) bool {
+		cands := chapterTargets(e, ops, 0, t)
+		// C4 prioritizes proximity, retaining normal priority at equal distance.
+		sort.SliceStable(cands, func(i, j int) bool {
 			return mrDist(e.position, cands[i].cell) < mrDist(e.position, cands[j].cell)
 		})
 		atk := e.atk()
@@ -2311,30 +2336,8 @@ func (cs *mainReunionCtxState) snakeWall(ctx *simCtx, ops []*operator, atk float
 	}
 }
 
-// Resolve a single cardinal ray in stable battlefield order, including escorts.
-func (cs *mainReunionCtxState) snakeRay(ctx *simCtx, ops []*operator, origin, dir [2]int, atk float64, burn bool) {
-	best := math.Inf(1)
-	closer := func(pos [2]float64) bool {
-		x, y := pos[0]-float64(origin[0]), pos[1]-float64(origin[1])
-		d := x*float64(dir[0]) + y*float64(dir[1])
-		if d <= 0 || d >= best || math.Abs(x*float64(dir[1])-y*float64(dir[0])) > 0.5 {
-			return false
-		}
-		best = d
-		return true
-	}
-	var target *operator
-	for _, o := range ops {
-		if o != nil && o.alive() && closer(o.cell) {
-			target = o
-		}
-	}
-	var civ *enemy
-	for _, e := range *ctx.enemies {
-		if e != nil && e.civilian && e.alive() && !e.leaked && !e.offMap && closer(e.position) {
-			civ = e
-		}
-	}
+// Resolve first collision against the live field, including moving escorts.
+func (cs *mainReunionCtxState) snakeRay(ctx *simCtx, _ []*operator, origin, dir [2]int, atk float64, burn bool) {
 	hitOp := func(o *operator, hitT float64, verdict *Verdict) {
 		if verdict != nil {
 			verdict.Events = append(verdict.Events, Event{T: hitT, Kind: "main_reunion_fireball_hit", Who: o.spec.Name})
@@ -2354,7 +2357,6 @@ func (cs *mainReunionCtxState) snakeRay(ctx *simCtx, ops []*operator, origin, di
 		}
 		c.takeTyped(resolveDamage(atk, "MAGIC", 1, c.def(), c.res(), 0), "MAGIC", nil, false)
 	}
-	maxSpan := float64(max(max(cs.MapW, cs.MapH), 16) + 2)
 	projKey := "projectile_enemy_bsnake"
 	abilityHint := "ScreenAttack"
 	if burn {
@@ -2362,25 +2364,14 @@ func (cs *mainReunionCtxState) snakeRay(ctx *simCtx, ops []*operator, origin, di
 		abilityHint = ""
 	}
 	projSpec, _ := resolveEnemyAbilityProjectile(mrBossBsnake, abilityHint, projKey)
-	if logosTrySpawnLinearProjectileSpec(
-		ops,
-		projSpec,
-		[2]float64{float64(origin[0]), float64(origin[1])},
-		[2]float64{float64(dir[0]), float64(dir[1])},
-		best,
-		maxSpan,
-		defaultEnemyProjectileSpeed,
-		projKey,
-		ctx.Time(),
-		ctx.verdict,
-		hitOp,
-		hitCiv,
-	) {
-		return
+	p := enemyShot(projSpec, [2]float64{float64(origin[0]), float64(origin[1])}, projKey, ctx.Time())
+	if !burn && ctx.verdict != nil {
+		p.barrage = &barragePath{launch: ctx.Time()}
+		ctx.verdict.barragePaths = append(ctx.verdict.barragePaths, p.barrage)
 	}
-	if civ != nil {
-		hitCiv(civ, ctx.Time(), nil)
-	} else if target != nil {
-		hitOp(target, ctx.Time(), nil)
-	}
+	p.Mode = ProjMoveLinear
+	p.Dir = [2]float64{float64(dir[0]), float64(dir[1])}
+	p.OnHitOp = func(_ *BattleProjectile, o *operator, t float64, v *Verdict) { hitOp(o, t, v) }
+	p.OnHitCiv = func(_ *BattleProjectile, c *enemy, t float64, v *Verdict) { hitCiv(c, t, v) }
+	ctx.enemyProjectiles.Spawn(p)
 }

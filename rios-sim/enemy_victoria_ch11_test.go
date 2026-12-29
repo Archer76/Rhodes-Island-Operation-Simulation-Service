@@ -430,6 +430,7 @@ func TestVictoriaCh11_NhtankMeleeRangedAndPollutedAtk(t *testing.T) {
 			if !hook.OnEnemyAttack(e, lowOp, ops, enemies, ctx.verdict, 3.0) {
 				t.Fatalf("expected 3rd attack to trigger PollutedRangedAtk")
 			}
+			tickEnemyShots(t, ctx, ops, enemies, .25, 3.25, ctx.verdict)
 			if math.Abs((hpBefore-lowOp.hp)-750.0) > 1e-6 {
 				t.Fatalf("expected PollutedRangedAtk 100%% ATK (750) physical dmg, got %.2f", hpBefore-lowOp.hp)
 			}

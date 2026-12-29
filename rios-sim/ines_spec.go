@@ -78,11 +78,11 @@ type InesConfig struct {
 	S2StealASPD   float64 // 7.0
 	S2StealASPDMx float64 // 70.0
 
-	S3AtkPct     float64 // 1.6
-	S3AtkScale   float64 // 2.0
-	S3Cost       float64 // 1.0
-	S3MaxTarget  int     // 6
-	S3ProjRange  float64 // 1.4
+	S3AtkPct    float64 // 1.6
+	S3AtkScale  float64 // 2.0
+	S3Cost      float64 // 1.0
+	S3MaxTarget int     // 6
+	S3ProjRange float64 // 1.4
 }
 
 type inesDoT struct {
@@ -443,7 +443,7 @@ func (inesHandler) ModifyInterval(o *operator, cur float64) float64 {
 	if !ok || rt.Config.Slot != 2 || rt.S2StolenASPD <= 0 {
 		return cur
 	}
-	return cur * 100.0 / math.Max(aspdMin, 100.0+rt.S2StolenASPD)
+	return cur * 100.0 / clampASPD(100.0+rt.S2StolenASPD)
 }
 
 func (inesHandler) OnHitEnemy(op *operator, target *enemy, dealt, t float64, enemies []*enemy, verdict *Verdict) {

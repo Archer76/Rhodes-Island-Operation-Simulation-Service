@@ -241,57 +241,43 @@ func buildMainVictoriaMechSpec(st *Stage, raw map[string]json.RawMessage, diffic
 		cfg.InitMaxCost = 20
 	}
 	if raw != nil && len(raw["predefines"]) > 0 {
-		var pre struct {
-			TokenInsts []struct {
-				Position struct {
-					Row int `json:"row"`
-					Col int `json:"col"`
-				} `json:"position"`
-				Direction any `json:"direction"`
-				Inst      struct {
-					CharacterKey string `json:"characterKey"`
-				} `json:"inst"`
-				OverrideSkillBlackboard []struct {
-					Key   string  `json:"key"`
-					Value float64 `json:"value"`
-				} `json:"overrideSkillBlackboard"`
-			} `json:"tokenInsts"`
+		pre, err := parseChapterPredefines(raw["predefines"], st.Map.Height)
+		if err != nil {
+			return err
 		}
-		if json.Unmarshal(raw["predefines"], &pre) == nil {
-			for _, tk := range pre.TokenInsts {
-				cell := [2]int{tk.Position.Col, tk.Position.Row}
-				switch tk.Inst.CharacterKey {
-				case "trap_125_bonore", "trap_127_bldore":
-					cfg.Altars = append(cfg.Altars, cell)
-				case "trap_126_outset":
-					cfg.Outsets = append(cfg.Outsets, cell)
-				case "trap_058_gunctrl":
-					initSP := 0.0
-					spCost := 120.0
-					for _, bb := range tk.OverrideSkillBlackboard {
-						switch strings.ToLower(bb.Key) {
-						case "init_sp", "initsp":
-							initSP = bb.Value
-						case "sp_cost", "spcost":
-							if bb.Value > 0 {
-								spCost = bb.Value
-							}
+		for _, tk := range pre.Tokens {
+			cell := tk.Cell
+			switch tk.Key {
+			case "trap_125_bonore", "trap_127_bldore":
+				cfg.Altars = append(cfg.Altars, cell)
+			case "trap_126_outset":
+				cfg.Outsets = append(cfg.Outsets, cell)
+			case "trap_058_gunctrl":
+				initSP := 0.0
+				spCost := 120.0
+				for _, bb := range tk.OverrideSkillBlackboard {
+					switch strings.ToLower(bb.Key) {
+					case "init_sp", "initsp":
+						initSP = bb.Value
+					case "sp_cost", "spcost":
+						if bb.Value > 0 {
+							spCost = bb.Value
 						}
 					}
-					cfg.GunCtrls = append(cfg.GunCtrls, victoriaGunCtrlSpec{
-						Cell: cell, InitSP: initSP, SPCost: spCost,
-					})
-				case "trap_086_larva":
-					cfg.Larvas = append(cfg.Larvas, cell)
-				case "trap_087_allady":
-					cfg.Alladies = append(cfg.Alladies, cell)
-				case "trap_043_dupilr":
-					cfg.Pillars = append(cfg.Pillars, victoriaPillarSpec{
-						Cell: cell, Dir: victoriaParseDir(tk.Direction),
-					})
-				case "trap_045_dublst":
-					cfg.Blasters = append(cfg.Blasters, cell)
 				}
+				cfg.GunCtrls = append(cfg.GunCtrls, victoriaGunCtrlSpec{
+					Cell: cell, InitSP: initSP, SPCost: spCost,
+				})
+			case "trap_086_larva":
+				cfg.Larvas = append(cfg.Larvas, cell)
+			case "trap_087_allady":
+				cfg.Alladies = append(cfg.Alladies, cell)
+			case "trap_043_dupilr":
+				cfg.Pillars = append(cfg.Pillars, victoriaPillarSpec{
+					Cell: cell, Dir: victoriaParseDir(tk.Direction),
+				})
+			case "trap_045_dublst":
+				cfg.Blasters = append(cfg.Blasters, cell)
 			}
 		}
 	}
@@ -406,16 +392,16 @@ type victoriaEnemyState struct {
 	IsWdslmFragment  bool
 
 	// Ch 11 stmkgt
-	Knight          *steamKnightRuntime
-	BornWeak        bool
-	BoostCD         float64
-	BoostActive     bool
-	BoostRem        float64
-	BoostPermanent  bool
-	ZantetsuSP      int
-	HeroBombing     bool
-	Bomb            *steamKnightRuntime
-	HeroBombAimRem  float64
+	Knight         *steamKnightRuntime
+	BornWeak       bool
+	BoostCD        float64
+	BoostActive    bool
+	BoostRem       float64
+	BoostPermanent bool
+	ZantetsuSP     int
+	HeroBombing    bool
+	Bomb           *steamKnightRuntime
+
 	HeroBombNextThr float64 // P1: 0.50; P2: 0.70 -> 0.40 -> 0.10
 
 	// Ch 10 manfri
@@ -471,6 +457,11 @@ func victoriaDistCell(a [2]float64, b [2]int) float64 {
 	return math.Hypot(a[0]-float64(b[0]), a[1]-float64(b[1]))
 }
 
+func victoriaIn3x3(a, b [2]float64) bool {
+	x, y := cellOf(a), cellOf(b)
+	return x[0] >= y[0]-1 && x[0] <= y[0]+1 && x[1] >= y[1]-1 && x[1] <= y[1]+1
+}
+
 func victoriaSameOrCross(a, b [2]float64) bool {
 	dx := math.Abs(math.Round(a[0]) - math.Round(b[0]))
 	dy := math.Abs(math.Round(a[1]) - math.Round(b[1]))
@@ -485,8 +476,8 @@ func victoriaApplyOpDamage(cs *victoriaCtxState, op *operator, raw float64, dmgT
 	switch dmgType {
 	case "TRUE":
 		dmg = raw
-	case "ARTS":
-		dmg = resolveDamage(raw, "ARTS", 1.0, op.defense(), op.res(), op.dodgeVs("ARTS"))
+	case "ARTS", "MAGIC":
+		dmg = resolveDamage(raw, dmgType, 1.0, op.defense(), op.res(), op.dodgeVs(dmgType))
 	default:
 		dmg = resolveDamage(raw, "PHYSICAL", 1.0, op.defense(), op.res(), op.dodgeVs("PHYSICAL"))
 	}
@@ -508,17 +499,17 @@ func victoriaHasActiveAltar(cs *victoriaCtxState) bool {
 	return false
 }
 
-func victoriaPickTargetOp(ctx *simCtx, origin [2]float64, maxRange float64, highestATK bool) *operator {
+func victoriaPickTargetOp(ctx *simCtx, e *enemy, maxRange float64, highestATK bool, t float64) *operator {
 	if ctx == nil || ctx.ops == nil {
 		return nil
 	}
 	var best *operator
 	bestScore := -1.0
 	for _, op := range *ctx.ops {
-		if op == nil || !op.alive() {
+		if op == nil || !CanEnemySelectOperator(e, op, selAbility, op.blockCamo, t) {
 			continue
 		}
-		d := victoriaDist(origin, op.cell)
+		d := victoriaDist(e.position, op.cell)
 		if maxRange > 0 && d > maxRange {
 			continue
 		}
@@ -526,11 +517,37 @@ func victoriaPickTargetOp(ctx *simCtx, origin [2]float64, maxRange float64, high
 		if highestATK {
 			score = op.atk()
 		} else {
-			score = 1000.0 - d
+			score = -d
 		}
-		if best == nil || score > bestScore {
+		if best == nil || score > bestScore || score == bestScore && higherEnemyPriority(op, best) {
 			best = op
 			bestScore = score
+		}
+	}
+	return best
+}
+
+// HalfHPSummon prefers isolated operators, then the last deployment.
+// Neighbours count even when they are not selectable as the mark itself.
+func wdslmMarkTarget(ctx *simCtx, e *enemy, t float64) *operator {
+	if ctx.ops == nil {
+		return nil
+	}
+	var best *operator
+	isolatedBest := false
+	for _, op := range *ctx.ops {
+		if op == nil || op.isSummon || !CanEnemySelectOperator(e, op, selAbility, op.blockCamo, t) {
+			continue
+		}
+		isolated := true
+		for _, other := range *ctx.ops {
+			if other != nil && other != op && other.alive() && victoriaIn3x3(op.cell, other.cell) {
+				isolated = false
+				break
+			}
+		}
+		if best == nil || isolated && !isolatedBest || isolated == isolatedBest && op.deploySeq > best.deploySeq {
+			best, isolatedBest = op, isolated
 		}
 	}
 	return best
@@ -838,10 +855,12 @@ func (mainVictoriaBattleHook) OnEnemyInit(e *enemy) {
 			setEnemyActState(e, mainVictoriaID, newSteamKnight(e, cs.Cfg.H11.Knight))
 			return
 		}
-		var bomb *steamKnightRuntime
-		if id == steamKnightID && cs.Cfg.Bombs != nil {
-			bomb = &steamKnightRuntime{cfg: steamKnightConfig{heroBombConfig: *cs.Cfg.Bombs, Threshold: [2]float64{0.5, 0.3}}, originalUnblockable: e.spec.Unblockable, originalUntargetable: e.targetFree&tfUntargetable != 0, palsyImmune: e.palsy.immune}
+		// Legacy specs without enemyDbRefs use the base HeroBomb blackboard.
+		cfg := heroBombConfig{Aim: [2]float64{8, 8}, BombScale: [2]float64{.50, .40}}
+		if cs.Cfg.Bombs != nil {
+			cfg = *cs.Cfg.Bombs
 		}
+		bomb := &steamKnightRuntime{cfg: steamKnightConfig{heroBombConfig: cfg, Threshold: [2]float64{.5, .3}}, originalUnblockable: e.spec.Unblockable, originalUntargetable: e.targetFree&tfUntargetable != 0, palsyImmune: e.palsy.immune}
 		boostInit := 25.0
 		if cs.Cfg.HardMode {
 			boostInit = 40.0
@@ -948,6 +967,18 @@ func (mainVictoriaBattleHook) DeployStageTrap(ctx *simCtx, charID string, cell [
 		return true
 	}
 	return false
+}
+
+func (mainVictoriaBattleHook) InteractiveDeviceCells(spec *Spec) [][2]int {
+	var cfg mainVictoriaConfig
+	if spec == nil || json.Unmarshal(spec.MechConfig[mainVictoriaID], &cfg) != nil || !cfg.Enabled {
+		return nil
+	}
+	out := append(cfg.Outsets, cfg.Alladies...)
+	for _, p := range cfg.Pillars {
+		out = append(out, p.Cell)
+	}
+	return out
 }
 
 func (mainVictoriaBattleHook) OnDeviceSkillUse(ctx *simCtx, cell [2]int, t float64) bool {
@@ -1517,7 +1548,7 @@ func (mainVictoriaBattleHook) OnEnemyDamagedTyped(e *enemy, dealt float64, dmgTy
 		if st.Phase == 2 && !st.IsWdslmFragment && !st.HalfHP2Triggered && e.spec.HP > 0 && e.hp <= e.spec.HP*0.50 {
 			st.HalfHP2Triggered = true
 			e.invincibleUntil = math.Max(e.invincibleUntil, t+20.0)
-			if target := victoriaPickTargetOp(e.sim, e.position, 0, false); target != nil {
+			if target := wdslmMarkTarget(e.sim, e, t); target != nil {
 				ef := cs.opEff(target)
 				ef.RetreatMarked = true
 				ef.RetreatMarkRem = 15.0
@@ -1534,23 +1565,7 @@ func (mainVictoriaBattleHook) OnEnemyDamagedTyped(e *enemy, dealt float64, dmgTy
 				st.Knight.ascend(e, st, t)
 				return
 			}
-			if st.Bomb != nil {
-				st.Bomb.ascend(e, st, t)
-				return
-			}
-			st.HeroBombing = true
-			st.HeroBombAimRem = 8.0
-			e.invincible = true
-			e.spec.IsFlying = true
-			releaseEnemyBlock(e)
-			if st.Phase == 1 {
-				st.HeroBombNextThr = 0 // P1 仅 50% 一次
-			} else {
-				st.HeroBombNextThr -= 0.30
-			}
-			if e.sim.verdict != nil {
-				e.sim.verdict.Events = append(e.sim.verdict.Events, Event{T: t, Kind: "stmkgt_herobomb_ascend", Who: e.spec.Name})
-			}
+			st.Bomb.ascend(e, st, t)
 		}
 
 	case "mandra":
@@ -1832,7 +1847,7 @@ func tickVictoriaBlord(ctx *simCtx, cs *victoriaCtxState, e *enemy, st *victoria
 		st.BloodFountainTick += dt
 		if st.BloodFountainTick >= 5.0 {
 			st.BloodFountainTick -= 5.0
-			if target := victoriaPickTargetOp(ctx, e.position, 0, false); target != nil && ctx.ops != nil {
+			if target := victoriaPickTargetOp(ctx, e, 0, false, t); target != nil && ctx.ops != nil {
 				for _, op := range *ctx.ops {
 					if op != nil && op.alive() && victoriaSameOrCross(op.cell, target.cell) {
 						victoriaApplyOpDamage(cs, op, 800, "ARTS")
@@ -1875,7 +1890,7 @@ func tickVictoriaBlord(ctx *simCtx, cs *victoriaCtxState, e *enemy, st *victoria
 			if st.BloodFountainTick >= 5.0 {
 				st.BloodFountainTick -= 5.0
 				st.BloodFountain2Cnt--
-				if target := victoriaPickTargetOp(ctx, e.position, 0, false); target != nil && ctx.ops != nil {
+				if target := victoriaPickTargetOp(ctx, e, 0, false, t); target != nil && ctx.ops != nil {
 					for _, op := range *ctx.ops {
 						if op != nil && op.alive() && victoriaSameOrCross(op.cell, target.cell) {
 							victoriaApplyOpDamage(cs, op, e.atk()*0.50, "ARTS")
@@ -1988,12 +2003,16 @@ func tickVictoriaWdslm(ctx *simCtx, cs *victoriaCtxState, e *enemy, st *victoria
 	st.SyncAtkCD -= dt
 	if st.SyncAtkCD <= 0 {
 		st.SyncAtkCD = 20.0
-		if target := victoriaPickTargetOp(ctx, e.position, 2.5, false); target != nil {
-			scale := 1.0
-			if st.IsP2 {
-				scale = 1.5
+		if ctx.ops != nil {
+			targets := chapterTargets(e, *ctx.ops, 0, t)
+			if len(targets) > 0 {
+				target := targets[0]
+				scale := 1.0
+				if st.IsP2 {
+					scale = 1.5
+				}
+				victoriaApplyOpDamage(cs, target, e.atk()*scale, "PHYSICAL")
 			}
-			victoriaApplyOpDamage(cs, target, e.atk()*scale, "PHYSICAL")
 		}
 	}
 
@@ -2002,7 +2021,7 @@ func tickVictoriaWdslm(ctx *simCtx, cs *victoriaCtxState, e *enemy, st *victoria
 		st.SyncSummonAtkCD -= dt
 		if st.SyncSummonAtkCD <= 0 {
 			st.SyncSummonAtkCD = 50.0
-			if target := victoriaPickTargetOp(ctx, e.position, 0, false); target != nil && ctx.ops != nil {
+			if target := victoriaPickTargetOp(ctx, e, 0, false, t); target != nil && ctx.ops != nil {
 				for _, op := range *ctx.ops {
 					if op != nil && op.alive() && victoriaSameOrCross(op.cell, target.cell) {
 						damage := 375.0 // legacy hand-written specs without enemyDbRefs
@@ -2048,60 +2067,15 @@ func tickVictoriaStmkgt(ctx *simCtx, cs *victoriaCtxState, e *enemy, st *victori
 			st.BoostPermanent = true
 			st.BoostActive = true
 			// P2 入场立刻触发 HeroBomb，后续每损失 30% HP (70%, 40%, 10%)
-			if st.Bomb != nil {
-				steamEvent(ctx, t, "stmkgt_p2_enter", e.spec.Name)
-				st.Bomb.ascend(e, st, t)
-				return
-			}
-			st.HeroBombing = true
-			st.HeroBombAimRem = 8.0
-			st.HeroBombNextThr = 0.70
-			e.invincible = true
-			e.spec.IsFlying = true
-			releaseEnemyBlock(e)
-			if ctx.verdict != nil {
-				ctx.verdict.Events = append(ctx.verdict.Events, Event{T: t, Kind: "stmkgt_p2_enter", Who: e.spec.Name})
-			}
+			steamEvent(ctx, t, "stmkgt_p2_enter", e.spec.Name)
+			st.Bomb.ascend(e, st, t)
 		}
 		return
 	}
 
 	// HeroBomb 升空瞄准 8s -> 3x3 轰炸（至多 8 击，P1 50% / P2 40% ATK 法伤）
 	if st.HeroBombing {
-		if st.Bomb != nil {
-			st.Bomb.tickBomb(ctx, e, st, t)
-			return
-		}
-		st.HeroBombAimRem -= dt
-		if st.HeroBombAimRem <= 0 {
-			st.HeroBombing = false
-			e.invincible = false
-			e.spec.IsFlying = false
-			scale := 0.50
-			if st.Phase == 2 {
-				scale = 0.40
-			}
-			if target := victoriaPickTargetOp(ctx, e.position, 0, false); target != nil && ctx.ops != nil {
-				hits := 0
-				for round := 0; round < 8 && hits < 8; round++ {
-					for _, op := range *ctx.ops {
-						if hits >= 8 {
-							break
-						}
-						if op != nil && op.alive() && math.Abs(op.cell[0]-target.cell[0]) <= 1.1 && math.Abs(op.cell[1]-target.cell[1]) <= 1.1 {
-							victoriaApplyOpDamage(cs, op, e.atk()*scale, "ARTS")
-							hits++
-						}
-					}
-					if hits == 0 {
-						break
-					}
-				}
-			}
-			if ctx.verdict != nil {
-				ctx.verdict.Events = append(ctx.verdict.Events, Event{T: t, Kind: "stmkgt_herobomb_land", Who: e.spec.Name})
-			}
-		}
+		st.Bomb.tickBomb(ctx, e, st, t)
 		return
 	}
 
@@ -2223,7 +2197,7 @@ func tickVictoriaMandra(ctx *simCtx, cs *victoriaCtxState, e *enemy, st *victori
 	st.PetrifyCD -= dt
 	if st.PetrifyCD <= 0 {
 		st.PetrifyCD = 15.0
-		if target := victoriaPickTargetOp(ctx, e.position, 1.5, true); target != nil {
+		if target := victoriaPickTargetOp(ctx, e, 1.5, true, t); target != nil {
 			victoriaApplyOpDamage(cs, target, e.atk(), "ARTS")
 			ef := cs.opEff(target)
 			ef.PetrifyRem = math.Max(ef.PetrifyRem, 5.0)

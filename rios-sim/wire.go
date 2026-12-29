@@ -286,7 +286,9 @@ type OperatorSpec struct {
 	//: 医疗：这个人的**平A 是治疗**（原版 `OperatorUnit.heals`）。
 	//: 但技能可以把这一击改成伤害（凯尔希·思衡托技2「攻击变为射出医疗单元」）——
 	//: 判据是技能自己有没有写攻击倍率，见 `operatorsAttack`。
-	Heals bool `json:"heals,omitempty"`
+	Heals               bool    `json:"heals,omitempty"`
+	HealTargets         int     `json:"heal_targets,omitempty"`
+	GlobalRegenATKRatio float64 `json:"global_regen_atk_ratio,omitempty"`
 	//: 特性正文含「技能可以治疗友方单位」（守护者那一族，如斑点）：**技能开启期间**
 	//: 平A 变成治疗。与 `heals` 互补——两族的判据在 `sim.go::operatorsAttack`
 	//: 里分两路（`heals` 恒为治疗、`heals_on_skill` 只在技能期间治疗）。
@@ -521,18 +523,8 @@ type SkillSpec struct {
 	Displacement       *MechDisplacementSpec `json:"displacement,omitempty"`
 }
 
-// SkillUseSpec 是一次**手动开技能**的请求。
-//
-// 与 `DeploySpec` 同样按"那一刻"判：时刻到了，找**站在这一格上的、活着的**
-// 干员记一笔请求（`sim.use_skill` → `_alive_op_at(position)`，原版 2006-2009）。
-// 找不到人（已经阵亡/撤退/格子上的不是它）就什么也不发生——请求不是命令。
-//
-// 为什么不按"干员对象下标"传：原版就是按**格子**找人的，改成下标等于换一套
-// 判据；同一格上换了人（撤了重放）时两者的结果会不同。
-type SkillUseSpec struct {
-	Time float64 `json:"time"`
-	Cell [2]int  `json:"cell"`
-}
+// Keep the builder and wire schema identical, including legacy cell-only requests.
+type SkillUseSpec = SpecSkillUse
 
 // RetreatSpec 是一条**撤退请求**：时刻 ＋ 干员。
 //
@@ -650,16 +642,17 @@ type SpawnSpec struct {
 	EnemyID                  string                    `json:"enemy_id"`
 	Level                    int                       `json:"level"`
 
-	HP                 float64 `json:"hp"`
-	ATK                float64 `json:"atk"`
-	DEF                float64 `json:"def"`
-	RES                float64 `json:"res"`
-	LevelType          string  `json:"level_type,omitempty"`
-	EpDamageResistance float64 `json:"ep_damage_resistance,omitempty"`
-	EpResistance       float64 `json:"ep_resistance,omitempty"`
-	MoveSpeed          float64 `json:"move_speed"`
-	Interval           float64 `json:"interval"`
-	DamageType         string  `json:"damage_type"`
+	HP                 float64  `json:"hp"`
+	ATK                float64  `json:"atk"`
+	DEF                float64  `json:"def"`
+	RES                float64  `json:"res"`
+	LevelType          string   `json:"level_type,omitempty"`
+	EpDamageResistance float64  `json:"ep_damage_resistance,omitempty"`
+	EpResistance       float64  `json:"ep_resistance,omitempty"`
+	MoveSpeed          float64  `json:"move_speed"`
+	Interval           float64  `json:"interval"`
+	AttackSpeed        *float64 `json:"attack_speed,omitempty"`
+	DamageType         string   `json:"damage_type"`
 
 	AttackRange float64 `json:"attack_range"`
 	ApplyWay    string  `json:"apply_way"`
@@ -876,6 +869,8 @@ type SpawnSpec struct {
 
 // LeakPathRecord 记录单次漏怪敌人的真实行进格（MAA 坐标），用于求解器精确反查动态召唤物与分裂怪路线。
 type LeakPathRecord struct {
+	BossID     string `json:"boss_id,omitempty"`
+	BossPhase  int    `json:"boss_phase,omitempty"`
 	Visits     []routeVisit
 	RevealAt   float64
 	RevealCell [2]int
@@ -909,17 +904,29 @@ type CivilianLoss struct {
 
 // Verdict 是一场战斗的结果。字段名与 `BattleResult` 对齐，便于逐项对拍。
 type Verdict struct {
-	escortBlockers []string
-	lastHostile    float64
-	CivilianLosses []CivilianLoss `json:"civilian_losses,omitempty"`
-	Won            bool           `json:"won"`
-	Elapsed        float64        `json:"elapsed"`
-	Life           int            `json:"life"`
-	Kills          int            `json:"kills"`
-	Leaks          int            `json:"leaks"`
-	Deployed       int            `json:"deployed"`
-	OperatorDeaths int            `json:"operator_deaths"`
-	DamageDealt    float64        `json:"damage_dealt"`
+	pressure                 map[string]float64
+	healingAtDeath           map[allyDeath]map[[2]int]bool
+	VulnerableAt             []float64             `json:"vulnerable_at,omitempty"`
+	VulnerabilityWindows     []VulnerabilityWindow `json:"vulnerability_windows,omitempty"`
+	deviceRules              map[[2]int]deviceRule
+	stints                   []deploymentStint
+	replaceCells             map[[2]int]bool
+	peakSlots                int
+	initialDP, dpCap, dpStep float64
+	deviceCells              [][2]int
+	bossOpDamage             float64
+	barragePaths             []*barragePath
+	escortBlockers           []string
+	lastHostile              float64
+	CivilianLosses           []CivilianLoss `json:"civilian_losses,omitempty"`
+	Won                      bool           `json:"won"`
+	Elapsed                  float64        `json:"elapsed"`
+	Life                     int            `json:"life"`
+	Kills                    int            `json:"kills"`
+	Leaks                    int            `json:"leaks"`
+	Deployed                 int            `json:"deployed"`
+	OperatorDeaths           int            `json:"operator_deaths"`
+	DamageDealt              float64        `json:"damage_dealt"`
 	// Per-target attacks where an exact active module source removes the ranged penalty.
 	SkillRangedExemptions int  `json:"skill_ranged_exemptions,omitempty"`
 	FriendlyHealsRejected int  `json:"friendly_heals_rejected,omitempty"`
@@ -965,11 +972,12 @@ type Verdict struct {
 
 // Event 是时间线上的一笔。
 type Event struct {
-	T      float64            `json:"t"`
-	Kind   string             `json:"kind"`
-	Who    string             `json:"who"`
-	Heal   *HealEventDetail   `json:"heal,omitempty"`
-	Damage *DamageEventDetail `json:"damage,omitempty"`
+	enemyIndex int                // battle-local identity for paired barrage events
+	T          float64            `json:"t"`
+	Kind       string             `json:"kind"`
+	Who        string             `json:"who"`
+	Heal       *HealEventDetail   `json:"heal,omitempty"`
+	Damage     *DamageEventDetail `json:"damage,omitempty"`
 }
 
 // Optional per-target damage witness; raw source remains in operator provenance.

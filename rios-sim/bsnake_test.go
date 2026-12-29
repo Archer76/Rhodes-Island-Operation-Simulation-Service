@@ -119,10 +119,15 @@ func TestBlackSnakeFirstCollision(t *testing.T) {
 	ctx := &simCtx{enemies: &enemies, time: new(float64)}
 	op := &operator{hp: 3000, cell: [2]float64{7, 2}}
 	cs.snakeWall(ctx, []*operator{op}, 1500)
+	if op.hp != 3000 || civ.hp != 3500 {
+		t.Fatal("fireball hit on launch")
+	}
+	tickEnemyShots(t, ctx, []*operator{op}, enemies, 3.2, 3.2, nil)
 	if civ.hp != 3500 || op.hp != 1500 {
 		t.Fatalf("hp=%g / %g", civ.hp, op.hp)
 	}
 	cs.snakeWall(ctx, nil, 1500)
+	tickEnemyShots(t, ctx, nil, enemies, 5.2, 8.4, nil)
 	if civ.hp != 2000 {
 		t.Fatal(civ.hp)
 	}
@@ -192,67 +197,61 @@ func TestBlackSnakeFireballLogosS3SlowAndClear(t *testing.T) {
 	// Fire a full-screen wall from x=-1
 	cs.snakeWall(ctx, ops, 1500)
 
-	// 1. Row 5 (uncovered) hits civUncovered immediately.
-	if civUncovered.hp != 2000 {
-		t.Fatalf("uncovered civilian should take immediate 1500 dmg, got hp=%g", civUncovered.hp)
+	logos.sim = ctx
+	if len(ctx.enemyProjectiles.Projectiles) != cs.MapH || civUncovered.hp != 3500 || frontOp.hp != 4000 {
+		t.Fatal("all rows must launch before any impacts")
 	}
-	// 2. Row 2 has frontOp at x=2 BEFORE Logos S3 (x=4..6): hits frontOp immediately, not intercepted.
-	if frontOp.hp != 2500 || civBlocked.hp != 3500 {
-		t.Fatalf("front blocker should absorb row 2 immediately: frontOp=%g civBlocked=%g", frontOp.hp, civBlocked.hp)
+	advance := func() {
+		now += gameLogicDT
+		logosTick(ops, enemies, gameLogicDT, now, verdict)
+		tickEnemyShots(t, ctx, ops, enemies, gameLogicDT, now, verdict)
 	}
-	// 3. Row 1 passes through Logos S3: deferred as tracked linear projectile, civCovered untouched.
-	if civCovered.hp != 3500 {
-		t.Fatalf("covered civilian should not be hit immediately, got hp=%g", civCovered.hp)
-	}
-	if len(logos.logosState.S3Projectiles) != 1 {
-		t.Fatalf("expected 1 tracked linear fireball on row 1, got %d", len(logos.logosState.S3Projectiles))
-	}
-
+	covered := ctx.enemyProjectiles.Projectiles[1]
 	// Advance 2.5s: at real client speed 2.5 cells/s, fireball reaches x=3.5 at 1.8s
 	// and stalls at 0.05x speed (0.125 cells/s) inside Logos S3 [4..6, 1].
 	for i := 0; i < 75; i++ {
-		now += gameLogicDT
-		logosTick(ops, enemies, gameLogicDT, now, verdict)
+		advance()
 	}
-	if civCovered.hp != 3500 || len(logos.logosState.S3Projectiles) != 1 {
-		t.Fatalf("fireball should still be stalled inside Logos S3: civHP=%g projs=%d", civCovered.hp, len(logos.logosState.S3Projectiles))
+	if frontOp.hp != 2500 || civBlocked.hp != 3500 || civCovered.hp != 3500 || civUncovered.hp != 3500 {
+		t.Fatal("unexpected collision before 2.5 s")
 	}
-	posX := logos.logosState.S3Projectiles[0].Pos[0]
+	posX := covered.Pos[0]
 	if posX < 3.5 || posX > 6.5 {
 		t.Fatalf("expected stalled fireball inside S3 range [4..6], got x=%.2f", posX)
 	}
 
 	// End Logos S3: stalled fireball inside range is cleared (0 damage to civCovered).
 	logos.skillActive = false
-	now += gameLogicDT
-	logosTick(ops, enemies, gameLogicDT, now, verdict)
-	if len(logos.logosState.S3Projectiles) != 0 || civCovered.hp != 3500 {
-		t.Fatalf("expected S3 end to clear stalled fireball: projs=%d civHP=%g", len(logos.logosState.S3Projectiles), civCovered.hp)
+	advance()
+	for i := 0; i < 90; i++ {
+		advance()
+	}
+	if civUncovered.hp != 2000 || civCovered.hp != 3500 || civBlocked.hp != 3500 {
+		t.Fatal("wrong fireball intercepted")
 	}
 	if !mrHasEvent(verdict, "logos_s3_projectile_clear") {
 		t.Fatal("expected logos_s3_projectile_clear event")
 	}
 
+	ctx.enemyProjectiles.Clear() // isolate the next volley from empty rows
 	// 4. Negative control: fireball that exits S3 range before S3 ends survives and hits civCovered.
 	logos.skillActive = true
 	logos.logosState.S3WasActive = true
 	cs.snakeRay(ctx, ops, [2]int{-1, 1}, [2]int{1, 0}, 1500, false)
-	if len(logos.logosState.S3Projectiles) != 1 {
-		t.Fatalf("expected 1 projectile spawned, got %d", len(logos.logosState.S3Projectiles))
+	if len(ctx.enemyProjectiles.Projectiles) != 1 {
+		t.Fatalf("expected 1 projectile spawned, got %d", len(ctx.enemyProjectiles.Projectiles))
 	}
 	// Advance until it passes x=7 (outside S3 cells [4..6, 1]; at 2.5*0.05=0.125 cells/s,
 	// crossing 3 cells takes ~24s -> ~720 frames), then end S3.
-	for i := 0; i < 1000 && len(logos.logosState.S3Projectiles) > 0 && logos.logosState.S3Projectiles[0].Pos[0] < 7.5; i++ {
-		now += gameLogicDT
-		logosTick(ops, enemies, gameLogicDT, now, verdict)
+	for i := 0; i < 1000 && len(ctx.enemyProjectiles.Projectiles) > 0 && ctx.enemyProjectiles.Projectiles[0].Pos[0] < 7.5; i++ {
+		advance()
 	}
-	if len(logos.logosState.S3Projectiles) != 1 {
-		t.Fatalf("expected projectile still flying past S3 range, got %d", len(logos.logosState.S3Projectiles))
+	if len(ctx.enemyProjectiles.Projectiles) != 1 {
+		t.Fatalf("expected projectile still flying past S3 range, got %d", len(ctx.enemyProjectiles.Projectiles))
 	}
 	logos.skillActive = false
-	for i := 0; i < 60 && len(logos.logosState.S3Projectiles) > 0; i++ {
-		now += gameLogicDT
-		logosTick(ops, enemies, gameLogicDT, now, verdict)
+	for i := 0; i < 90 && len(ctx.enemyProjectiles.Projectiles) > 0; i++ {
+		advance()
 	}
 	if civCovered.hp != 2000 {
 		t.Fatalf("expected out-of-range fireball to resume full speed and hit civilian, got hp=%g", civCovered.hp)

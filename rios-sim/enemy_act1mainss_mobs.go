@@ -785,10 +785,10 @@ func (act1MainMobsBattleHook) TickEnemies(ctx *simCtx, dt, t float64) {
 			if !st.LaserActive && st.LaserCD <= 0 && st.Charges > 0 && ctx.ops != nil {
 				// 寻找同行或同列我方单位
 				var bestOp *operator
-				bestDist := math.MaxFloat64
+
 				dirX, dirY := 0.0, 0.0
 				for _, op := range *ctx.ops {
-					if op == nil || !op.alive() {
+					if op == nil || !CanEnemySelectOperator(e, op, selAbility, op.blockCamo, t) {
 						continue
 					}
 					dx := op.cell[0] - e.position[0]
@@ -798,9 +798,7 @@ func (act1MainMobsBattleHook) TickEnemies(ctx *simCtx, dt, t float64) {
 					if !sameRow && !sameCol {
 						continue
 					}
-					d := math.Hypot(dx, dy)
-					if d < bestDist {
-						bestDist = d
+					if bestOp == nil || higherEnemyPriority(op, bestOp) {
 						bestOp = op
 						if sameRow && (!sameCol || math.Abs(dx) >= math.Abs(dy)) {
 							if dx >= 0 {

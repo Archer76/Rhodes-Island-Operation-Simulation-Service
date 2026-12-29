@@ -48,18 +48,20 @@ const defaultPerOp = 6
 // 漏进排序，把 `perOp` 截断边界上的候选换掉）。
 // 这里排过序只是为了输出确定 —— 判据按集合比，不逐元素比顺序。
 type CandidateRow struct {
-	GlobalSkill int      `json:"-"`
-	Operator    string   `json:"operator"`
-	CharID      string   `json:"char_id"`
-	Position    [2]int   `json:"position"`
-	Direction   string   `json:"direction"`
-	Skill       int      `json:"skill"`
-	Mastery     int      `json:"mastery"`
-	SkillLevel  int      `json:"skill_level"`
-	Dwell       float64  `json:"dwell"`
-	Visits      int      `json:"visits"`
-	Value       float64  `json:"value"`
-	Cells       [][2]int `json:"cells"`
+	baseCells, activeCells [][2]int
+	baseDwell, activeDwell float64
+	GlobalSkill            int      `json:"-"`
+	Operator               string   `json:"operator"`
+	CharID                 string   `json:"char_id"`
+	Position               [2]int   `json:"position"`
+	Direction              string   `json:"direction"`
+	Skill                  int      `json:"skill"`
+	Mastery                int      `json:"mastery"`
+	SkillLevel             int      `json:"skill_level"`
+	Dwell                  float64  `json:"dwell"`
+	Visits                 int      `json:"visits"`
+	Value                  float64  `json:"value"`
+	Cells                  [][2]int `json:"cells"`
 }
 
 // CandidateStats 是**行使计数**：这一层把候选从多少压到了多少。
@@ -85,7 +87,8 @@ type CandidateStats struct {
 
 // CandidatesQuery 是 `candidates` 命令的 spec。
 type CandidatesQuery struct {
-	inputs *buildInputs
+	loadouts map[string][]CandidateRow
+	inputs   *buildInputs
 	//: 名册 JSON 的路径（`core.ReadRoster` 读得动的那种）。
 	//:
 	//: ★ 走**文件**而不是走桥的名册应答：桥那边只送 5 个字段（char_id/name/
@@ -276,6 +279,7 @@ func CandidatesFor(level, path, difficulty string, q CandidatesQuery) (Candidate
 		return out, err
 	}
 	index := NewArrivalIndex(arrivals)
+	heat := solverHeat(q.inputs, st, lib, arrivals)
 
 	//: 站位的候选池照 Python：`list(melee_spots) + list(ranged_spots)` ——
 	//: **先地面后高台**，行主序。顺序影响平局取谁（见文件头）。
@@ -288,11 +292,6 @@ func CandidatesFor(level, path, difficulty string, q CandidatesQuery) (Candidate
 	for _, c := range st.Map.RangedSpots() {
 		rangedSet[c] = true
 	}
-	rangeTbl, err := LoadRangeTable()
-	if err != nil {
-		return out, err
-	}
-
 	dirs := q.Directions
 	if len(dirs) == 0 {
 		dirs = SearchDirections
@@ -330,12 +329,8 @@ func CandidatesFor(level, path, difficulty string, q CandidatesQuery) (Candidate
 			return out, err
 		}
 		//: 练度折算失败 ⇒ 照 Python 跳过这一位（那一侧是 `except: continue`）
-		cfg := OperatorCalcConfig{CharID: cid, Elite: entry.Elite,
-			Level: entry.Level, Potential: entry.Potential,
-			ModuleLevel: entry.ModuleLevel}
-		if entry.Module != nil {
-			cfg.Module = *entry.Module
-		}
+		cfg := rosterCalcConfig(entry)
+		cfg.CharID = cid
 		stt, err := OperatorStatsFor(cfg, "")
 		if err != nil {
 			stats.UnitFailed++
@@ -361,91 +356,57 @@ func CandidatesFor(level, path, difficulty string, q CandidatesQuery) (Candidate
 			stats.RangedOps++
 		}
 
-		code, err := operatorRangeCode(cid, entry.Elite)
-		if err != nil {
-			stats.UnitFailed++
-			continue
+		templates := q.loadouts[name]
+		if q.loadouts == nil {
+			templates = []CandidateRow{{Operator: name, CharID: cid, Skill: slot, Mastery: mastery, SkillLevel: skillLevel}}
 		}
-		raw, ok := rangeTbl[code]
-		if !ok {
-			//: Python 那边 `_range_cells` 吞掉异常给空集合 ⇒ 这一位一个候选都没有
-			stats.RangeMissing++
-			continue
-		}
-		//: 自身格：判据与 `operators.go` **共用一份**（`operatorCoversSelfCell`，只有要塞补）。
-		//: 补错这一格，「搜索用范围」与「模拟器执行用范围」就是两个集合。
-		coversSelf, cerr := operatorCoversSelfCell(cid)
-		if cerr != nil {
-			stats.UnitFailed++
-			continue
-		}
-		base := withSelfCell(raw, coversSelf)
-
-		local := []CandidateRow{}
-		for _, pos := range cells {
-			if !spots[pos] {
-				stats.NotInSpots++
+		for rank, template := range templates {
+			ranges := resolvedRanges(template, roster)
+			if len(ranges.basic)+len(ranges.active) == 0 {
+				stats.RangeMissing++
 				continue
 			}
-			stats.PositionsTried++
-			for _, d := range dirs {
-				fp, ferr := Footprint(base, d, pos[0], pos[1])
-				if ferr != nil {
+			local := []CandidateRow{}
+			for _, pos := range cells {
+				if !spots[pos] {
+					stats.NotInSpots++
 					continue
 				}
-				//: 去掉重复格（Python 的 frozenset —— 见文件头第 3 条）
-				seen := map[[2]int]bool{}
-				cs := make([][2]int, 0, len(fp))
-				for _, c := range fp {
-					cell := [2]int{c[0], c[1]}
-					if seen[cell] {
+				stats.PositionsTried++
+				for _, d := range dirs {
+					c := template
+					c.Position, c.Direction = pos, d
+					ranges.score(&c, index, heat, atk)
+					if len(c.Cells) == 0 {
+						stats.EmptyRange++
 						continue
 					}
-					seen[cell] = true
-					cs = append(cs, cell)
-				}
-				if len(cs) == 0 {
-					stats.EmptyRange++
-					continue
-				}
-				dwell := index.Dwell(cs, negInf(), posInf())
-				if dwell <= 0 {
-					//: **几何上就接不到任何敌人** —— 剪掉的最多的一支
-					stats.VisitsZero++
-					continue
-				}
-				sort.Slice(cs, func(i, j int) bool {
-					if cs[i][0] != cs[j][0] {
-						return cs[i][0] < cs[j][0]
+					if c.Dwell <= 0 {
+						stats.VisitsZero++
+						continue
 					}
-					return cs[i][1] < cs[j][1]
-				})
-				local = append(local, CandidateRow{
-					Operator: name, CharID: cid, Position: pos, Direction: d,
-					Skill: slot, Mastery: mastery, SkillLevel: skillLevel, Dwell: dwell,
-					Visits: index.Count(cs, negInf(), posInf()),
-					Value:  dwell * atk, Cells: cs,
-				})
+					local = append(local, c)
+				}
 			}
+			stats.AllCandidates += len(local)
+			//: 稳定排序（Python 的 `list.sort` 稳定 ⇒ 同价值保持插入序）
+			sort.SliceStable(local, func(i, j int) bool { return local[i].Value > local[j].Value })
+			//: 同一个站位的四个朝向只留最好的那个：站同一格换朝向不值得各试一遍
+			seenPos := map[[2]int]bool{}
+			kept := 0
+			for _, c := range local {
+				if seenPos[c.Position] {
+					continue
+				}
+				seenPos[c.Position] = true
+				all = append(all, c)
+				kept++
+				if kept >= perOp || (rank > 0 && kept >= 2) {
+					break
+				}
+			}
+			stats.Kept += kept
 		}
-		stats.AllCandidates += len(local)
-		//: 稳定排序（Python 的 `list.sort` 稳定 ⇒ 同价值保持插入序）
-		sort.SliceStable(local, func(i, j int) bool { return local[i].Value > local[j].Value })
-		//: 同一个站位的四个朝向只留最好的那个：站同一格换朝向不值得各试一遍
-		seenPos := map[[2]int]bool{}
-		kept := 0
-		for _, c := range local {
-			if seenPos[c.Position] {
-				continue
-			}
-			seenPos[c.Position] = true
-			all = append(all, c)
-			kept++
-			if kept >= perOp {
-				break
-			}
-		}
-		stats.Kept += kept
 	}
 	sort.SliceStable(all, func(i, j int) bool { return all[i].Value > all[j].Value })
 	out.Rows = all

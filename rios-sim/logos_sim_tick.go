@@ -31,9 +31,6 @@ func logosTick(ops []*operator, enemies []*enemy, dt, t float64, verdict *Verdic
 			clearLogosS3ProjectilesInRange(op, st, t, verdict)
 			st.S3WasActive = false
 		}
-		if len(st.S3Projectiles) > 0 {
-			tickLogosS3Projectiles(op, st, ops, enemies, dt, t, verdict)
-		}
 		if !op.alive() {
 			// 撤退/倒下：把挂在敌人身上的减速撤销，再清状态。
 			st.reset()

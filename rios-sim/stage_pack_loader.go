@@ -338,6 +338,7 @@ func LoadStageFromPack(packPath string, stageID string, difficulty string, enemy
 		}
 		if stats != nil {
 			sp.IsFlying = stats.IsFlying
+			sp.AttackSpeed = stats.AttackSpeed
 			sp.TauntLevel = int(stats.TauntLevel)
 			sp.KillCost = stats.KillCost
 			sp.RawSources = cloneEnemySources(stats.RawSources)

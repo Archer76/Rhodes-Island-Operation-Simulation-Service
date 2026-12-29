@@ -263,3 +263,26 @@ func TestCostAutomaticUsesSkillAndRetreatOnNextFrame(t *testing.T) {
 	v = runCostPrimitive(t, s)
 	assertCostTime(t, v, "waiter", 16.0/30)
 }
+
+func TestCostRegularOperatorRetreatHalfRefund(t *testing.T) {
+	// Regular operator (RetreatRefund=false, paidCost=11) refunds floor(11/2) = 5 DP on manual retreat.
+	s := costPrimitive(11, 99, 100)
+	addCostPrimitive(s, "regular", 11, 0, false)
+	s.Retreats = []RetreatSpec{{Time: 0.5, Operator: "regular"}}
+	// waiter costs 5 DP -> should deploy immediately after regular retreats at 0.5s (frame 15 -> next frame 16/30).
+	addCostPrimitive(s, "waiter5", 5, 0, true)
+	v := runCostPrimitive(t, s)
+	assertCostTime(t, v, "waiter5", 16.0/30)
+
+	// Verify floor rounding: waiter costing 6 DP cannot deploy immediately from 5 DP refund.
+	s2 := costPrimitive(11, 99, 100)
+	addCostPrimitive(s2, "regular", 11, 0, false)
+	s2.Retreats = []RetreatSpec{{Time: 0.5, Operator: "regular"}}
+	addCostPrimitive(s2, "waiter6", 6, 0, true)
+	v2 := runCostPrimitive(t, s2)
+	for _, ev := range v2.Events {
+		if ev.Kind == "deploy" && ev.Who == "waiter6" {
+			t.Fatalf("expected waiter6 (cost 6) not to deploy immediately from floor(11/2)=5 refund, deployed at %.4f", ev.T)
+		}
+	}
+}

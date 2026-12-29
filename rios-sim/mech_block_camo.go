@@ -855,7 +855,7 @@ func SelectEnemyTargetWithCamouflage(e *enemy, ops []*operator, ranged bool, kin
 		dy := e.position[1] - op.cell[1]
 		if math.Hypot(dx, dy) <= e.spec.AttackRange {
 			tl := op.tauntLevel() + op.trenchTauntDelta
-			if picked == nil || tl >= bestTaunt {
+			if picked == nil || tl > bestTaunt || (tl == bestTaunt && op.deploySeq >= picked.deploySeq) {
 				picked = op
 				bestTaunt = tl
 			}
@@ -1426,7 +1426,7 @@ func ApplyConditionalInterval(op *operator, curInterval float64, mods PanelModif
 	if validAttackTiming(tSpec) {
 		return timingInterval(tSpec, op.freeAttackSpeed()+op.hpAttackSpeed()+mods.ASPDFlat)
 	}
-	return math.Max(opsMinInterval, curInterval*100.0/math.Max(aspdMin, 100.0+mods.ASPDFlat))
+	return math.Max(opsMinInterval, curInterval*100.0/clampASPD(100.0+mods.ASPDFlat))
 }
 
 // ApplyConditionalRespawnTime applies conditional respawn time delta (floored at 0).

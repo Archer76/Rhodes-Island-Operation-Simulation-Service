@@ -120,44 +120,44 @@ func walkVisits(pts [][2]float64, t0, speed float64, name, enemyID string,
 	if len(pts) < 2 {
 		return out, t0
 	}
-	cum := 0.0
-	for i, p := range pts {
-		if i == 0 {
-			seg := num.Hypot(pts[1][0]-p[0], pts[1][1]-p[1])
-			if seg == 0 {
-				seg = 1.0 //: 权威的 `or 1.0`
-			}
-			half := 0.0
-			if speed > 0 {
-				half = 0.5 * seg / speed
-			}
-			cell := [2]int{int(math.RoundToEven(p[0])), int(math.RoundToEven(p[1]))}
-			out = append(out, Visit{Cell: cell, Enter: t0, Exit: t0 + half,
-				Name: name, EnemyID: enemyID, Route: route})
+	if speed <= 0 {
+		return []Visit{{Cell: cellOf(pts[0]), Enter: t0, Exit: t0, Name: name, EnemyID: enemyID, Route: route}}, math.Inf(1)
+	}
+	// Split at half-integer cell boundaries. Simultaneous X/Y crossings make no extra visit.
+	t := t0
+	for i, b := range pts[1:] {
+		a := pts[i]
+		dx, dy := b[0]-a[0], b[1]-a[1]
+		duration := num.Hypot(dx, dy) / speed
+		if duration == 0 {
 			continue
 		}
-		seg := num.Hypot(p[0]-pts[i-1][0], p[1]-pts[i-1][1])
-		cum += seg
-		if speed <= 0 {
-			continue
+		cuts := []float64{0, 1}
+		for axis := range 2 {
+			lo, hi := min(a[axis], b[axis]), max(a[axis], b[axis])
+			for edge := math.Floor(lo+0.5) + 0.5; edge < hi; edge++ {
+				cuts = append(cuts, (edge-a[axis])/(b[axis]-a[axis]))
+			}
 		}
-		tv := t0 + cum/speed
-		half := 0.5 * seg / speed
-		cell := [2]int{int(math.RoundToEven(p[0])), int(math.RoundToEven(p[1]))}
-		out = append(out, Visit{Cell: cell, Enter: tv - half, Exit: tv + half,
-			Name: name, EnemyID: enemyID, Route: route})
+		sort.Float64s(cuts)
+		for j, end := range cuts[1:] {
+			start := cuts[j]
+			if start == end {
+				continue
+			}
+			mid := (start + end) / 2
+			cell := cellOf([2]float64{a[0] + mid*dx, a[1] + mid*dy})
+			if n := len(out); n > 0 && out[n-1].Cell == cell {
+				out[n-1].Exit = t + end*duration
+			} else {
+				out = append(out, Visit{Cell: cell, Enter: t + start*duration, Exit: t + end*duration, Name: name, EnemyID: enemyID, Route: route})
+			}
+		}
+		t += duration
 	}
-	end := math.Inf(1)
-	if speed > 0 {
-		end = t0 + cum/speed
-	}
-	return out, end
+	return out, t
 }
 
-// Length 是整条路线的**行走**总格数，不含待命与离场（`eta.py:85` 的 `length`）。
-//
-// 加在 `RoutePlan` 上而不是加字段：`routeplans` 的应答形状已经被判据钉住了
-// （`check_stagepath_go.py` 逐字段比），多一个字段就是在改那份契约。
 func (p RoutePlan) Length() float64 {
 	if len(p.Legs) > 0 {
 		xs := make([]float64, 0, len(p.Legs))
@@ -225,6 +225,9 @@ func EnemyArrivals(st *Stage, lib *EnemyLibrary, speedScale float64,
 		stats.Timeline++
 		spawnT := item.Time
 		enemyID := item.Spawn.EnemyID
+		if friendlyNeutralSpawn(enemyID) {
+			continue
+		}
 		level := item.Spawn.Level
 		routeIndex := item.Spawn.RouteIndex
 		plan, ok := plans[routeIndex]
@@ -273,6 +276,9 @@ func EnemyArrivals(st *Stage, lib *EnemyLibrary, speedScale float64,
 						pts = append(pts, [2]float64{float64(p[0]), float64(p[1])})
 					}
 					vs, nt := walkVisits(pts, t, speed, name, enemyID, routeIndex)
+					if len(visits) == 0 && !vanished && len(vs) > 0 {
+						vs[0].Enter = spawnT
+					}
 					visits = append(visits, vs...)
 					t = nt
 				case "vanish":
@@ -281,7 +287,7 @@ func EnemyArrivals(st *Stage, lib *EnemyLibrary, speedScale float64,
 					t += leg.Seconds
 				default:
 					stats.WaitLegs++
-					if len(visits) > 0 {
+					if len(visits) > 0 && visits[len(visits)-1].Exit == t {
 						last := visits[len(visits)-1]
 						visits[len(visits)-1] = Visit{Cell: last.Cell, Enter: last.Enter,
 							Exit: last.Exit + leg.Seconds, Name: name,
@@ -335,8 +341,12 @@ type ArrivalIndex struct {
 // `vs.sort(key=lambda v: v.enter)` 同口径（Python 的排序稳定，Go 这里也必须稳定：
 // 下游 `visits()` 按序拼接，平局顺序变了，切片结果就变了）。
 func NewArrivalIndex(arrivals []EnemyArrival) *ArrivalIndex {
-	idx := &ArrivalIndex{Arrivals: arrivals, byCell: map[[2]int][]Visit{}}
+	idx := &ArrivalIndex{byCell: map[[2]int][]Visit{}}
 	for _, a := range arrivals {
+		if friendlyNeutralSpawn(a.EnemyID) {
+			continue
+		}
+		idx.Arrivals = append(idx.Arrivals, a)
 		for _, v := range a.Visits {
 			idx.byCell[v.Cell] = append(idx.byCell[v.Cell], v)
 		}

@@ -43,4 +43,6 @@ func ReadPlanShape(path string) (PlayPlan, error) { return core.ReadPlanShape(pa
 func ParsePlan(obj map[string]json.RawMessage) (PlayPlan, error) { return core.ParsePlan(obj) }
 
 // ParsePlanShape 解析一份打法的 JSON 对象并仅做结构校验。转发到 core。
-func ParsePlanShape(obj map[string]json.RawMessage) (PlayPlan, error) { return core.ParsePlanShape(obj) }
+func ParsePlanShape(obj map[string]json.RawMessage) (PlayPlan, error) {
+	return core.ParsePlanShape(obj)
+}

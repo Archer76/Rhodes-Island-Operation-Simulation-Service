@@ -275,21 +275,21 @@ func victoriaCh10CountSupplyAuras(ctx *simCtx) (normalStacks, eliteStacks int) {
 }
 
 // victoriaCh10PickNextChainTarget 在距 cur.cell 半径 maxRadius 内选取最近的未访问存活我方单位。
-func victoriaCh10PickNextChainTarget(cur *operator, ops []*operator, visited map[*operator]bool, maxRadius float64) *operator {
+func victoriaCh10PickNextChainTarget(e *enemy, cur *operator, ops []*operator, visited map[*operator]bool, maxRadius, t float64) *operator {
 	if cur == nil || maxRadius <= 0 {
 		return nil
 	}
 	var best *operator
 	bestDist := math.Inf(1)
 	for _, cand := range ops {
-		if cand == nil || !cand.alive() || cand.dozeTimer > 0 || visited[cand] {
+		if cand == nil || visited[cand] || !CanEnemySelectOperator(e, cand, selAbility, cand.blockCamo, t) {
 			continue
 		}
 		d := math.Hypot(cand.cell[0]-cur.cell[0], cand.cell[1]-cur.cell[1])
 		if d > maxRadius+1e-9 {
 			continue
 		}
-		if best == nil || d < bestDist-1e-9 || (math.Abs(d-bestDist) <= 1e-9 && cand.slot < best.slot) {
+		if best == nil || d < bestDist || (d == bestDist && higherEnemyPriority(cand, best)) {
 			best = cand
 			bestDist = d
 		}
@@ -425,7 +425,7 @@ func (victoriaCh10BattleHook) OnEnemyAttackHit(e *enemy, op *operator, ops []*op
 		cur := op
 		scale := 1.0
 		for len(visited) < 4 {
-			next := victoriaCh10PickNextChainTarget(cur, ops, visited, 1.6)
+			next := victoriaCh10PickNextChainTarget(e, cur, ops, visited, 1.6, t)
 			if next == nil {
 				break
 			}

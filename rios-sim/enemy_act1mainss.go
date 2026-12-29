@@ -80,26 +80,17 @@ func buildAct1MainMechSpec(st *Stage, raw map[string]json.RawMessage, difficulty
 		}
 	}
 	if raw != nil && len(raw["predefines"]) > 0 {
-		var pre struct {
-			TokenInsts []struct {
-				Position struct {
-					Row int `json:"row"`
-					Col int `json:"col"`
-				} `json:"position"`
-				Inst struct {
-					CharacterKey string `json:"characterKey"`
-				} `json:"inst"`
-			} `json:"tokenInsts"`
+		pre, err := parseChapterPredefines(raw["predefines"], st.Map.Height)
+		if err != nil {
+			return err
 		}
-		if json.Unmarshal(raw["predefines"], &pre) == nil {
-			for _, tk := range pre.TokenInsts {
-				cell := [2]int{tk.Position.Col, tk.Position.Row}
-				switch tk.Inst.CharacterKey {
-				case "trap_162_lrctrl":
-					cfg.PollutedCells = append(cfg.PollutedCells, cell)
-				case "trap_159_lrcore":
-					cfg.CoreCells = append(cfg.CoreCells, cell)
-				}
+		for _, tk := range pre.Tokens {
+			cell := tk.Cell
+			switch tk.Key {
+			case "trap_162_lrctrl":
+				cfg.PollutedCells = append(cfg.PollutedCells, cell)
+			case "trap_159_lrcore":
+				cfg.CoreCells = append(cfg.CoreCells, cell)
 			}
 		}
 	}
@@ -284,6 +275,14 @@ func (act1MainBattleHook) OnEnemyInit(e *enemy) {
 			Kind: "lrccon",
 		})
 	}
+}
+
+func (act1MainBattleHook) InteractiveDeviceCells(spec *Spec) [][2]int {
+	var cfg act1MainMechConfig
+	if spec == nil || json.Unmarshal(spec.MechConfig[act1MainID], &cfg) != nil || !cfg.Enabled {
+		return nil
+	}
+	return cfg.CoreCells
 }
 
 func (act1MainBattleHook) OnDeviceSkillUse(ctx *simCtx, cell [2]int, t float64) bool {

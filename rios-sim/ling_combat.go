@@ -578,7 +578,7 @@ func lingSimTick(ops []*operator, enemies []*enemy, dt, t float64, spec *Spec, v
 			if tok.SimOp == nil {
 				tokAtk, _, tokAspd, isMagic := st.EffectiveTokenStats(tok)
 				if tok.BaseAttackTime > 0 {
-					tokInterval := tok.BaseAttackTime * (100.0 / math.Max(aspdMin, tokAspd))
+					tokInterval := tok.BaseAttackTime * (100.0 / clampASPD(tokAspd))
 					tok.AttackTimer += dt
 					if tok.AttackTimer >= tokInterval {
 						tgts := lingPickTargetsInRange(lingTokenRangeCells(tok), nil, enemies, 1)

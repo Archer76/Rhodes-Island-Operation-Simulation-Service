@@ -143,4 +143,3 @@ func asclnResolveDeaths(ops []*operator, enemies []*enemy, t float64, verdict *V
 		}
 	}
 }
-

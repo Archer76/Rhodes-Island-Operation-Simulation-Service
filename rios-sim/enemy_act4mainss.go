@@ -47,22 +47,13 @@ func buildAct4MainMechSpec(st *Stage, raw map[string]json.RawMessage, difficulty
 		FirewallDR:   0.9,
 	}
 	if raw != nil && len(raw["predefines"]) > 0 {
-		var pre struct {
-			TokenInsts []struct {
-				Position struct {
-					Row int `json:"row"`
-					Col int `json:"col"`
-				} `json:"position"`
-				Inst struct {
-					CharacterKey string `json:"characterKey"`
-				} `json:"inst"`
-			} `json:"tokenInsts"`
+		pre, err := parseChapterPredefines(raw["predefines"], st.Map.Height)
+		if err != nil {
+			return err
 		}
-		if json.Unmarshal(raw["predefines"], &pre) == nil {
-			for _, tk := range pre.TokenInsts {
-				if tk.Inst.CharacterKey == "trap_329_rift" {
-					cfg.RiftCells = append(cfg.RiftCells, [2]int{tk.Position.Col, tk.Position.Row})
-				}
+		for _, tk := range pre.Tokens {
+			if tk.Key == "trap_329_rift" {
+				cfg.RiftCells = append(cfg.RiftCells, tk.Cell)
 			}
 		}
 	}
@@ -407,47 +398,31 @@ func act4MainAddOpDot(cs *act4MainCtxState, op *operator, dps, dur float64) {
 	})
 }
 
-func act4MainFireLineAttack(ctx *simCtx, cs *act4MainCtxState, e *enemy, horizontal bool, physScale, stunDur, trueDPS, dotDur float64) {
+func act4MainFireLineAttack(ctx *simCtx, cs *act4MainCtxState, e *enemy, horizontal bool, physScale, stunDur, trueDPS, dotDur float64) bool {
 	if ctx == nil || ctx.ops == nil || e == nil {
-		return
+		return false
 	}
-	ec := [2]int{int(math.RoundToEven(e.position[0])), int(math.RoundToEven(e.position[1]))}
-	var targets []*operator
+	// Information Flood selects one direction in a three-lane band. Each
+	// lane then collides independently, ignoring targetability (enemy_skill).
+	axis := 1
+	if horizontal {
+		axis = 0
+	}
+	origin := cellOf(e.position)
+	var target *operator
 	for _, op := range *ctx.ops {
-		if op == nil || !op.alive() {
+		if op == nil || !CanEnemySelectOperator(e, op, selAbility, op.blockCamo, ctx.Now()) {
 			continue
 		}
-		oc := [2]int{int(math.RoundToEven(op.cell[0])), int(math.RoundToEven(op.cell[1]))}
-		if (horizontal && oc[1] == ec[1]) || (!horizontal && oc[0] == ec[0]) {
-			targets = append(targets, op)
+		if math.Abs(op.cell[1-axis]-float64(origin[1-axis])) > 1 {
+			continue
+		}
+		if target == nil || higherEnemyPriority(op, target) {
+			target = op
 		}
 	}
-	// 若同排/同列无干员，退化为取最近在场干员所在行/列
-	if len(targets) == 0 {
-		var nearest *operator
-		bestD := math.MaxFloat64
-		for _, op := range *ctx.ops {
-			if op == nil || !op.alive() {
-				continue
-			}
-			d := math.Hypot(op.cell[0]-e.position[0], op.cell[1]-e.position[1])
-			if d < bestD {
-				bestD = d
-				nearest = op
-			}
-		}
-		if nearest != nil {
-			nc := [2]int{int(math.RoundToEven(nearest.cell[0])), int(math.RoundToEven(nearest.cell[1]))}
-			for _, op := range *ctx.ops {
-				if op == nil || !op.alive() {
-					continue
-				}
-				oc := [2]int{int(math.RoundToEven(op.cell[0])), int(math.RoundToEven(op.cell[1]))}
-				if (horizontal && oc[1] == nc[1]) || (!horizontal && oc[0] == nc[0]) {
-					targets = append(targets, op)
-				}
-			}
-		}
+	if target == nil {
+		return false
 	}
 	applyLineHit := func(op *operator, atkVal float64) {
 		if op == nil || !op.alive() {
@@ -469,11 +444,9 @@ func act4MainFireLineAttack(ctx *simCtx, cs *act4MainCtxState, e *enemy, horizon
 	atkVal := e.atk()
 	hint := "VerticalLine"
 	fallbackKey := "projectile_enemy_muama_line_v"
-	dirs := [][2]float64{{0, 1}, {0, -1}}
 	if horizontal {
 		hint = "HorizontalLineAttack"
 		fallbackKey = "projectile_enemy_muama_line_h"
-		dirs = [][2]float64{{1, 0}, {-1, 0}}
 	}
 	if strings.Contains(e.spec.EnemyID, "mutwin") {
 		if horizontal {
@@ -483,23 +456,17 @@ func act4MainFireLineAttack(ctx *simCtx, cs *act4MainCtxState, e *enemy, horizon
 		}
 	}
 	ps, _ := resolveEnemyAbilityProjectile(e.spec.EnemyID, hint, fallbackKey)
-	if _, s3Cells, moveScale := findActiveLogosS3(*ctx.ops); len(s3Cells) > 0 && moveScale > 0 {
-		maxDist := 24.0
-		spawnedAny := false
-		for _, dir := range dirs {
-			if logosTrySpawnPiercingLinearProjectileSpec(*ctx.ops, ps, e.position, dir, maxDist, 10.0, e.spec.Name+"→"+hint, ctx.Now(), ctx.verdict, func(op *operator, _ float64, _ *Verdict) {
-				applyLineHit(op, atkVal)
-			}) {
-				spawnedAny = true
-			}
-		}
-		if spawnedAny {
-			return
-		}
+	dir := [2]float64{}
+	dir[axis] = math.Copysign(1, target.cell[axis]-e.position[axis])
+	for offset := -1; offset <= 1; offset++ {
+		pos := e.position
+		pos[1-axis] = float64(origin[1-axis] + offset)
+		p := enemyShot(ps, pos, hint, ctx.Now())
+		p.Mode, p.Dir = ProjMoveLinear, dir
+		p.OnHitOp = func(_ *BattleProjectile, op *operator, _ float64, _ *Verdict) { applyLineHit(op, atkVal) }
+		ctx.enemyProjectiles.Spawn(p)
 	}
-	for _, op := range targets {
-		applyLineHit(op, atkVal)
-	}
+	return true
 }
 
 func (act4MainBattleHook) TickEnemies(ctx *simCtx, dt, t float64) {
@@ -563,15 +530,13 @@ func (act4MainBattleHook) TickEnemies(ctx *simCtx, dt, t float64) {
 			}
 			// HorizontalLineAttack (100% ATK phys + 8s Stun + 120 True/s 8s)
 			st.HorizRem -= dt
-			if st.HorizRem <= 0 {
+			if st.HorizRem <= 0 && act4MainFireLineAttack(ctx, cs, e, true, 1.0, 8.0, 120.0, 8.0) {
 				st.HorizRem = st.HorizCD
-				act4MainFireLineAttack(ctx, cs, e, true, 1.0, 8.0, 120.0, 8.0)
 			}
 			// VerticalLine (100% ATK phys + 10s Stun + 120 True/s 10s)
 			st.VertRem -= dt
-			if st.VertRem <= 0 {
+			if st.VertRem <= 0 && act4MainFireLineAttack(ctx, cs, e, false, 1.0, 10.0, 120.0, 10.0) {
 				st.VertRem = st.VertCD
-				act4MainFireLineAttack(ctx, cs, e, false, 1.0, 10.0, 120.0, 10.0)
 			}
 
 		case "mutwin":
@@ -591,14 +556,12 @@ func (act4MainBattleHook) TickEnemies(ctx *simCtx, dt, t float64) {
 				continue
 			}
 			st.HorizRem -= dt
-			if st.HorizRem <= 0 {
+			if st.HorizRem <= 0 && act4MainFireLineAttack(ctx, cs, e, true, 1.0, 5.0, 200.0, 5.0) {
 				st.HorizRem = st.HorizCD
-				act4MainFireLineAttack(ctx, cs, e, true, 1.0, 5.0, 200.0, 5.0)
 			}
 			st.VertRem -= dt
-			if st.VertRem <= 0 {
+			if st.VertRem <= 0 && act4MainFireLineAttack(ctx, cs, e, false, 1.0, 5.0, 200.0, 5.0) {
 				st.VertRem = st.VertCD
-				act4MainFireLineAttack(ctx, cs, e, false, 1.0, 5.0, 200.0, 5.0)
 			}
 
 		case "musnake":

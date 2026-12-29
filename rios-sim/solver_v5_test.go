@@ -391,6 +391,7 @@ func TestLeakRouteIndexDirectBlockAndFlyingDistinction(t *testing.T) {
 				deployCost: 23,
 			},
 			{
+				air:        airModes{basic: true, active: true},
 				cand:       CandidateRow{Operator: "逻各斯", Position: [2]int{5, 0}, Direction: "Down", Skill: 3},
 				coverSet:   map[[2]int]bool{{4, 1}: true, {5, 1}: true, {6, 1}: true, {4, 2}: true, {5, 2}: true},
 				isMelee:    false,
@@ -911,8 +912,8 @@ func TestBenchSwapVacatedCell(t *testing.T) {
 	seed := scoredState{state: []CandidateRow{{Operator: "weak"}, {Operator: "ally", Position: [2]int{1, 0}}},
 		v: &Verdict{OperatorDeaths: 2, Events: []Event{{Kind: "deploy", Who: "weak"}, {Kind: "death", Who: "weak", T: 8}, {Kind: "death", Who: "ally", T: 20}}}}
 	pool := &allyCoveragePool{entries: []allyCoverageEntry{
-		{cand: CandidateRow{Operator: "medic", Position: [2]int{3, 0}}, coverSet: map[[2]int]bool{{0, 0}: true}, allyTiles: 10},
-		{cand: CandidateRow{Operator: "medic", Position: [2]int{4, 0}}, coverSet: map[[2]int]bool{{1, 0}: true}},
+		{isMedic: true, cand: CandidateRow{Operator: "medic", Position: [2]int{3, 0}}, coverSet: map[[2]int]bool{{0, 0}: true}, allyTiles: 10},
+		{isMedic: true, cand: CandidateRow{Operator: "medic", Position: [2]int{4, 0}}, coverSet: map[[2]int]bool{{1, 0}: true}},
 	}}
 	cands := buildOpAndSkillSwapCandidates(&Stage{LevelID: "test"}, seed, []CandidateRow{{Operator: "tank"}}, nil, nil, pool, nil, nil, 10)
 	tank, medic := false, false

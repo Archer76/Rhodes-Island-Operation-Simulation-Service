@@ -2,11 +2,36 @@ package main
 
 import (
 	"fmt"
+	"math"
 	"slices"
 	"sort"
 
 	"rios-sim/core"
 )
+
+type barrageWindow struct{ start, end float64 }
+
+func completedBarrages(events []Event) []barrageWindow {
+	type source struct {
+		index int
+		name  string
+	}
+	starts := map[source]float64{}
+	var windows []barrageWindow
+	for _, ev := range events {
+		key := source{ev.enemyIndex, ev.Who}
+		switch ev.Kind {
+		case "main_reunion_bsnake_screen_start":
+			starts[key] = ev.T
+		case "main_reunion_bsnake_screen_end", "main_reunion_bsnake_final_death":
+			if start, ok := starts[key]; ok {
+				windows = append(windows, barrageWindow{start, ev.T})
+				delete(starts, key)
+			}
+		}
+	}
+	return windows
+}
 
 type routeVisit struct {
 	Cell [2]int
@@ -16,16 +41,31 @@ type routeVisit struct {
 // Use only departures observed after the last planned deployment. Reject
 // outstanding orders: a later deployment can invalidate the cooldown window.
 func routeReturns(sd scoredState, roles map[string]opRoleInfo, idx *leakRouteIndex, cooldown map[string]float64, limit int) []tacticalCandidate {
+	return routeReturnsWithMedic(nil, sd, roles, nil, idx, cooldown, limit)
+}
+
+func routeReturnsWithMedic(st *Stage, sd scoredState, roles map[string]opRoleInfo, allyPool *allyCoveragePool, idx *leakRouteIndex, cooldown map[string]float64, limit int) []tacticalCandidate {
 	if sd.plan == nil || sd.v == nil || idx == nil || limit <= 0 {
 		return nil
 	}
 	occupied := map[[2]int]bool{}
 	pending := map[string]int{}
 	left := map[string]float64{}
+
+	var meleeSet map[[2]int]bool
+	if st != nil {
+		spots := st.Map.MeleeSpots()
+		meleeSet = make(map[[2]int]bool, len(spots))
+		for _, pos := range spots {
+			meleeSet[pos] = true
+		}
+	}
 	for _, d := range sd.plan.Deploys {
 		occupied[d.Position] = true
+
 		pending[d.Operator]++
 	}
+	barrageWindows := completedBarrages(sd.v.Events)
 	for _, ev := range sd.v.Events {
 		name := eventOperatorName(ev.Who)
 		switch ev.Kind {
@@ -36,9 +76,50 @@ func routeReturns(sd scoredState, roles map[string]opRoleInfo, idx *leakRouteInd
 			left[name] = ev.T
 		}
 	}
+	inBarrage := func(t float64) bool {
+		for _, w := range barrageWindows {
+			if t >= w.start-1.0 && t <= w.end {
+				return true
+			}
+		}
+		return false
+	}
+	// Track when each previously used tile became free (+Inf if still occupied or pending).
+	cellFreeAt := lastCellExits(*sd.plan, sd.v)
+	allowVacated := st != nil
 	type option struct {
-		d     core.DeployOrder
-		score int
+		d             core.DeployOrder
+		extra         *core.DeployOrder
+		score         int
+		visitIdx      int
+		allowSameCell bool
+	}
+	// Collect ready dead/retreated medics for pairing with melee blockers.
+	type deadMedic struct {
+		ord   core.DeployOrder
+		ready float64
+	}
+	var deadMedics []deadMedic
+	if allyPool != nil {
+		seenMed := map[string]bool{}
+		for _, d := range sd.plan.Deploys {
+			name := d.Operator
+			if seenMed[name] || roles[name].Profession != "MEDIC" || pending[name] != 0 || cooldown[name] <= 0 {
+				continue
+			}
+			exit, ok := left[name]
+			if !ok {
+				continue
+			}
+			seenMed[name] = true
+			deadMedics = append(deadMedics, deadMedic{ord: d, ready: exit + cooldown[name] + 0.5})
+		}
+		sort.SliceStable(deadMedics, func(i, j int) bool {
+			if deadMedics[i].ready != deadMedics[j].ready {
+				return deadMedics[i].ready < deadMedics[j].ready
+			}
+			return deadMedics[i].ord.Operator < deadMedics[j].ord.Operator
+		})
 	}
 	var groups [][]option
 	for _, leak := range sd.v.LeakPaths {
@@ -61,17 +142,32 @@ func routeReturns(sd scoredState, roles map[string]opRoleInfo, idx *leakRouteInd
 				}
 				for _, e := range idx.entries {
 					c := e.cand
-					if c.Operator != name || occupied[c.Position] || c.Skill != d.Skill {
+					if c.Operator != name || c.Skill != d.Skill {
 						continue
+					}
+					reused := false
+					minReady := exit + cooldown[name]
+					if occupied[c.Position] {
+						if !allowVacated {
+							continue
+						}
+						freeAt, hasFree := cellFreeAt[c.Position]
+						if !hasFree || math.IsInf(freeAt, 1) {
+							continue
+						}
+						if freeAt+0.5 > minReady {
+							minReady = freeAt + 0.5
+						}
+						reused = true
 					}
 					hits := 0
 					at := 0.0
 					for _, u := range leak.Visits {
-						if u.At < leak.RevealAt || u.At < exit+cooldown[name] || !e.coverSet[u.Cell] {
+						if u.At < leak.RevealAt || u.At < minReady || !e.coverSet[u.Cell] {
 							continue
 						}
 						if hits == 0 {
-							at = max(exit+cooldown[name]+0.1, u.At-3)
+							at = max(minReady, u.At-3)
 						}
 						hits++
 					}
@@ -82,7 +178,7 @@ func routeReturns(sd scoredState, roles map[string]opRoleInfo, idx *leakRouteInd
 					ret.Position = c.Position
 					ret.Direction = c.Direction
 					ret.Time = &at
-					fire = append(fire, option{ret, hits})
+					fire = append(fire, option{d: ret, score: hits, allowSameCell: reused})
 				}
 				continue
 			}
@@ -91,7 +187,32 @@ func routeReturns(sd scoredState, roles map[string]opRoleInfo, idx *leakRouteInd
 			}
 			for j, v := range leak.Visits {
 				at := v.At - 0.5
-				if occupied[v.Cell] || at < exit+cooldown[name] || v.At < leak.RevealAt {
+				reused := false
+				segEnd := leak.Time
+				if j+1 < len(leak.Visits) {
+					segEnd = leak.Visits[j+1].At
+				}
+				readyAt := exit + cooldown[name]
+				if occupied[v.Cell] {
+					if !allowVacated {
+						continue
+					}
+					freeAt, hasFree := cellFreeAt[v.Cell]
+					if !hasFree || math.IsInf(freeAt, 1) {
+						continue
+					}
+					earliest := max(at, float64(actionFrame(freeAt)+1)/gameLogicFPS, readyAt)
+					if earliest >= segEnd-0.5 || earliest >= leak.Time-0.5 {
+						continue
+					}
+					at = earliest
+					reused = true
+				} else if allowVacated && at < readyAt && readyAt <= segEnd-2.0 && readyAt < leak.Time-0.5 {
+					// Enemy lingered on an unoccupied tile (e.g. blocked by a summon or waiting)
+					// until the operator finished cooldown; deploy right as they become ready.
+					at = readyAt
+				}
+				if at < exit+cooldown[name] || v.At < leak.RevealAt || inBarrage(at) {
 					continue
 				}
 				best := -1
@@ -114,7 +235,28 @@ func routeReturns(sd scoredState, roles map[string]opRoleInfo, idx *leakRouteInd
 					}
 				}
 				if best < 0 {
-					continue
+					if meleeSet != nil && meleeSet[v.Cell] {
+						best = 1
+						if r.Block >= 2 {
+							best += 2
+						}
+						dir = "Left"
+						if j > 0 {
+							dx := leak.Visits[j-1].Cell[0] - v.Cell[0]
+							dy := leak.Visits[j-1].Cell[1] - v.Cell[1]
+							if dx > 0 {
+								dir = "Right"
+							} else if dx < 0 {
+								dir = "Left"
+							} else if dy > 0 {
+								dir = "Down"
+							} else if dy < 0 {
+								dir = "Up"
+							}
+						}
+					} else {
+						continue
+					}
 				}
 				if fastRedeploy(cooldown[name]) {
 					best += 10
@@ -123,11 +265,107 @@ func routeReturns(sd scoredState, roles map[string]opRoleInfo, idx *leakRouteInd
 				ret.Position = v.Cell
 				ret.Direction = dir
 				ret.Time = &at
-				opts = append(opts, option{ret, best})
+				opts = append(opts, option{d: ret, score: best, visitIdx: j, allowSameCell: reused})
 			}
 		}
 		sort.SliceStable(opts, func(i, j int) bool { return opts[i].score > opts[j].score })
+		// Diversify melee options by operator (round-robin) so one fast-redeploy
+		// operator cannot monopolize all slots ahead of heavy blockers/DPS.
+		if len(opts) > 1 {
+			byOp := map[string][]option{}
+			var opOrder []string
+			for _, o := range opts {
+				if _, ok := byOp[o.d.Operator]; !ok {
+					opOrder = append(opOrder, o.d.Operator)
+				}
+				byOp[o.d.Operator] = append(byOp[o.d.Operator], o)
+			}
+			diversified := make([]option, 0, len(opts))
+			for idxOp := 0; len(diversified) < len(opts); idxOp++ {
+				progressed := false
+				for _, op := range opOrder {
+					if idxOp < len(byOp[op]) {
+						diversified = append(diversified, byOp[op][idxOp])
+						progressed = true
+					}
+				}
+				if !progressed {
+					break
+				}
+			}
+			opts = diversified
+		}
 		sort.SliceStable(fire, func(i, j int) bool { return fire[i].score > fire[j].score })
+		var paired []option
+		if len(deadMedics) > 0 && len(opts) > 0 {
+			for bi := 0; bi < len(opts) && bi < 4 && len(paired) < 8; bi++ {
+				bo := opts[bi]
+				if allyPool.rejectHealing[bo.d.Operator] || liveHealingCover(sd, allyPool, bo.d.Operator, *bo.d.Time)[bo.d.Position] {
+					continue
+				}
+				medsForBlocker := 0
+				for _, dm := range deadMedics {
+					if medsForBlocker >= 2 || len(paired) >= 8 {
+						break
+					}
+					if dm.ready >= leak.Time-2.0 {
+						continue
+					}
+					var bestEntry *allyCoverageEntry
+					bestReused := false
+					bestFreeAt := 0.0
+					for ei := range allyPool.entries {
+						e := &allyPool.entries[ei]
+						if !e.isMedic || e.cand.Operator != dm.ord.Operator || e.cand.Skill != dm.ord.Skill {
+							continue
+						}
+						if e.cand.Position == bo.d.Position || !e.coverSet[bo.d.Position] {
+							continue
+						}
+						reusedMed := false
+						freeAt := 0.0
+						if occupied[e.cand.Position] {
+							if !allowVacated {
+								continue
+							}
+							fa, ok := cellFreeAt[e.cand.Position]
+							if !ok || math.IsInf(fa, 1) || fa+0.5 >= leak.Time-1.5 {
+								continue
+							}
+							reusedMed = true
+							freeAt = fa
+						}
+						if bestEntry == nil || e.allyTiles > bestEntry.allyTiles {
+							bestEntry = e
+							bestReused = reusedMed
+							bestFreeAt = freeAt
+						}
+					}
+					if bestEntry == nil {
+						continue
+					}
+					mt := dm.ready
+					if bestReused && bestFreeAt+0.5 > mt {
+						mt = bestFreeAt + 0.5
+					}
+					if bo.d.Time != nil && *bo.d.Time > mt {
+						mt = *bo.d.Time
+					}
+					if mt >= leak.Time-1.5 {
+						continue
+					}
+					medOrd := dm.ord
+					medOrd.Position = bestEntry.cand.Position
+					medOrd.Direction = bestEntry.cand.Direction
+					medOrd.Time = &mt
+					paired = append(paired, option{d: bo.d, extra: &medOrd, score: bo.score + 5, allowSameCell: bo.allowSameCell || bestReused})
+					medsForBlocker++
+				}
+			}
+		}
+		if len(paired) > 0 {
+			groups = append(groups, paired)
+		}
 		if len(opts) > 0 {
 			groups = append(groups, opts)
 		}
@@ -146,8 +384,13 @@ func routeReturns(sd scoredState, roles map[string]opRoleInfo, idx *leakRouteInd
 			d := g[i].d
 			p := clonePlan(*sd.plan)
 			p.Deploys = append(p.Deploys, d)
-			p.Title = fmt.Sprintf("过格拦截 %s@%.2fs %v", d.Operator, *d.Time, d.Position)
-			out = append(out, tacticalCandidate{label: p.Title, plan: p, state: sd.state})
+			if g[i].extra != nil {
+				p.Deploys = append(p.Deploys, *g[i].extra)
+				p.Title = fmt.Sprintf("过格配奶拦截 %s+%s@%.2fs %v", d.Operator, g[i].extra.Operator, *d.Time, d.Position)
+			} else {
+				p.Title = fmt.Sprintf("过格拦截 %s@%.2fs %v", d.Operator, *d.Time, d.Position)
+			}
+			out = append(out, tacticalCandidate{label: p.Title, plan: p, state: sd.state, allowSameCell: g[i].allowSameCell})
 			if len(out) == limit {
 				break
 			}
@@ -367,14 +610,11 @@ func gapDrops(sd scoredState, idx *leakRouteIndex, cd map[string]float64, roles 
 	return out
 }
 
-// Reserve damage for a long single leak without delaying the opener. Rank
-// tiles by actual time in range, testing both an early and a late arrival.
+// Reserve damage for 1–2 medium/long leaks without delaying the opener. Rank
+// tiles by actual time in range, testing early/late timed drops plus a queued
+// tail drop (Time=nil) so DP-tight stages still land the extra carry cleanly.
 func reserveFire(sd scoredState, idx *leakRouteIndex, roster *core.RosterRead, maxOps int) []tacticalCandidate {
-	if sd.plan == nil || sd.v == nil || idx == nil || roster == nil || len(sd.state) >= maxOps || len(sd.v.LeakPaths) != 1 {
-		return nil
-	}
-	leak := sd.v.LeakPaths[0]
-	if leak.Hidden || len(leak.Visits) < 2 || leak.Time-leak.Visits[0].At < 30 {
+	if sd.plan == nil || sd.v == nil || idx == nil || roster == nil || len(sd.state) >= maxOps || len(sd.v.LeakPaths) == 0 || len(sd.v.LeakPaths) > 2 {
 		return nil
 	}
 	used := map[string]bool{}
@@ -388,52 +628,66 @@ func reserveFire(sd scoredState, idx *leakRouteIndex, roster *core.RosterRead, m
 		byName[e.Name] = e
 	}
 	var out []tacticalCandidate
-	for _, start := range []float64{leak.Visits[0].At, (leak.Time + leak.Visits[0].At) / 2} {
-		type choice struct {
-			row       CandidateRow
-			at, score float64
+	seenTail := map[string]bool{}
+	for _, leak := range sd.v.LeakPaths {
+		if leak.Hidden || len(leak.Visits) < 2 || leak.Time-leak.Visits[0].At < 15 {
+			continue
 		}
-		best := map[string]choice{}
-		var order []string
-		for _, e := range idx.entries {
-			c := e.cand
-			if used[c.Operator] || occupied[c.Position] || e.isVanguard {
-				continue
+		for _, start := range []float64{leak.Visits[0].At, (leak.Time + leak.Visits[0].At) / 2} {
+			type choice struct {
+				row       CandidateRow
+				at, score float64
 			}
-			score, at := 0.0, 0.0
-			for j, u := range leak.Visits {
-				if !e.coverSet[u.Cell] && !(e.isMelee && u.Cell == c.Position) {
+			best := map[string]choice{}
+			var order []string
+			for _, e := range idx.entries {
+				c := e.cand
+				if used[c.Operator] || occupied[c.Position] || e.isVanguard {
 					continue
 				}
-				end := leak.Time
-				if j+1 < len(leak.Visits) {
-					end = leak.Visits[j+1].At
+				score, at := 0.0, 0.0
+				for j, u := range leak.Visits {
+					if !e.coverSet[u.Cell] && !(e.isMelee && u.Cell == c.Position) {
+						continue
+					}
+					end := leak.Time
+					if j+1 < len(leak.Visits) {
+						end = leak.Visits[j+1].At
+					}
+					t := max(u.At, start, leak.RevealAt)
+					if t >= end {
+						continue
+					}
+					if score == 0 {
+						at = max(0, t-5)
+					}
+					score += end - t
 				}
-				t := max(u.At, start, leak.RevealAt)
-				if t >= end {
+				if score <= best[c.Operator].score {
 					continue
 				}
-				if score == 0 {
-					at = max(0, t-5)
+				if _, ok := best[c.Operator]; !ok {
+					order = append(order, c.Operator)
 				}
-				score += end - t
+				best[c.Operator] = choice{c, at, score}
 			}
-			if score <= best[c.Operator].score {
-				continue
-			}
-			if _, ok := best[c.Operator]; !ok {
-				order = append(order, c.Operator)
-			}
-			best[c.Operator] = choice{c, at, score}
-		}
-		for _, name := range order {
-			b := best[name]
-			for _, lead := range []float64{0, 10} {
-				at := max(0, b.at-lead)
-				next := clonePlan(*sd.plan)
-				next.Deploys = append(next.Deploys, deployOrderFromCand(b.row, byName, &at))
-				next.Title = fmt.Sprintf("后备输出 %s@%.2fs %v", name, at, b.row.Position)
-				out = append(out, tacticalCandidate{state: append(append([]CandidateRow(nil), sd.state...), b.row), plan: next, label: next.Title})
+			for _, name := range order {
+				b := best[name]
+				for _, lead := range []float64{0, 10} {
+					at := max(0, b.at-lead)
+					next := clonePlan(*sd.plan)
+					next.Deploys = append(next.Deploys, deployOrderFromCand(b.row, byName, &at))
+					next.Title = fmt.Sprintf("后备输出 %s@%.2fs %v", name, at, b.row.Position)
+					out = append(out, tacticalCandidate{state: append(append([]CandidateRow(nil), sd.state...), b.row), plan: next, label: next.Title})
+				}
+				tailKey := fmt.Sprintf("%s@%v:%s", name, b.row.Position, b.row.Direction)
+				if !seenTail[tailKey] {
+					seenTail[tailKey] = true
+					next := clonePlan(*sd.plan)
+					next.Deploys = append(next.Deploys, deployOrderFromCand(b.row, byName, nil))
+					next.Title = fmt.Sprintf("后备输出(队尾) %s %v", name, b.row.Position)
+					out = append(out, tacticalCandidate{state: append(append([]CandidateRow(nil), sd.state...), b.row), plan: next, label: next.Title})
+				}
 			}
 		}
 	}

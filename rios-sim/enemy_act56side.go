@@ -1087,7 +1087,7 @@ func act56OnEnemyAttackHit(e *enemy, op *operator, ops []*operator, verdict *Ver
 				if act56Dist(op.cell, target.cell) <= 1.2 {
 					raw := e.atk()
 					dmg := resolveDamage(raw, "PHYSICAL", atkScale, target.defense(), target.res(), target.dodgeVs("PHYSICAL"))
-					target.hurt(target.take(dmg))
+					target.take(dmg)
 					doze := dozeNorm
 					if e.sim != nil && act56IsCellInDream(e.sim, act56OperatorCell(target)) {
 						doze = dozeDream
@@ -1135,7 +1135,7 @@ func act56OnEnemyDeath(e *enemy, ops []*operator, t float64) {
 				dozeDur = 5.0
 			}
 			dmg := resolveDamage(e.atk(), "PHYSICAL", scale, e.lastHitBy.defense(), e.lastHitBy.res(), e.lastHitBy.dodgeVs("PHYSICAL"))
-			e.lastHitBy.hurt(e.lastHitBy.take(dmg))
+			e.lastHitBy.take(dmg)
 			if e.sim != nil {
 				e.sim.SetOperatorDoze(e.lastHitBy.slot, dozeDur)
 			}
@@ -1153,7 +1153,7 @@ func act56OnEnemyDeath(e *enemy, ops []*operator, t float64) {
 		for _, op := range ops {
 			if op != nil && op.alive() && act56Dist(e.position, op.cell) <= st.witchDozeRadius {
 				dmg := resolveDamage(e.atk()*st.witchDeathrattleScale, "PHYSICAL", 1.0, op.defense(), op.res(), op.dodgeVs("PHYSICAL"))
-				op.hurt(op.take(dmg))
+				op.take(dmg)
 				if e.sim != nil {
 					e.sim.SetOperatorDoze(op.slot, st.witchDozeDuration)
 				}

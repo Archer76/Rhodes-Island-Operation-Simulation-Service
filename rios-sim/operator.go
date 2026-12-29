@@ -439,16 +439,17 @@ func OperatorStatsFor(cfg OperatorCalcConfig, rounding string) (*OperatorStats, 
 		return nil, fmt.Errorf("character_table 里没有 %q", cfg.CharID)
 	}
 	var char struct {
-		Name        string            `json:"name"`
-		Phases      []json.RawMessage `json:"phases"`
-		Favor       []json.RawMessage `json:"favorKeyFrames"`
-		Potentials  []json.RawMessage `json:"potentialRanks"`
-		Talents     []json.RawMessage `json:"talents"`
-		Trait       json.RawMessage   `json:"trait"`
-		Description string            `json:"description"`
-		NationID    string            `json:"nationId"`
-		Profession  string            `json:"profession"`
-		GroupID     string            `json:"groupId"`
+		Name            string            `json:"name"`
+		Phases          []json.RawMessage `json:"phases"`
+		Favor           []json.RawMessage `json:"favorKeyFrames"`
+		Potentials      []json.RawMessage `json:"potentialRanks"`
+		Talents         []json.RawMessage `json:"talents"`
+		Trait           json.RawMessage   `json:"trait"`
+		Description     string            `json:"description"`
+		NationID        string            `json:"nationId"`
+		Profession      string            `json:"profession"`
+		SubProfessionID string            `json:"subProfessionId"`
+		GroupID         string            `json:"groupId"`
 	}
 	if err := json.Unmarshal(raw, &char); err != nil {
 		return nil, fmt.Errorf("%s 的表项解析失败：%w", cfg.CharID, err)
@@ -617,6 +618,12 @@ func OperatorStatsFor(cfg OperatorCalcConfig, rounding string) (*OperatorStats, 
 	st.RetreatRefund = isRetreatRefundDescription(char.Description)
 	//: 三个纯文本判据（攻击类型 / 平A 是否治疗 / 弱点伤害）。
 	st.TextDerived = textDerived(char.Description, char.Talents)
+	st.TextDerived.applyMedicBranch(char.SubProfessionID)
+	if st.TextDerived.Heals {
+		if mt, ok := moduleTalentBBFloat(parts, cfg.Elite, cfg.Level, cfg.Potential, "attack@max_target"); ok && mt >= 1 {
+			st.TextDerived.HealTargets = int(math.Round(mt))
+		}
+	}
 	//: 身份两字段：直接取自 character_table，不做任何推断。
 	st.NationID = char.NationID
 	st.Profession = char.Profession

@@ -391,7 +391,7 @@ func (tmslotHandler) ModifyInterval(o *operator, cur float64) float64 {
 	if !ok || rt.cfg.Slot != 2 || !rt.overdrive || rt.cfg.S2ASPD <= 0 {
 		return cur
 	}
-	return math.Max(opsMinInterval, cur*100.0/math.Max(aspdMin, 100.0+rt.cfg.S2ASPD))
+	return math.Max(opsMinInterval, cur*100.0/clampASPD(100.0+rt.cfg.S2ASPD))
 }
 
 // PerformAttack 在 S2 过载阶段停止本体攻击，仅由浮游单元持续输出。

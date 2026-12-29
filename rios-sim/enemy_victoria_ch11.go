@@ -304,21 +304,21 @@ func victoriaCh11ApplyOpDamage(ctx *simCtx, op *operator, raw float64, dmgType s
 	return dealt
 }
 
-func victoriaCh11PickHighestMaxHPOp(ctx *simCtx, origin [2]float64, maxRange float64) *operator {
+func victoriaCh11PickHighestMaxHPOp(ctx *simCtx, e *enemy, maxRange, t float64) *operator {
 	if ctx == nil || ctx.ops == nil {
 		return nil
 	}
 	var best *operator
 	bestMaxHP := -1.0
 	for _, op := range *ctx.ops {
-		if op == nil || !op.alive() || op.dozeTimer > 0 {
+		if op == nil || !CanEnemySelectOperator(e, op, selAbility, op.blockCamo, t) {
 			continue
 		}
-		if maxRange > 0 && math.Hypot(op.cell[0]-origin[0], op.cell[1]-origin[1]) > maxRange+1e-9 {
+		if maxRange > 0 && math.Hypot(op.cell[0]-e.position[0], op.cell[1]-e.position[1]) > maxRange+1e-9 {
 			continue
 		}
 		mh := op.maxHP()
-		if best == nil || mh > bestMaxHP+1e-9 || (math.Abs(mh-bestMaxHP) <= 1e-9 && op.slot < best.slot) {
+		if best == nil || mh > bestMaxHP || (mh == bestMaxHP && higherEnemyPriority(op, best)) {
 			best = op
 			bestMaxHP = mh
 		}
@@ -326,17 +326,17 @@ func victoriaCh11PickHighestMaxHPOp(ctx *simCtx, origin [2]float64, maxRange flo
 	return best
 }
 
-func victoriaCh11PickHighestHPRatioIn3x3(ctx *simCtx, center [2]float64) *operator {
+func victoriaCh11PickHighestHPRatioIn3x3(ctx *simCtx, e *enemy, center [2]float64, t float64) *operator {
 	if ctx == nil || ctx.ops == nil {
 		return nil
 	}
 	var best *operator
 	bestRatio := -1.0
 	for _, op := range *ctx.ops {
-		if op == nil || !op.alive() || op.dozeTimer > 0 {
+		if op == nil || !CanEnemySelectOperator(e, op, selAbility, op.blockCamo, t) {
 			continue
 		}
-		if math.Abs(op.cell[0]-center[0]) > 1.1 || math.Abs(op.cell[1]-center[1]) > 1.1 {
+		if !victoriaIn3x3(op.cell, center) {
 			continue
 		}
 		mh := op.maxHP()
@@ -344,31 +344,9 @@ func victoriaCh11PickHighestHPRatioIn3x3(ctx *simCtx, center [2]float64) *operat
 			continue
 		}
 		ratio := op.hp / mh
-		if best == nil || ratio > bestRatio+1e-9 || (math.Abs(ratio-bestRatio) <= 1e-9 && op.slot < best.slot) {
+		if best == nil || ratio > bestRatio || (ratio == bestRatio && higherEnemyPriority(op, best)) {
 			best = op
 			bestRatio = ratio
-		}
-	}
-	return best
-}
-
-func victoriaCh11PickNearestOp(ctx *simCtx, origin [2]float64, maxRange float64) *operator {
-	if ctx == nil || ctx.ops == nil {
-		return nil
-	}
-	var best *operator
-	bestDist := math.Inf(1)
-	for _, op := range *ctx.ops {
-		if op == nil || !op.alive() || op.dozeTimer > 0 {
-			continue
-		}
-		d := math.Hypot(op.cell[0]-origin[0], op.cell[1]-origin[1])
-		if maxRange > 0 && d > maxRange+1e-9 {
-			continue
-		}
-		if best == nil || d < bestDist-1e-9 || (math.Abs(d-bestDist) <= 1e-9 && op.slot < best.slot) {
-			best = op
-			bestDist = d
 		}
 	}
 	return best
@@ -687,13 +665,24 @@ func (victoriaCh11BattleHook) OnEnemyAttack(e *enemy, op *operator, ops []*opera
 			if e.sim.h11 != nil {
 				p = e.sim.h11.cfg.Tank
 			}
-			victoriaCh11ApplyOpDamage(e.sim, op, e.atk(), "PHYSICAL", t)
-			cs.PollutedZones = append(cs.PollutedZones, victoriaCh11PollutedZone{
-				Center: op.cell,
-				Radius: 1.7,
-				Rem:    10.0,
-				LowDPS: p.Low, HiDPS: p.High,
-			})
+			// The damage and zone have separate catalog entries. Only the
+			// damaging shell is adjustable and eliminatable.
+			dest, atk := op.cell, e.atk()
+			damage := func(hitT float64, _ *Verdict) { victoriaCh11ApplyOpDamage(e.sim, op, atk, "PHYSICAL", hitT) }
+			zone := func(float64, *Verdict) {
+				cs.PollutedZones = append(cs.PollutedZones, victoriaCh11PollutedZone{
+					Center: dest,
+					Radius: 1.7,
+					Rem:    10.0,
+					LowDPS: p.Low, HiDPS: p.High,
+				})
+			}
+			if !spawnEnemySkillProjectile(e.sim, e, op, dest, false, "PollutedRangedAtk/Attack", "projectile_enemy_nhtank", e.spec.Name, t, damage) {
+				damage(t, verdict)
+			}
+			if !spawnEnemySkillProjectile(e.sim, e, nil, dest, true, "AttackPolluted", "projectile_enemy_nhtank_polluted", e.spec.Name, t, zone) {
+				zone(t, verdict)
+			}
 			if verdict != nil {
 				verdict.Events = append(verdict.Events, Event{
 					T: t, Kind: "ch11_nhtank_polluted_atk", Who: e.spec.Name,
@@ -1117,7 +1106,7 @@ func tickVictoriaCh11Stmgun(ctx *simCtx, cs *victoriaCh11CtxState, e *enemy, dt,
 		st.CannonTickAcc += dt
 		for st.CannonTickAcc >= 0.5-1e-9 && st.CannonHits < 10 {
 			st.CannonTickAcc -= 0.5
-			if tgt := victoriaCh11PickHighestHPRatioIn3x3(ctx, st.CannonCenter); tgt != nil {
+			if tgt := victoriaCh11PickHighestHPRatioIn3x3(ctx, e, st.CannonCenter, t); tgt != nil {
 				victoriaCh11ApplyOpDamage(ctx, tgt, e.atk()*0.55, "MAGIC", t)
 				st.CannonHits++
 				if ctx.verdict != nil {
@@ -1144,7 +1133,7 @@ func tickVictoriaCh11Stmgun(ctx *simCtx, cs *victoriaCh11CtxState, e *enemy, dt,
 	if rng <= 0 {
 		rng = 3.0
 	}
-	if anchor := victoriaCh11PickHighestMaxHPOp(ctx, e.position, rng); anchor != nil {
+	if anchor := victoriaCh11PickHighestMaxHPOp(ctx, e, rng, t); anchor != nil {
 		st.CannonActive = true
 		st.CannonCenter = anchor.cell
 		st.CannonElapsed = 0
@@ -1210,10 +1199,11 @@ func tickVictoriaCh11Dwlock(ctx *simCtx, cs *victoriaCh11CtxState, e *enemy, dt,
 	}
 
 	st.DeathEyeCD -= dt
-	if st.DeathEyeCD > 1e-9 || victoriaCh11EnemyControlledOrSilenced(e) {
+	if ctx.ops == nil || st.DeathEyeCD > 1e-9 || victoriaCh11EnemyControlledOrSilenced(e) {
 		return
 	}
-	if tgt := victoriaCh11PickNearestOp(ctx, e.position, rng); tgt != nil {
+	if targets := chapterTargets(e, *ctx.ops, rng, t); len(targets) > 0 {
+		tgt := targets[0]
 		st.DeathEyeActive = true
 		st.DeathEyeTarget = tgt
 		st.DeathEyeElapsed = 0
@@ -1262,7 +1252,7 @@ func tickVictoriaCh11Stmkgt2(ctx *simCtx, cs *victoriaCh11CtxState, e *enemy, dt
 			st.HeroBombAimRem -= dt
 			if st.HeroBombAimRem <= 1e-9 {
 				st.HeroBombAiming = false
-				if anchor := victoriaCh11PickHighestMaxHPOp(ctx, e.position, 0); anchor != nil {
+				if anchor := victoriaCh11PickHighestMaxHPOp(ctx, e, 0, t); anchor != nil {
 					st.HeroBombCenter = anchor.cell
 				} else {
 					st.HeroBombCenter = e.position
@@ -1274,7 +1264,7 @@ func tickVictoriaCh11Stmkgt2(ctx *simCtx, cs *victoriaCh11CtxState, e *enemy, dt
 		st.HeroBombTickAcc += dt
 		for st.HeroBombTickAcc >= 0.5-1e-9 && st.HeroBombHits < 8 {
 			st.HeroBombTickAcc -= 0.5
-			if tgt := victoriaCh11PickHighestHPRatioIn3x3(ctx, st.HeroBombCenter); tgt != nil {
+			if tgt := victoriaCh11PickHighestHPRatioIn3x3(ctx, e, st.HeroBombCenter, t); tgt != nil {
 				victoriaCh11ApplyOpDamage(ctx, tgt, e.atk()*0.20, "MAGIC", t)
 				st.HeroBombHits++
 			}
