@@ -4,6 +4,7 @@ import (
 	"maps"
 	"math"
 	"rios-sim/core"
+	"slices"
 	"sort"
 )
 
@@ -11,6 +12,7 @@ import (
 // operator is subsequently deployed on a different tile.
 type deploymentStint struct {
 	index                int
+	landed               bool
 	name                 string
 	cell                 [2]int
 	start, end, cooldown float64
@@ -104,6 +106,7 @@ func deploymentHistory(p core.PlayPlan, v *Verdict) []deploymentStint {
 			if len(v.stints) > 0 && old.cell != a.cell {
 				continue
 			}
+			a.landed = true
 			a.start, a.end = old.start, old.end
 			observed[a.name] = append(observed[a.name][:j], observed[a.name][j+1:]...)
 			break
@@ -150,4 +153,86 @@ func hasLikelyCellOverlap(p core.PlayPlan, v *Verdict) bool {
 		previous[a.cell] = a
 	}
 	return false
+}
+
+// Prune atomically. Explicit skill occurrences follow plan order, while
+// unbound commands are safe only before the first removed deployment.
+func pruneDeployIndices(p *core.PlayPlan, dropIdx []int) bool {
+	if len(dropIdx) == 0 {
+		return true
+	}
+	drop := make([]bool, len(p.Deploys))
+	for _, i := range dropIdx {
+		if i < 0 || i >= len(drop) {
+			return false
+		}
+		drop[i] = true
+	}
+	type binding struct {
+		occurrences      []int
+		kept             int
+		removed, unknown bool
+		first            int64
+	}
+	byOp := map[string]*binding{}
+	out := clonePlan(*p)
+	out.Deploys = out.Deploys[:0]
+	for i, d := range p.Deploys {
+		b := byOp[d.Operator]
+		if b == nil {
+			b = &binding{first: math.MaxInt64}
+			byOp[d.Operator] = b
+		}
+		if drop[i] {
+			b.removed = true
+			if d.Time == nil {
+				b.unknown = true
+			} else {
+				b.first = min(b.first, actionFrame(*d.Time))
+			}
+			b.occurrences = append(b.occurrences, 0)
+			continue
+		}
+		b.kept++
+		b.occurrences = append(b.occurrences, b.kept)
+		out.Deploys = append(out.Deploys, d)
+	}
+	ambiguous := false
+	keep := func(name string, t float64) bool {
+		b := byOp[name]
+		if b == nil || !b.removed {
+			return true
+		}
+		if b.kept == 0 || actionFrame(t) >= b.first {
+			return false
+		}
+		if b.unknown {
+			ambiguous = true
+			return false
+		}
+		return true
+	}
+	out.Skills = out.Skills[:0]
+	for _, s := range p.Skills {
+		if b := byOp[s.Operator]; s.Occurrence > 0 && b != nil && b.removed {
+			if s.Occurrence > len(b.occurrences) {
+				return false
+			}
+			s.Occurrence = b.occurrences[s.Occurrence-1]
+			if s.Occurrence == 0 {
+				continue
+			}
+		} else if !keep(s.Operator, s.Time) {
+			continue
+		}
+		out.Skills = append(out.Skills, s)
+	}
+	out.Retreats = slices.DeleteFunc(out.Retreats, func(r core.RetreatOrder) bool { return !keep(r.Operator, r.Time) })
+	out.EntityDeploys = slices.DeleteFunc(out.EntityDeploys, func(d core.EntityDeployOrder) bool { return !keep(d.Owner, d.Time) })
+	out.SkillStops = slices.DeleteFunc(out.SkillStops, func(s core.SkillStopOrder) bool { return !keep(s.Operator, s.Time) })
+	if ambiguous {
+		return false
+	}
+	*p = out
+	return true
 }

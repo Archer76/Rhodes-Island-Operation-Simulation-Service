@@ -476,17 +476,16 @@ func withoutLateReturns(p core.PlayPlan, v *Verdict) (core.PlayPlan, bool) {
 	if v == nil || v.Deployed >= len(p.Deploys) {
 		return p, false
 	}
-	out := clonePlan(p)
 	seen := map[string]bool{}
-	out.Deploys = out.Deploys[:0]
-	for _, d := range p.Deploys {
-		if seen[d.Operator] && d.Time != nil && *d.Time > v.Elapsed {
-			continue
+	var drop []int
+	for i, d := range p.Deploys {
+		if seen[d.Operator] && d.Time != nil && actionFrame(*d.Time) > actionFrame(v.Elapsed) {
+			drop = append(drop, i)
 		}
 		seen[d.Operator] = true
-		out.Deploys = append(out.Deploys, d)
 	}
-	if len(out.Deploys) == len(p.Deploys) || len(out.Deploys) != v.Deployed {
+	out := p
+	if len(drop) == 0 || len(p.Deploys)-len(drop) != v.Deployed || !pruneDeployIndices(&out, drop) {
 		return p, false
 	}
 	out.Title = fmt.Sprintf("%d 人（按实战结束时间截取）", len(seen))
@@ -627,69 +626,113 @@ func reserveFire(sd scoredState, idx *leakRouteIndex, roster *core.RosterRead, m
 	for _, e := range roster.Entries {
 		byName[e.Name] = e
 	}
+	// An appended automatic order cannot jump an observed queue predecessor.
+	var lastAuto float64
+	for _, a := range deploymentHistory(*sd.plan, sd.v) {
+		if a.landed && sd.plan.Deploys[a.index].Time == nil {
+			lastAuto = max(lastAuto, a.start)
+		}
+	}
 	var out []tacticalCandidate
 	seenTail := map[string]bool{}
 	for _, leak := range sd.v.LeakPaths {
 		if leak.Hidden || len(leak.Visits) < 2 || leak.Time-leak.Visits[0].At < 15 {
 			continue
 		}
-		for _, start := range []float64{leak.Visits[0].At, (leak.Time + leak.Visits[0].At) / 2} {
-			type choice struct {
-				row       CandidateRow
-				at, score float64
+		// The full path dominates every suffix for nonnegative dwell scores.
+		type choice struct {
+			row       CandidateRow
+			at, score float64
+		}
+		best := map[string]choice{}
+		var order []string
+		for _, e := range idx.entries {
+			c := e.cand
+			if used[c.Operator] || occupied[c.Position] || e.isVanguard {
+				continue
 			}
-			best := map[string]choice{}
-			var order []string
-			for _, e := range idx.entries {
-				c := e.cand
-				if used[c.Operator] || occupied[c.Position] || e.isVanguard {
+			score, at := 0.0, 0.0
+			for j, u := range leak.Visits {
+				if !e.coverSet[u.Cell] && !(e.isMelee && u.Cell == c.Position) {
 					continue
 				}
-				score, at := 0.0, 0.0
-				for j, u := range leak.Visits {
-					if !e.coverSet[u.Cell] && !(e.isMelee && u.Cell == c.Position) {
-						continue
-					}
-					end := leak.Time
-					if j+1 < len(leak.Visits) {
-						end = leak.Visits[j+1].At
-					}
-					t := max(u.At, start, leak.RevealAt)
-					if t >= end {
-						continue
-					}
-					if score == 0 {
-						at = max(0, t-5)
-					}
-					score += end - t
+				end := leak.Time
+				if j+1 < len(leak.Visits) {
+					end = leak.Visits[j+1].At
 				}
-				if score <= best[c.Operator].score {
+				t := max(u.At, leak.RevealAt)
+				if t >= end {
 					continue
 				}
-				if _, ok := best[c.Operator]; !ok {
-					order = append(order, c.Operator)
+				if score == 0 {
+					at = max(0, t-5)
 				}
-				best[c.Operator] = choice{c, at, score}
+				score += end - t
 			}
-			for _, name := range order {
-				b := best[name]
-				for _, lead := range []float64{0, 10} {
-					at := max(0, b.at-lead)
-					next := clonePlan(*sd.plan)
-					next.Deploys = append(next.Deploys, deployOrderFromCand(b.row, byName, &at))
-					next.Title = fmt.Sprintf("后备输出 %s@%.2fs %v", name, at, b.row.Position)
-					out = append(out, tacticalCandidate{state: append(append([]CandidateRow(nil), sd.state...), b.row), plan: next, label: next.Title})
-				}
-				tailKey := fmt.Sprintf("%s@%v:%s", name, b.row.Position, b.row.Direction)
-				if !seenTail[tailKey] {
-					seenTail[tailKey] = true
-					next := clonePlan(*sd.plan)
-					next.Deploys = append(next.Deploys, deployOrderFromCand(b.row, byName, nil))
-					next.Title = fmt.Sprintf("后备输出(队尾) %s %v", name, b.row.Position)
-					out = append(out, tacticalCandidate{state: append(append([]CandidateRow(nil), sd.state...), b.row), plan: next, label: next.Title})
-				}
+			if score <= best[c.Operator].score {
+				continue
+			}
+			if _, ok := best[c.Operator]; !ok {
+				order = append(order, c.Operator)
+			}
+			best[c.Operator] = choice{c, at, score}
+		}
+		sort.Slice(order, func(i, j int) bool {
+			a, b := order[i], order[j]
+			if best[a].score != best[b].score {
+				return best[a].score > best[b].score
+			}
+			return a < b
+		})
+		// Emit timed drops first so a short quota can reach more operators.
+		for _, name := range order {
+			b := best[name]
+			next := clonePlan(*sd.plan)
+			next.Deploys = append(next.Deploys, deployOrderFromCand(b.row, byName, &b.at))
+			next.Title = fmt.Sprintf("后备输出 %s@%.2fs %v", name, b.at, b.row.Position)
+			out = append(out, tacticalCandidate{state: append(slices.Clone(sd.state), b.row), plan: next, label: next.Title})
+		}
+		if actionFrame(lastAuto) > actionFrame(leak.Time) {
+			continue
+		}
+		for _, name := range order {
+			b := best[name]
+			tailKey := fmt.Sprintf("%s@%v:%s", name, b.row.Position, b.row.Direction)
+			if !seenTail[tailKey] {
+				seenTail[tailKey] = true
+				next := clonePlan(*sd.plan)
+				next.Deploys = append(next.Deploys, deployOrderFromCand(b.row, byName, nil))
+				next.Title = fmt.Sprintf("后备输出(队尾) %s %v", name, b.row.Position)
+				out = append(out, tacticalCandidate{state: append(slices.Clone(sd.state), b.row), plan: next, label: next.Title})
 			}
 		}
 	}
 	return out
+}
+
+// Keep the best drop for the requested support within the batch. If none
+// is available, prefer the most expensive carry, breaking ties by value.
+func prioritizeReserve(plans []tacticalCandidate, quota int, support string, roles map[string]opRoleInfo) {
+	if quota <= 0 || len(plans) <= quota {
+		return
+	}
+	best := 0
+	for i, c := range plans {
+		row := c.state[len(c.state)-1]
+		if row.Operator == support {
+			best = i
+			break
+		}
+		prev := plans[best].state
+		other := prev[len(prev)-1]
+		cost, prevCost := roles[row.Operator].DeployCost, roles[other.Operator].DeployCost
+		if cost > prevCost || cost == prevCost && row.Value > other.Value {
+			best = i
+		}
+	}
+	if best >= quota {
+		c := plans[best]
+		copy(plans[quota:best+1], plans[quota-1:best])
+		plans[quota-1] = c
+	}
 }

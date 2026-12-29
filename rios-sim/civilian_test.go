@@ -119,3 +119,55 @@ func TestReserveFireWindow(t *testing.T) {
 		t.Fatalf("expected queued tail candidate for second medium-duration leak, got %d", len(dual))
 	}
 }
+
+func TestReserveFireScoreAndQueue(t *testing.T) {
+	a, b := [2]int{1, 0}, [2]int{2, 0}
+	p := core.PlayPlan{Stage: "fixture", Deploys: []core.DeployOrder{{Operator: "start"}}}
+	v := &Verdict{LeakPaths: []LeakPathRecord{{Time: 60, Visits: []routeVisit{{a, 10}, {b, 20}}}}, Events: []Event{{Kind: "deploy", Who: "start", T: 70}}}
+	idx := &leakRouteIndex{entries: []opLeakCoverEntry{
+		{cand: CandidateRow{Operator: "short", Position: a}, coverSet: map[[2]int]bool{a: true}},
+		{cand: CandidateRow{Operator: "long", Position: b}, coverSet: map[[2]int]bool{b: true}},
+	}}
+	sd := scoredState{plan: &p, v: v, state: []CandidateRow{{Operator: "start"}}}
+	for _, n := range []int{2, 4} {
+		got := reserveFire(sd, idx, &core.RosterRead{}, 2)
+		if len(got) != n {
+			t.Fatalf("expected %d, got %d", n, len(got))
+		}
+		for i, c := range got {
+			d := c.plan.Deploys[1]
+			if (d.Time == nil) != (i >= 2) || d.Operator != []string{"long", "short"}[i%2] {
+				t.Fatalf("drop %d: %+v", i, d)
+			}
+		}
+		v.Events[0].T = 5
+	}
+}
+
+func TestEscortPrunedTile(t *testing.T) {
+	st := &Stage{Map: StageMap{Width: 1, Height: 1, Tiles: [][]Tile{{{Buildable: "MELEE"}}}}}
+	late := 125.
+	p := core.PlayPlan{Stage: "fixture", Deploys: []core.DeployOrder{{Operator: "tank", Time: &late}}, Skills: []core.SkillOrder{{Operator: "tank", Time: 126, Occurrence: 1}}}
+	v := &Verdict{Elapsed: 120, CivilianLosses: []CivilianLoss{{Time: 118, Cell: [2]int{1, 0}}}, Events: []Event{{Kind: "main_reunion_bsnake_screen_start", T: 100}, {Kind: "main_reunion_bsnake_screen_wave", T: 102}}}
+	got := escortReturns(st, scoredState{plan: &p, v: v}, map[string]opRoleInfo{"tank": {IsMelee: true}}, nil, nil)
+	if len(got) == 0 || len(got[0].plan.Skills) != 0 || len(got[0].plan.Deploys) != 1 || *got[0].plan.Deploys[0].Time >= 118 {
+		t.Fatalf("sole tile unavailable: %+v", got)
+	}
+}
+
+func TestReserveQuota(t *testing.T) {
+	for _, support := range []string{"", "assist"} {
+		var plans []tacticalCandidate
+		for _, name := range []string{"first", "second", "heavy", "assist"} {
+			plans = append(plans, tacticalCandidate{state: []CandidateRow{{Operator: name}}})
+		}
+		prioritizeReserve(plans, 2, support, map[string]opRoleInfo{"heavy": {DeployCost: 30}})
+		want := support
+		if want == "" {
+			want = "heavy"
+		}
+		if plans[0].state[0].Operator != "first" || plans[1].state[0].Operator != want || plans[2].state[0].Operator != "second" {
+			t.Fatalf("unexpected quota order: %+v", plans)
+		}
+	}
+}

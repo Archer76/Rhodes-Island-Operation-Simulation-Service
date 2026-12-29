@@ -196,7 +196,7 @@ func buildCrisisRetreatSaveCandidates(
 			continue
 		}
 
-		// ValidateShape reserves every cell for the entire plan.
+		// Cross-time reuse is legal. This repair conservatively prefers unused cells.
 		spots := st.Map.RangedSpots()
 		if roles[c.Operator].IsMelee {
 			spots = st.Map.MeleeSpots()

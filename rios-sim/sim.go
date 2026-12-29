@@ -716,6 +716,7 @@ func newEnemy(spec SpawnSpec, index int, position [2]float64, c *simCtx) *enemy 
 	}
 	initAct56Enemy(e)
 	initAct55Enemy(e)
+	c.bossTarget(e)
 	dispatchActivityEnemyInit(e)
 	return e
 }
@@ -2371,6 +2372,7 @@ func runSimContext(cancelCtx context.Context, spec *Spec) (*Verdict, error) {
 					}
 					e.juMarked = false
 					e.hp = e.spec.HP * e.spec.RebornHPRatio
+					ctx.recordBossRebirth(e)
 					// 重生后：防御力 +(def_add × 层数)%。从**基准**重算，
 					// 免得二次重生时把上一次的加成再乘一遍。
 					if e.rebornCharge > 0 && e.spec.RebornDefAdd != 0 {
@@ -6373,7 +6375,10 @@ func (e *enemy) takeTyped(amount float64, dmgType string, src *operator, ignores
 	}
 	if dealt > 0 && e.sim != nil {
 		if src != nil && e.sim.verdict != nil && e.spec.LevelType == "BOSS" {
-			e.sim.verdict.bossOpDamage += dealt
+			if b := e.sim.bossTarget(e); b != nil && !b.frozen {
+				b.effectiveHP = math.Max(0, e.hp)
+				b.killedByPlayer = e.hp <= 0
+			}
 		}
 		// 挨打的附加效果（原版 `_enemy_on_hit`）。放在 `take` 里而不是放在
 		// 各个调用点上：普攻、技能、机制伤害都会走到这里，漏一个就是
@@ -7254,4 +7259,42 @@ func remnantRoute(e *enemy) (recent, upcoming [][2]int) {
 		recent[l], recent[r] = recent[r], recent[l]
 	}
 	return recent, upcoming
+}
+
+func (c *simCtx) bossTarget(e *enemy) *bossTargetProgress {
+	if c == nil || c.verdict == nil || e == nil || e.spec.LevelType != "BOSS" {
+		return nil
+	}
+	v := c.verdict
+	if v.bossTargets == nil {
+		v.bossTargets = make(map[int]*bossTargetProgress)
+	}
+	if v.bossTargets[e.index] == nil {
+		v.bossTargets[e.index] = &bossTargetProgress{maxHP: e.spec.HP, effectiveHP: e.spec.HP}
+	}
+	return v.bossTargets[e.index]
+}
+
+func (c *simCtx) markBossConditionalRebirth(e *enemy) {
+	if b := c.bossTarget(e); b != nil {
+		b.conditionalRebirth = true
+	}
+}
+
+func (c *simCtx) recordBossRebirth(e *enemy) {
+	if b := c.bossTarget(e); b != nil && !b.frozen {
+		b.rebirthCount++
+		b.killedByPlayer = false
+		b.effectiveHP = e.hp
+		if b.rebirthCount >= 2 {
+			c.markBossConditionalRebirth(e)
+		}
+	}
+}
+
+func (c *simCtx) freezeBossProgressBeforeExecution(e *enemy, timeoutPenalty bool) {
+	if b := c.bossTarget(e); b != nil && !b.frozen {
+		b.frozen = true
+		b.timeoutPenalty = timeoutPenalty
+	}
 }

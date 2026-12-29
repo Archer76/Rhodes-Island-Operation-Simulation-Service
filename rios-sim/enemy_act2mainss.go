@@ -168,6 +168,7 @@ func (act2MainBattleHook) OnEnemyInit(e *enemy) {
 			PrtsNodeCD:   25.0,
 		})
 	case strings.HasPrefix(id, "enemy_1565_mpprme"):
+		e.sim.markBossConditionalRebirth(e)
 		baseInt := e.spec.Interval
 		if baseInt <= 0 {
 			baseInt = 3.0
@@ -346,6 +347,8 @@ func act2MainEndMpprmeReborn(me *enemy, mest *act2MainEnemyState) {
 	mest.FlyRem = 50.0
 	me.invincible = false
 	me.hp = me.spec.HP
+	me.sim.markBossConditionalRebirth(me)
+	me.sim.recordBossRebirth(me)
 }
 
 func (act2MainBattleHook) FilterEnemyDamageTyped(e *enemy, amount float64, dmgType string, src *operator) float64 {
@@ -435,6 +438,7 @@ func (act2MainBattleHook) OnEnemyDeath(e *enemy, ctx *simCtx, life *int, t float
 	if me, mest := act2MainFindEnemy(ctx, "mpprme"); me != nil && mest != nil {
 		mest.Reborning = false
 		me.invincible = false
+		ctx.freezeBossProgressBeforeExecution(me, false)
 		ctx.DamageEnemyTrue(me, me.hp+1, t)
 	}
 }
@@ -521,6 +525,7 @@ func (act2MainBattleHook) TickEnemies(ctx *simCtx, dt, t float64) {
 			if st.TimeoutLimit > 0 && st.AliveTime >= st.TimeoutLimit && !st.TimeoutTriggered {
 				st.TimeoutTriggered = true
 				e.invincible = false
+				ctx.freezeBossProgressBeforeExecution(e, true)
 				ctx.DamageEnemyTrue(e, e.hp+1, t)
 				continue
 			}

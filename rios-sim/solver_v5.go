@@ -277,6 +277,7 @@ type opLeakCoverEntry struct {
 
 // leakRouteIndex 聚合全关出怪路径、客观敌人威胁度与全干员覆盖池，用于突破静态全局 dwell Top-3 的视野盲区。
 type leakRouteIndex struct {
+	support          string
 	byName           map[string][]leakEnemyRoute
 	byID             map[string][]leakEnemyRoute
 	threatByName     map[string]float64
@@ -477,6 +478,7 @@ func buildLeakRouteIndex(
 		q.loadouts = searchLoadouts(q, roster)
 	}
 	idx := &leakRouteIndex{
+		support:          strings.TrimSpace(q.Support),
 		byName:           make(map[string][]leakEnemyRoute, 32),
 		byID:             make(map[string][]leakEnemyRoute, 32),
 		threatByName:     make(map[string]float64, 32),
@@ -2412,14 +2414,21 @@ func (pool *lnsBatch) addSeed(st *Stage, sd scoredState, baseCands, fallbackCand
 	if sd.v != nil && len(sd.v.deviceCells) > 0 && starsOf(sd.v) < 3 {
 		queue(4, buildDeviceSkillCandidates(st, sd, 8))
 	}
+	support := ""
+	if leakIdx != nil {
+		support = leakIdx.support
+	}
 	if zeroLeakBossTimeout || (nearBossTimeout && sd.v.Leaks <= 1) {
-		queue(q.finisher*2, buildZeroLeakRemnantRedeployCandidates(st, sd, baseCands, roles, respawnByOp, roster, pool.maxOps, pool.limit))
+		queue(q.finisher*2, buildZeroLeakRemnantRedeployCandidates(st, sd, baseCands, roles, respawnByOp, roster, pool.maxOps, min(pool.limit, q.finisher*2), support))
 	}
 	if len(sd.state) < pool.maxOps {
 		queue(q.save, buildMedicRescueCandidates(st, sd, allyPool, roles, roster))
 	}
 	if sd.v != nil && sd.v.Leaks > 0 {
-		queue(q.intercept*2, reserveFire(sd, leakIdx, roster, pool.maxOps))
+		reserves := reserveFire(sd, leakIdx, roster, pool.maxOps)
+		quota := q.intercept * 2
+		prioritizeReserve(reserves, quota, support, roles)
+		queue(quota, reserves)
 		queue(q.order, frontVanguards(st, sd, baseCands, roles, roster, pool.maxOps))
 		queue(q.fastDrop*2, gapDrops(sd, leakIdx, respawnByOp, roles, pool.limit))
 		queue(q.fastDrop*2, routeReturnsWithMedic(st, sd, roles, allyPool, leakIdx, respawnByOp, pool.limit))
@@ -2956,6 +2965,7 @@ func buildZeroLeakRemnantRedeployCandidates(
 	roster *core.RosterRead,
 	maxOps int,
 	limit int,
+	support ...string,
 ) []tacticalCandidate {
 	if limit <= 0 || st == nil || sd.plan == nil || sd.v == nil || sd.v.Won || sd.v.Leaks > 1 || len(sd.v.CivilianLosses) > 0 {
 		return nil
@@ -2987,12 +2997,20 @@ func buildZeroLeakRemnantRedeployCandidates(
 		at   float64
 		path [][2]int
 	}
-	var openings []aim
+	var openings, secondary []aim
 	for _, w := range sd.v.VulnerabilityWindows {
 		at := math.Ceil(w.Open*10) / 10
 		if at > 20 && at < sd.v.Elapsed-15 && (w.Close == nil || at < *w.Close) {
-			openings = append(openings, aim{at, [][2]int{w.Cell}})
+			target := aim{at, [][2]int{w.Cell}}
+			if b := sd.v.bossTargets[w.EnemyIndex]; b != nil && b.conditionalRebirth {
+				secondary = append(secondary, target)
+			} else {
+				openings = append(openings, target)
+			}
 		}
+	}
+	if len(openings) == 0 {
+		openings = secondary
 	}
 	var remaining [][2]int
 	for _, rp := range sd.v.RemnantPositions {
@@ -3024,7 +3042,7 @@ func buildZeroLeakRemnantRedeployCandidates(
 
 	var out []tacticalCandidate
 	// 1. If we know vulnerable boss coordinates and have unused bench DPS operators,
-	// try deploying a bench ranged DPS onto the top target-aimed tile (including vacated
+	// try deploying a bench DPS onto the top target-aimed tile (including vacated
 	// high-value cells) aligned with vulnerable windows (within distinct operator cap).
 	if len(openings) > 0 && len(baseCands) > 0 {
 		usedOps := map[string]bool{}
@@ -3039,41 +3057,71 @@ func buildZeroLeakRemnantRedeployCandidates(
 					continue
 				}
 				r := roles[c.Operator]
-				if r.IsMelee || r.IsVanguard || r.Profession == "MEDIC" {
+				if r.IsVanguard || r.Profession == "MEDIC" {
 					continue
 				}
 				benchSeen[c.Operator] = true
 				benchOps = append(benchOps, c)
 			}
-			for _, bc := range benchOps {
-				baseOrd := planFromState(sd.plan.Stage, []CandidateRow{bc}, roster).Deploys[0]
-				rel := solverSkillCells(bc, roster)
-				for _, target := range openings {
-					wt := target.at
-					choices := rankSpotsAt(rel, rangedSpots, target)
-					if len(choices) == 0 {
-						continue
-					}
-					ch := choices[0]
-					at := wt
-					ord := baseOrd
-					ord.Position = ch.pos
-					ord.Direction = ch.dir
-					ord.Time = &at
-					p := clonePlan(*sd.plan)
-					p.Deploys = insertTimedDeployOrdered(p.Deploys, ord)
-					out = append(out, tacticalCandidate{
-						state:         sd.state,
-						plan:          p,
-						label:         fmt.Sprintf("板凳定点斩首 %s@%v@%.1fs", bc.Operator, ch.pos, at),
-						allowSameCell: true,
-					})
-					if len(out) >= limit {
+			// Give every carry a first shot before revisiting any operator.
+			sort.SliceStable(benchOps, func(i, j int) bool {
+				a, b := benchOps[i], benchOps[j]
+				if len(support) > 0 && (a.Operator == support[0]) != (b.Operator == support[0]) {
+					return a.Operator == support[0]
+				}
+				ra, rb := roles[a.Operator], roles[b.Operator]
+				if a.Value != b.Value {
+					return a.Value > b.Value
+				}
+				if ra.Burst != rb.Burst {
+					return ra.Burst
+				}
+				return ra.DeployCost > rb.DeployCost
+			})
+			benchLimit := max(1, limit/2)
+			passes := 2
+			// An empty plan has no redeployment section. Enumerate initial
+			// placements across windows, still rotating through all operators.
+			if len(sd.plan.Deploys) == 0 {
+				benchLimit = limit
+				passes = len(openings)
+			}
+			next := make([]int, len(benchOps))
+			for pass := 0; pass < passes && len(out) < benchLimit; pass++ {
+				for i, bc := range benchOps {
+					if len(out) >= benchLimit {
 						break
 					}
-				}
-				if len(out) >= limit {
-					break
+					if next[i] >= len(openings) {
+						continue
+					}
+					spots := rangedSpots
+					if roles[bc.Operator].IsMelee {
+						spots = meleeSpots
+					}
+					rel := solverSkillCells(bc, roster)
+					for next[i] < len(openings) {
+						target := openings[next[i]]
+						next[i]++
+						choices := rankSpotsAt(rel, spots, target)
+						if len(choices) == 0 {
+							continue
+						}
+						ch := choices[0]
+						at := target.at
+						bc.Position, bc.Direction = ch.pos, ch.dir
+						ord := planFromState(sd.plan.Stage, []CandidateRow{bc}, roster).Deploys[0]
+						ord.Time = &at
+						p := clonePlan(*sd.plan)
+						p.Deploys = insertTimedDeployOrdered(p.Deploys, ord)
+						out = append(out, tacticalCandidate{
+							state:         append(slices.Clone(sd.state), bc),
+							plan:          p,
+							label:         fmt.Sprintf("板凳定点斩首 %s@%v@%.1fs", bc.Operator, ch.pos, at),
+							allowSameCell: true,
+						})
+						break
+					}
 				}
 			}
 		}

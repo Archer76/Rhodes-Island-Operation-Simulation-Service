@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"math"
 	"rios-sim/mechanisms"
 	"runtime"
 	"slices"
@@ -234,7 +236,7 @@ type rankKey struct {
 	leakProgress         float64
 	bossLeakChip         float64 //: 单漏致败（0平民损）时对唯一漏怪的削血比例，排在弹幕进度之后
 	negLost              float64 //: 取负的「漏怪扣命」之和
-	bossOpDamage         float64 //: 零漏未胜残局中干员对 Boss 造成的真实伤害（排除环境自爆强杀）
+	bossProgressBucket   int
 	damage               float64
 }
 
@@ -273,7 +275,7 @@ func (a rankKey) better(b rankKey) bool {
 	if a.bossLeakChip != b.bossLeakChip {
 		return a.bossLeakChip > b.bossLeakChip
 	}
-	if order := cmp.Compare(a.bossOpDamage, b.bossOpDamage); order != 0 {
+	if order := cmp.Compare(a.bossProgressBucket, b.bossProgressBucket); order != 0 {
 		return order > 0
 	}
 	if a.negDeaths != b.negDeaths {
@@ -329,6 +331,35 @@ func starsOf(v *Verdict) int {
 	return 3
 }
 
+func (v *Verdict) bossNetProgress() float64 {
+	var total, priority float64
+	var n, nt int
+	// Stable addition order keeps bucket boundaries deterministic.
+	for _, i := range slices.Sorted(maps.Keys(v.bossTargets)) {
+		b := v.bossTargets[i]
+		if b == nil || b.conditionalRebirth || b.maxHP <= 0 {
+			continue
+		}
+		progress := min(1.0, max(0.0, 1-b.effectiveHP/b.maxHP))
+		if b.killedByPlayer {
+			progress = 1
+		}
+		total += progress
+		n++
+		if b.timeoutPenalty {
+			priority += progress
+			nt++
+		}
+	}
+	if nt > 0 {
+		return priority / float64(nt)
+	}
+	if n == 0 {
+		return 0
+	}
+	return total / float64(n)
+}
+
 // rankOf encodes timeout progress once, independently of the comparison partner.
 func rankOf(v *Verdict) rankKey {
 	lost := float64(len(v.CivilianLosses))
@@ -348,9 +379,9 @@ func rankOf(v *Verdict) rankKey {
 	if clampedLife < 0 {
 		clampedLife = 0
 	}
-	bossDmg := 0.0
-	if !v.Won && len(v.CivilianLosses) == 0 && v.bossOpDamage > 0 && (v.Leaks == 0 || (v.Leaks <= 1 && v.Elapsed >= 300)) {
-		bossDmg = v.bossOpDamage
+	bucket := 0
+	if !v.Won && len(v.CivilianLosses) == 0 && (v.Leaks == 0 || (v.Leaks <= 1 && v.Elapsed >= 300)) {
+		bucket = int(math.Floor(v.bossNetProgress() * 200))
 	}
 	return rankKey{
 		negDeaths:            -v.OperatorDeaths,
@@ -362,7 +393,7 @@ func rankOf(v *Verdict) rankKey {
 		negLost:              -lost,
 		leakProgress:         singleLeakProgress(v),
 		bossLeakChip:         bossLeakChip(v),
-		bossOpDamage:         bossDmg,
+		bossProgressBucket:   bucket,
 		damage:               v.DamageDealt,
 	}
 }

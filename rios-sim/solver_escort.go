@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"maps"
+	"math"
 	"slices"
 	"sort"
 
@@ -76,18 +77,20 @@ func escortReturnsWithBench(
 		return nil
 	}
 	last := map[string]float64{}
-	pending := map[string]int{}
+
 	// Track per-cell occupancy dynamically: a tile whose occupant died or
 	// retreated before `lead` (with no later planned deploy there) is reusable.
-	cellBusyUntil := lastCellExits(*sd.plan, sd.v)
-	opLastPos := map[string][2]int{}
-	deployCursor := map[string]int{}
-	opPositions := map[string][][2]int{}
-	opDeployIndices := map[string][]int{}
-	for i, d := range sd.plan.Deploys {
-		pending[d.Operator]++
-		opPositions[d.Operator] = append(opPositions[d.Operator], d.Position)
-		opDeployIndices[d.Operator] = append(opDeployIndices[d.Operator], i)
+	history := deploymentHistory(*sd.plan, sd.v)
+	cellBusyUntil := map[[2]int]float64{}
+	landed := map[string]bool{}
+	unlanded := map[string][]int{}
+	for _, a := range history {
+		cellBusyUntil[a.cell] = a.end
+		if a.landed {
+			landed[a.name] = true
+		} else {
+			unlanded[a.name] = append(unlanded[a.name], a.index)
+		}
 	}
 	start := -1.0
 	for _, ev := range sd.v.Events {
@@ -99,26 +102,15 @@ func escortReturnsWithBench(
 		return nil
 	}
 	rowLastDeath := map[int]float64{}
-	for _, ev := range sd.v.Events {
-		name := eventOperatorName(ev.Who)
-		switch ev.Kind {
-		case "deploy":
-			pending[name]--
-			delete(last, name)
-			idx := deployCursor[name]
-			if idx < len(opPositions[name]) {
-				opLastPos[name] = opPositions[name][idx]
-				deployCursor[name] = idx + 1
-			}
-		case "death", "retreat":
-			last[name] = ev.T
-			if pos, ok := opLastPos[name]; ok {
-
-				if ev.T >= start {
-					if prev, ok := rowLastDeath[pos[1]]; !ok || ev.T > prev {
-						rowLastDeath[pos[1]] = ev.T
-					}
-				}
+	for _, a := range history {
+		if !a.landed {
+			continue
+		}
+		delete(last, a.name)
+		if !math.IsInf(a.end, 1) && (sd.v.Elapsed <= 0 || actionFrame(a.end) <= actionFrame(sd.v.Elapsed)) {
+			last[a.name] = a.end
+			if a.end >= start {
+				rowLastDeath[a.cell[1]] = max(rowLastDeath[a.cell[1]], a.end)
 			}
 		}
 	}
@@ -144,7 +136,7 @@ func escortReturnsWithBench(
 	if maxOps > 0 && len(seenOp) >= maxOps {
 		for i := len(sd.plan.Deploys) - 1; i >= 0; i-- {
 			op := sd.plan.Deploys[i].Operator
-			if pending[op] > 0 {
+			if len(unlanded[op]) > 0 && !landed[op] {
 				droppedOp = op
 				break
 			}
@@ -191,48 +183,17 @@ func escortReturnsWithBench(
 		return opDurabilityRank(units[i].order.Operator) > opDurabilityRank(units[j].order.Operator)
 	})
 
-	stalePendingIndices := func(op string, lossTime float64) ([]int, bool) {
-		allIdx := opDeployIndices[op]
-		landed := deployCursor[op]
-		if landed >= len(allIdx) {
-			return nil, true
+	busyExcluding := func(stale []int) map[[2]int]float64 {
+		if len(stale) == 0 {
+			return cellBusyUntil
 		}
-		unlanded := allIdx[landed:]
-		for _, idx := range unlanded {
-			d := sd.plan.Deploys[idx]
-			if d.Time == nil {
-				return nil, false
-			}
-			lateForLoss := *d.Time > lossTime
-			afterEnd := sd.v.Elapsed > 0 && *d.Time > sd.v.Elapsed
-			if !lateForLoss && !afterEnd {
-				return nil, false
+		busy := map[[2]int]float64{}
+		for _, a := range history {
+			if !slices.Contains(stale, a.index) {
+				busy[a.cell] = a.end
 			}
 		}
-		return unlanded, true
-	}
-
-	dropDeployIndices := func(p *core.PlayPlan, lists ...[]int) {
-		var skip map[int]bool
-		for _, idxs := range lists {
-			for _, idx := range idxs {
-				if skip == nil {
-					skip = map[int]bool{}
-				}
-				skip[idx] = true
-			}
-		}
-		if len(skip) == 0 {
-			return
-		}
-		kept := p.Deploys[:0]
-		for i, d := range p.Deploys {
-			if skip[i] {
-				continue
-			}
-			kept = append(kept, d)
-		}
-		p.Deploys = kept
+		return busy
 	}
 
 	readyAt := func(u escortUnit, lead, lossTime float64) ([]int, bool) {
@@ -242,13 +203,13 @@ func escortReturnsWithBench(
 		if u.isBench {
 			return nil, true
 		}
-		stale, ok := stalePendingIndices(u.order.Operator, lossTime)
+		stale, ok := stalePendingIndices(*sd.plan, unlanded[u.order.Operator], lossTime, sd.v.Elapsed)
 		if !ok {
 			return nil, false
 		}
 		// An operator whose only planned deploy(s) never landed before the loss/end
 		// has not entered the field yet and is immediately deployable once retargeted.
-		if deployCursor[u.order.Operator] == 0 {
+		if !landed[u.order.Operator] {
 			return stale, true
 		}
 		exit, exited := last[u.order.Operator]
@@ -258,17 +219,18 @@ func escortReturnsWithBench(
 		return stale, true
 	}
 
-	cellFreeAt := func(pos [2]int, lead float64, extraOccupied map[[2]int]bool) bool {
+	cellFreeAt := func(busy map[[2]int]float64, pos [2]int, lead float64, extraOccupied map[[2]int]bool) bool {
 		if extraOccupied[pos] {
 			return false
 		}
-		if busyUntil, exists := cellBusyUntil[pos]; exists && !sd.v.replaceCells[pos] && actionFrame(busyUntil) >= actionFrame(lead) {
+		if busyUntil, exists := busy[pos]; exists && !sd.v.replaceCells[pos] && actionFrame(busyUntil) >= actionFrame(lead) {
 			return false
 		}
 		return true
 	}
 
-	pickCell := func(op string, loss CivilianLoss, lead float64, extraOccupied map[[2]int]bool) ([2]int, bool) {
+	pickCell := func(op string, loss CivilianLoss, lead float64, stale []int) ([2]int, bool) {
+		busy := busyExcluding(stale)
 		spots := st.Map.RangedSpots()
 		if roles[op].IsMelee {
 			spots = st.Map.MeleeSpots()
@@ -278,7 +240,7 @@ func escortReturnsWithBench(
 			if pos[1] != loss.Cell[1] || pos[0] >= loss.Cell[0] {
 				continue
 			}
-			if !cellFreeAt(pos, lead, extraOccupied) {
+			if !cellFreeAt(busy, pos, lead, nil) {
 				continue
 			}
 			cells = append(cells, pos)
@@ -297,7 +259,8 @@ func escortReturnsWithBench(
 
 	// Find a ranged medic placement that covers targetCell while staying behind it
 	// on the same row (shielded from horizontal barrage) or on a safe tile.
-	pickBackingMedicCell := func(medicOp string, targetCell [2]int, civCell [2]int, lead float64) ([2]int, string, bool) {
+	pickBackingMedicCell := func(medicOp string, targetCell [2]int, civCell [2]int, lead float64, stale []int) ([2]int, string, bool) {
+		busy := busyExcluding(stale)
 		extra := map[[2]int]bool{targetCell: true}
 		if ally != nil {
 			type choice struct {
@@ -311,7 +274,7 @@ func escortReturnsWithBench(
 				if !e.isMedic || e.cand.Operator != medicOp {
 					continue
 				}
-				if !e.coverSet[targetCell] || !cellFreeAt(e.cand.Position, lead, extra) {
+				if !e.coverSet[targetCell] || !cellFreeAt(busy, e.cand.Position, lead, extra) {
 					continue
 				}
 				sameRowBehind := e.cand.Position[1] == civCell[1] && e.cand.Position[0] > targetCell[0] && e.cand.Position[0] < civCell[0]
@@ -387,10 +350,10 @@ func escortReturnsWithBench(
 		readyForSkill := func(at float64) bool { return actionFrame(at)+actionFrame(charge) <= actionFrame(start) }
 		// Case 1: Already deployed and alive at `start` — schedule manual activation at `start`.
 		// Note: an operator killed AFTER `start` (e.g. by the barrage itself) was still alive at `start`.
-		if !u.isBench && pending[u.order.Operator] == 0 {
+		if !u.isBench && len(unlanded[u.order.Operator]) == 0 {
 			if deathT, dead := last[u.order.Operator]; !dead || deathT > start {
 				ready := false
-				for _, a := range deploymentHistory(*sd.plan, sd.v) {
+				for _, a := range history {
 					if a.name == u.order.Operator && a.start <= start && a.end >= start {
 						u.order = sd.plan.Deploys[a.index]
 						ready = readyForSkill(a.start)
@@ -442,7 +405,7 @@ func escortReturnsWithBench(
 							if bu.isBench && droppedOp != "" {
 								continue
 							}
-							cell, ok := pickCell(bu.order.Operator, loss, lead, nil)
+							cell, ok := pickCell(bu.order.Operator, loss, lead, stale)
 							if !ok {
 								continue
 							}
@@ -452,7 +415,9 @@ func escortReturnsWithBench(
 							ret.Position = cell
 							ret.Direction = "Left"
 							p2 := clonePlan(p)
-							dropDeployIndices(&p2, stale)
+							if !pruneDeployIndices(&p2, stale) {
+								continue
+							}
 							p2.Deploys = append(p2.Deploys, ret)
 							interceptCandidates = append(interceptCandidates, tacticalCandidate{
 								state: sd.state,
@@ -474,7 +439,7 @@ func escortReturnsWithBench(
 		depT := max(0, start-charge-2)
 		if !u.isBench {
 			exit, ok := last[u.order.Operator]
-			if !ok || pending[u.order.Operator] != 0 || cd[u.order.Operator] <= 0 {
+			if !ok || len(unlanded[u.order.Operator]) != 0 || cd[u.order.Operator] <= 0 {
 				continue
 			}
 			depT = max(depT, exit+cd[u.order.Operator])
@@ -487,9 +452,14 @@ func escortReturnsWithBench(
 			dir        string
 			rows, hits int
 		}
+		var drop []int
+		if u.isBench {
+			drop = unlanded[droppedOp]
+		}
+		busy := busyExcluding(drop)
 		var spots []spotChoice
 		for _, pos := range st.Map.RangedSpots() {
-			if !cellFreeAt(pos, depT, nil) {
+			if !cellFreeAt(busy, pos, depT, nil) {
 				continue
 			}
 			for _, dir := range cardinalDirections {
@@ -515,10 +485,8 @@ func escortReturnsWithBench(
 			ret.Direction = sp.dir
 			r.equipInterceptor(&ret)
 			p := clonePlan(*sd.plan)
-			if u.isBench && droppedOp != "" {
-				p.Deploys = slices.DeleteFunc(p.Deploys, func(d core.DeployOrder) bool { return d.Operator == droppedOp })
-				p.Retreats = slices.DeleteFunc(p.Retreats, func(d core.RetreatOrder) bool { return d.Operator == droppedOp })
-				p.Skills = slices.DeleteFunc(p.Skills, func(d core.SkillOrder) bool { return d.Operator == droppedOp })
+			if !pruneDeployIndices(&p, drop) {
+				continue
 			}
 			for j := range p.Deploys {
 				if p.Deploys[j].Operator == ret.Operator {
@@ -567,7 +535,7 @@ func escortReturnsWithBench(
 				if !ok {
 					continue
 				}
-				cell, ok := pickCell(u.order.Operator, loss, lead, nil)
+				cell, ok := pickCell(u.order.Operator, loss, lead, stale)
 				if !ok {
 					continue
 				}
@@ -577,7 +545,9 @@ func escortReturnsWithBench(
 				ret.Position = cell
 				ret.Direction = "Left"
 				p := clonePlan(*sd.plan)
-				dropDeployIndices(&p, stale)
+				if !pruneDeployIndices(&p, stale) {
+					continue
+				}
 				p.Deploys = append(p.Deploys, ret)
 				tc := tacticalCandidate{state: sd.state, plan: p, label: fmt.Sprintf("平民掩护 %s@%.1fs", u.order.Operator, at)}
 				if len(stale) > 0 {
@@ -601,7 +571,7 @@ func escortReturnsWithBench(
 						if !mokReady {
 							continue
 						}
-						mCell, mDir, mok := pickBackingMedicCell(mu.order.Operator, cell, loss.Cell, lead)
+						mCell, mDir, mok := pickBackingMedicCell(mu.order.Operator, cell, loss.Cell, lead, slices.Concat(stale, mStale))
 						if !mok {
 							continue
 						}
@@ -611,7 +581,9 @@ func escortReturnsWithBench(
 						mRet.Position = mCell
 						mRet.Direction = mDir
 						mp := clonePlan(*sd.plan)
-						dropDeployIndices(&mp, stale, mStale)
+						if !pruneDeployIndices(&mp, slices.Concat(stale, mStale)) {
+							continue
+						}
 						mp.Deploys = append(mp.Deploys, ret, mRet)
 						blockerMedicPairs = append(blockerMedicPairs, tacticalCandidate{
 							state: sd.state,
@@ -637,7 +609,9 @@ func escortReturnsWithBench(
 					continue
 				}
 				p := clonePlan(*sd.plan)
-				dropDeployIndices(&p, a.stale, b.stale)
+				if !pruneDeployIndices(&p, slices.Concat(a.stale, b.stale)) {
+					continue
+				}
 				p.Deploys = append(p.Deploys, a.order, b.order)
 				front = append(front, tacticalCandidate{
 					state: sd.state,
@@ -672,4 +646,18 @@ func escortReturnsWithBench(
 		valid = append(valid, tc)
 	}
 	return valid
+}
+
+func stalePendingIndices(p core.PlayPlan, unlanded []int, lossTime, elapsed float64) ([]int, bool) {
+	for _, i := range unlanded {
+		d := p.Deploys[i]
+		if d.Time == nil {
+			return nil, false
+		}
+		f := actionFrame(*d.Time)
+		if f <= actionFrame(lossTime) && (elapsed <= 0 || f <= actionFrame(elapsed)) {
+			return nil, false
+		}
+	}
+	return unlanded, true
 }

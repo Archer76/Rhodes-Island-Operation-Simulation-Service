@@ -429,3 +429,39 @@ func TestSolverInterceptCoverageStableOrder(t *testing.T) {
 		}
 	}
 }
+
+func TestPruneDeployBindings(t *testing.T) {
+	t1, t2 := 80., 120.
+	p := core.PlayPlan{Stage: "fixture", Deploys: []core.DeployOrder{{Operator: "a"}, {Operator: "a", Time: &t1}, {Operator: "a", Time: &t2}},
+		Skills:        []core.SkillOrder{{Operator: "a", Time: 10}, {Operator: "a", Occurrence: 2, Time: 81}, {Operator: "a", Time: 82}, {Operator: "a", Occurrence: 3, Time: 121}},
+		Retreats:      []core.RetreatOrder{{Operator: "a", Time: 30}, {Operator: "a", Time: 85}},
+		EntityDeploys: []core.EntityDeployOrder{{Owner: "a", Time: 80}},
+		SkillStops:    []core.SkillStopOrder{{Operator: "a", Time: 89}}}
+	if pruneDeployIndices(&p, []int{0}) || len(p.Deploys) != 3 {
+		t.Fatal("ambiguous removal must fail atomically")
+	}
+	if !pruneDeployIndices(&p, []int{1}) || len(p.Skills) != 2 || p.Skills[1].Occurrence != 2 || p.Skills[1].Time != 121 || len(p.Retreats) != 1 || p.Validate() != nil {
+		t.Fatalf("prune: %+v", p)
+	}
+	out, ok := withoutLateReturns(p, &Verdict{Elapsed: 100, Deployed: 1})
+	if !ok || len(out.Skills) != 1 || len(p.Skills) != 2 || out.Validate() != nil {
+		t.Fatalf("truncate: %+v", out)
+	}
+}
+
+func TestEscortUnlandedFrames(t *testing.T) {
+	early, late := 10., 50.
+	p := core.PlayPlan{Deploys: []core.DeployOrder{{Operator: "a", Time: &early}, {Operator: "a", Time: &late}}}
+	v := &Verdict{Events: []Event{{Kind: "deploy", Who: "a", T: 50}}}
+	h := deploymentHistory(p, v)
+	if h[0].landed || !h[1].landed || h[0].index != 0 {
+		t.Fatalf("history %+v", h)
+	}
+	if _, ok := stalePendingIndices(p, []int{h[0].index}, 30, 60); ok {
+		t.Fatal("failed early deploy is not stale")
+	}
+	early = 30.01
+	if _, ok := stalePendingIndices(p, []int{0}, 30.001, 60); ok {
+		t.Fatal("same frame is not stale")
+	}
+}

@@ -914,7 +914,7 @@ type Verdict struct {
 	peakSlots                int
 	initialDP, dpCap, dpStep float64
 	deviceCells              [][2]int
-	bossOpDamage             float64
+	bossTargets              map[int]*bossTargetProgress
 	barragePaths             []*barragePath
 	escortBlockers           []string
 	lastHostile              float64
@@ -1002,4 +1002,12 @@ type HealEventDetail struct {
 	Got     float64 `json:"got"`
 	HPAfter float64 `json:"hp_after"`
 	MaxHP   float64 `json:"max_hp"`
+}
+
+// Solver-only snapshots keyed by spawn index, shared with vulnerability windows.
+type bossTargetProgress struct {
+	maxHP, effectiveHP             float64
+	frozen, conditionalRebirth     bool
+	rebirthCount                   int
+	killedByPlayer, timeoutPenalty bool
 }
