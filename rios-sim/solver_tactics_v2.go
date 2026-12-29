@@ -192,7 +192,10 @@ func buildCrisisRetreatSaveCandidates(
 		// Once a failing civilian-escort barrage has started, retreating an
 		// operator who is actively absorbing/healing fireballs and cannot return
 		// before the run ends only farms -1 death while breaking the defense line.
-		if lastBarrageStart >= 0 && retreatT >= lastBarrageStart && seed.v.Elapsed > 0 && redeployT > seed.v.Elapsed {
+		if lastBarrageStart >= 0 && retreatT >= lastBarrageStart && seed.v.Elapsed > 0 && redeployT > seed.v.Elapsed &&
+			(roles[c.Operator].Profession == "MEDIC" || slices.ContainsFunc(seed.v.CivilianLosses, func(loss CivilianLoss) bool {
+				return c.Position[1] == loss.Cell[1]
+			})) {
 			continue
 		}
 

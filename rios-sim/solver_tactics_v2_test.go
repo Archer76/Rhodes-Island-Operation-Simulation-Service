@@ -127,6 +127,18 @@ func TestBuildCrisisRetreatSkipsUnlandableBarrageRetreat(t *testing.T) {
 	if cands := buildCrisisRetreatSaveCandidates(st, seed, roles, nil, map[string]float64{"星熊": 70}, nil, 4); len(cands) != 0 {
 		t.Fatalf("expected unlandable barrage retreat to be skipped, got %d", len(cands))
 	}
+	c := &seed.state[0]
+	c.Position[1]++
+	if len(buildCrisisRetreatSaveCandidates(st, seed, roles, nil, nil, nil, 4)) == 0 {
+		t.Fatal("off-row non-medic should be free to retreat")
+	}
+	original := roles[c.Operator]
+	roles[c.Operator] = opRoleInfo{Profession: "MEDIC", IsMelee: true}
+	if len(buildCrisisRetreatSaveCandidates(st, seed, roles, nil, nil, nil, 4)) != 0 {
+		t.Fatal("off-row medic should stay")
+	}
+	roles[c.Operator] = original
+	c.Position[1]--
 	// Earlier death whose redeploy (308+70+1=379 <= 415) can return before barrage end stays allowed.
 	seedV.Events[3].T = 310.0
 	if cands := buildCrisisRetreatSaveCandidates(st, seed, roles, nil, map[string]float64{"星熊": 70}, nil, 4); len(cands) == 0 {

@@ -1321,3 +1321,17 @@ func TestBuildLeakRouteFastDrop_BenchFastRedeploy(t *testing.T) {
 		t.Fatalf("expected timed bench fast-redeploy drop for 麒麟R夜刀, got %d candidates", len(cands))
 	}
 }
+
+func TestDoubleVanguardTopThree(t *testing.T) {
+	roles := map[string]opRoleInfo{"cheap": {IsVanguard: true, DeployCost: 12}, "flag": {IsFlagBearer: true}, "costly": {IsVanguard: true, DeployCost: 13}}
+	mk := func(first, third, last string) scoredState {
+		return scoredState{v: &Verdict{Life: 1}, state: []CandidateRow{{Operator: first}, {Operator: "middle"}, {Operator: third}, {Operator: last}}}
+	}
+	for _, op := range []string{"cheap", "flag"} {
+		uniq := []scoredState{mk("costly", "other", op), mk("other", "costly", op), mk("other", op, "costly")}
+		got := selectDiverseBeamV5WithOpener(uniq, 2, roles, nil, OpenerDoubleVanguard)
+		if len(got) != 2 || got[1].v != uniq[2].v {
+			t.Fatalf("missing %s in third slot", op)
+		}
+	}
+}

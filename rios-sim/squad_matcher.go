@@ -53,6 +53,7 @@ type StageProfile struct {
 	LevitateImmuneCount int          `json:"levitate_immune_count"`
 	StatusImmuneRatio   float64      `json:"status_immune_ratio"`
 	BossCount           int          `json:"boss_count"`
+	BossHasOnHitCounter bool         `json:"boss_has_on_hit_counter,omitempty"`
 	BossMaxHP           float64      `json:"boss_max_hp,omitempty"`
 	BossMaxDEF          float64      `json:"boss_max_def,omitempty"`
 	BossMaxRES          float64      `json:"boss_max_res,omitempty"`
@@ -213,6 +214,39 @@ func (m matcherCharMeta) maxCost() int {
 		}
 	}
 	return 15
+}
+
+func bossHasOnHitCounter(es EnemyStats) bool {
+	var spType, desc string
+	for _, source := range es.RawSources {
+		var data struct {
+			SpData      struct{ SpType string }
+			Description json.RawMessage
+		}
+		if json.Unmarshal(source.Raw, &data) != nil {
+			continue
+		}
+		if data.SpData.SpType != "" {
+			spType = data.SpData.SpType
+		}
+		if raw, ok := unwrapCell(data.Description); ok {
+			desc = asString(raw)
+		}
+	}
+	if spType == "INCREASE_WHEN_TAKEN_DAMAGE" {
+		return true
+	}
+	for k, v := range es.TalentBlackboard {
+		key := strings.ToLower(k)
+		if strings.Contains(key, "hitcounter.") || strings.HasSuffix(key, "max_hit_count") || strings.HasSuffix(key, "max_hit_cnt") {
+			return true
+		}
+		if text, ok := v.(string); ok {
+			desc += " " + text
+		}
+	}
+	return (strings.Contains(desc, "受到攻击") || strings.Contains(desc, "受击")) &&
+		(strings.Contains(desc, "技力") || strings.Contains(desc, "无敌") || strings.Contains(desc, "反击"))
 }
 
 func isEnemyBossLevelType(lt any) bool {
@@ -395,6 +429,7 @@ func analyzeStageProfile(st *Stage, inputs *buildInputs, difficulty string) Stag
 			isBoss := isEnemyBossLevelType(es.LevelType)
 			if isBoss {
 				p.BossCount += cnt
+				p.BossHasOnHitCounter = p.BossHasOnHitCounter || bossHasOnHitCounter(es)
 				if hp := derefFloat(es.MaxHP); hp > p.BossMaxHP {
 					p.BossMaxHP = hp
 				}
@@ -1304,6 +1339,9 @@ func MatchSquadForStage(st *Stage, inputs *buildInputs, roster *core.RosterRead,
 			// Boss 关定量有效伤害贡献：覆盖真伤/元素/高法穿/高 DPH 爆发，自动降权抛光区干员
 			dmgRatio := math.Min(1.0, c.bossDmg.CycleDmg/prof.BossMaxHP)
 			b += dmgRatio*80.0 + c.bossDmg.PenRatio*22.0
+			if prof.BossHasOnHitCounter {
+				b += 22 * min(1.0, 40*c.bossDmg.EffectiveDPH/prof.BossMaxHP)
+			}
 			if c.bossDmg.PenRatio <= 0.12 && !c.tags["true_dmg"] && !c.tags["elemental"] && !c.tags["global_carry"] && !c.tags["weakness_dmg"] {
 				b -= 35.0
 			}

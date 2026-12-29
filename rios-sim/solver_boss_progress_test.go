@@ -63,6 +63,23 @@ func TestBossRepeatedRevival(t *testing.T) {
 	}
 }
 
+func TestBossEliteSeeds(t *testing.T) {
+	mk := func(sig string, hp float64, leaks int) scoredState {
+		v := &Verdict{Elapsed: 350, Leaks: leaks, bossTargets: map[int]*bossTargetProgress{0: {effectiveHP: hp, maxHP: 100}}}
+		return scoredState{state: []CandidateRow{{Operator: sig}}, v: v, key: rankOf(v)}
+	}
+	best, alt := mk("best", 80, 0), mk("alt", 15, 1)
+	batch := []scoredState{mk("best", 1, 0), mk("other", 30, 1), alt, mk("leaky", 5, 2)}
+	got := bossEliteSeeds(best, batch, map[string]bool{})
+	if len(got) != 2 || got[0].v != best.v || got[1].v != alt.v {
+		t.Fatal("expected distinct boss-progress elite beside leak winner")
+	}
+	best.v.Elapsed = 299
+	if len(bossEliteSeeds(best, batch, map[string]bool{})) != 1 {
+		t.Fatal("early run retained boss seed")
+	}
+}
+
 func TestBossBenchQuota(t *testing.T) {
 	// Synthetic adjacent-cell range for all participants.
 	oldChars, oldRanges := charTableCache, rangeTableCache
@@ -94,5 +111,34 @@ func TestBossBenchQuota(t *testing.T) {
 		} else if d.Operator != "dead" {
 			t.Fatalf("no redeploy at %d: %+v", i, c)
 		}
+	}
+
+	// First primary window closes before the default cooldown. Only the
+	// last opening is late enough to deploy this bench operator again.
+	closeAt := 45.0
+	v.VulnerabilityWindows[1].Close = &closeAt
+	last := v.VulnerabilityWindows[len(v.VulnerabilityWindows)-1]
+	last.Open = 120
+	v.VulnerabilityWindows = append(v.VulnerabilityWindows, last)
+	got = buildZeroLeakRemnantRedeployCandidates(st, sd, bench, roles, nil, nil, 3, 6, "ground")
+	if len(got) != 3 || len(got[0].plan.Retreats) != 0 {
+		t.Fatal("lost stay variant or exceeded split quota")
+	}
+	cyc := got[2]
+	if err := cyc.plan.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	ds, rs := cyc.plan.Deploys, cyc.plan.Retreats
+	if !cyc.allowSameCell || len(ds) != 3 || len(rs) != 1 || rs[0].Time != closeAt+0.5 || rs[0].Operator != ds[1].Operator || ds[1].Operator != ds[2].Operator || *ds[1].Time != 40 || *ds[2].Time != last.Open || ds[1].Position != ds[2].Position {
+		t.Fatalf("invalid cycle %+v", cyc.plan)
+	}
+
+	// A short first opening must not suppress a later valid cycle.
+	short, later := 44.0, 55.0
+	v.VulnerabilityWindows[1].Close = &short
+	v.VulnerabilityWindows[2].Close = &later
+	got = buildZeroLeakRemnantRedeployCandidates(st, sd, nil, roles, map[string]float64{"dead": 10}, nil, 3, 3)
+	if len(got) != 3 || len(got[0].plan.Retreats) != 0 || len(got[2].plan.Retreats) != 1 || got[2].plan.Retreats[0].Time != later+0.5 || len(got[2].plan.Deploys) != 3 || *got[2].plan.Deploys[2].Time != 70 {
+		t.Fatalf("missing later redeploy cycle %+v", got)
 	}
 }

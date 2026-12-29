@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"rios-sim/core"
@@ -174,5 +175,65 @@ func TestEstimateGroundSelfDurability_ShieldHealAndTankVsFragile(t *testing.T) {
 	}
 	if dJugg.SurviveSec <= dProtector.SurviveSec || dJugg.ShieldEHP <= 0 || dJugg.SelfHPS <= 0 {
 		t.Fatalf("expected shield+self-heal juggernaut to outlast pure DEF protector under high arts hazard: jugg=%+v protector=%+v", dJugg, dProtector)
+	}
+}
+
+func TestBurstAmmoAndCounter(t *testing.T) {
+	add, scale, ammo := burstModifiers(nil, "攻击力+100%，相当于攻击力300%，装有6发弹药")
+	if add != 1 || scale != 3 || ammo != 6 {
+		t.Fatalf("literal modifiers: %v %v %v", add, scale, ammo)
+	}
+	c := scoredRosterOp{meta: makeMatcherTestChar(1000, 1000, 0, 0, 1, "", "burst"), tags: map[string]bool{"dps": true}}
+	table := map[string]json.RawMessage{"burst": json.RawMessage(`{"levels":[{"duration":0,"blackboard":[{"key":"attack_power","value":1},{"key":"blast_scale","value":3},{"key":"ammo","value":6}]}]}`)}
+	est := estimateOpBossDamage(c, StageProfile{BossCount: 1, BossMaxDEF: 3000}, table)
+	if est.CycleDmg != 18000 || est.PenRatio != 0.5 {
+		t.Fatalf("ammo estimate %+v", est)
+	}
+	fast := scoredRosterOp{meta: makeMatcherTestChar(1000, 300, 0, 0, 0.25, "", ""), tags: c.tags}
+	prof := StageProfile{BossCount: 1}
+	if estimateOpBossDamage(fast, prof, nil).CycleDmg <= estimateOpBossDamage(c, prof, nil).CycleDmg {
+		t.Fatal("expected uncapped rapid attacks to win")
+	}
+	prof.BossHasOnHitCounter = bossHasOnHitCounter(EnemyStats{RawSources: []EnemyRawSource{{Raw: json.RawMessage(`{"spData":{"spType":"INCREASE_WHEN_TAKEN_DAMAGE"}}`)}}})
+	if estimateOpBossDamage(fast, prof, nil).CycleDmg != 40*300 || estimateOpBossDamage(c, prof, nil).CycleDmg != 20000 {
+		t.Fatal("counter should favor high DPH")
+	}
+}
+
+func TestBurstAmmoProduction(t *testing.T) {
+	chars, err := loadCharTable()
+	if err != nil {
+		t.Skip(err)
+	}
+	skills, err := LoadSkillTable()
+	if err != nil {
+		t.Skip(err)
+	}
+	// Discover physical burst fixtures by the raw third skill's stats.
+	found := false
+	for id, raw := range chars {
+		var m matcherCharMeta
+		if json.Unmarshal(raw, &m) != nil || len(m.Skills) < 3 || m.Profession != "SNIPER" {
+			continue
+		}
+		sk := m.Skills[2].SkillID
+		var b skillTableBrief
+		if json.Unmarshal(skills[sk], &b) != nil || len(b.Levels) < 10 {
+			continue
+		}
+		lv := b.Levels[9]
+		if !strings.Contains(lv.Description, "发弹药") || !strings.Contains(lv.Description, "攻击力提升至") || bbMap(lv.Blackboard)["atk"] < 1.5 {
+			continue
+		}
+		c := scoredRosterOp{entry: core.RosterEntry{CharID: id, Name: m.Name, Elite: 2, Level: 90, Mastery: map[string]int{sk: 3}}, meta: m, tags: map[string]bool{"phys_dps": true}}
+		est := estimateOpBossDamage(c, StageProfile{BossCount: 1, BossMaxDEF: 3000}, map[string]json.RawMessage{sk: skills[sk]})
+		t.Logf("%s S3: %+v", id, est)
+		if est.PenRatio <= 0.25 || est.CycleDmg <= 10000 {
+			t.Fatal("high multiplier ammo skill undervalued")
+		}
+		found = true
+	}
+	if !found {
+		t.Skip("no high multiplier ammo skill in this snapshot")
 	}
 }

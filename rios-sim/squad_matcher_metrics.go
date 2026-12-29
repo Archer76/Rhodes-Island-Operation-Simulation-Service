@@ -3,6 +3,8 @@ package main
 import (
 	"encoding/json"
 	"math"
+	"regexp"
+	"strconv"
 	"strings"
 
 	"rios-sim/core"
@@ -11,9 +13,10 @@ import (
 // bossDamageEstimate summarizes an operator's static effective damage against
 // the stage's boss (or heaviest elite) defense/resistance profile.
 type bossDamageEstimate struct {
-	CycleDmg float64
-	EffDPS   float64
-	PenRatio float64
+	EffectiveDPH float64
+	CycleDmg     float64
+	EffDPS       float64
+	PenRatio     float64
 }
 
 // groundDurabilityEstimate summarizes a ground blocker's self-contained
@@ -190,6 +193,63 @@ func rosterSlotMastery(mastery map[string]int, slot1 int, skID string) int {
 	return 0
 }
 
+var (
+	burstPlaceholder = regexp.MustCompile(`\{([^{}:]+)(?::([^{}]+))?\}`)
+	burstAdd         = regexp.MustCompile(`攻击力\s*\+\s*(\d+(?:\.\d+)?)%`)
+	burstScale       = regexp.MustCompile(`(?:攻击力提升至|相当于攻击力的?)\s*(\d+(?:\.\d+)?)%`)
+	burstAmmo        = regexp.MustCompile(`(\d+)\s*发弹药`)
+)
+
+// Resolve only values referenced by the text. Namespaced keys can describe
+// unrelated effects, so matching arbitrary blackboard suffixes is unsafe.
+func burstModifiers(bb map[string]float64, desc string) (add, scale, ammo float64) {
+	desc = burstPlaceholder.ReplaceAllStringFunc(desc, func(token string) string {
+		m := burstPlaceholder.FindStringSubmatch(token)
+		v, ok := bb[strings.ToLower(m[1])]
+		if !ok {
+			return token
+		}
+		if strings.Contains(m[2], "%") {
+			return strconv.FormatFloat(v*100, 'f', -1, 64) + "%"
+		}
+		return strconv.FormatFloat(v, 'f', -1, 64)
+	})
+	number := func(re *regexp.Regexp) float64 {
+		m := re.FindStringSubmatch(desc)
+		if m == nil {
+			return 0
+		}
+		v, _ := strconv.ParseFloat(m[1], 64)
+		return v
+	}
+	for _, key := range []string{"atk", "atk_up", "attack_power"} {
+		if v := bb[key]; v > 0 && v <= 5 {
+			add = v
+			break
+		}
+	}
+	if v := number(burstAdd) / 100; add == 0 && v > 0 && v <= 5 {
+		add = v
+	}
+	for _, key := range []string{"atk_scale", "attack_scale", "atk_scale_main", "damage_scale", "attack_scale_1", "blast_scale", "atk_to_damage"} {
+		if v := bb[key]; v >= 0.8 && v <= 8 {
+			scale = v
+			break
+		}
+	}
+	if scale == 0 {
+		scale = 1
+		if v := number(burstScale) / 100; v >= 0.8 && v <= 8 {
+			scale = v
+		}
+	}
+	ammo = bb["ammo"]
+	if ammo <= 0 {
+		ammo = number(burstAmmo)
+	}
+	return
+}
+
 // estimateOpBossDamage computes an operator's best unlocked skill's effective
 // single-cycle damage and penetration ratio against the stage's boss (or heavy
 // elite) defense and magic resistance.
@@ -232,7 +292,15 @@ func estimateOpBossDamage(
 		talAtkMult += v
 	}
 
-	evalWindow := func(effATK, bat, aspd, hits, dur, defIgnFlat, defIgnPct, resIgnFlat, resIgnPct, vulnMult float64, isTrue, isArts, isElem bool) bossDamageEstimate {
+	// Main-target talent multipliers apply to the hit, independently of additive ATK buffs.
+	mainScale := 1.0
+	for key, v := range talBB {
+		if (key == "main_atk_scale" || strings.HasSuffix(key, "@main_atk_scale")) && v > 1 && v <= 8 {
+			mainScale = max(mainScale, v)
+		}
+	}
+
+	evalWindow := func(effATK, bat, aspd, hits, dur, ammo, defIgnFlat, defIgnPct, resIgnFlat, resIgnPct, vulnMult float64, isTrue, isArts, isElem bool) bossDamageEstimate {
 		if effATK <= 0 {
 			return bossDamageEstimate{}
 		}
@@ -257,6 +325,7 @@ func estimateOpBossDamage(
 			vulnMult = 1.75
 		}
 
+		effATK *= mainScale
 		var effDPH float64
 		switch {
 		case isTrue:
@@ -274,7 +343,15 @@ func estimateOpBossDamage(
 			interval = 0.15
 		}
 		attacks := dur / interval
-		cycleDmg := effDPH * hits * attacks
+		if ammo > 0 {
+			attacks = ammo
+			dur = ammo * interval
+		}
+		totalHits := hits * attacks
+		if prof.BossHasOnHitCounter {
+			totalHits = min(totalHits, 40)
+		}
+		cycleDmg := effDPH * totalHits
 
 		penRatio := math.Min(1.0, effDPH/math.Max(1.0, effATK))
 		if isElem {
@@ -285,15 +362,16 @@ func estimateOpBossDamage(
 			penRatio = math.Max(penRatio, 0.60*epFactor)
 		}
 		return bossDamageEstimate{
-			CycleDmg: cycleDmg,
-			EffDPS:   cycleDmg / dur,
-			PenRatio: penRatio,
+			EffectiveDPH: effDPH,
+			CycleDmg:     cycleDmg,
+			EffDPS:       cycleDmg / dur,
+			PenRatio:     penRatio,
 		}
 	}
 
 	// Baseline (auto-attack / talent only over 20s).
 	best := evalWindow(
-		base.ATK*talAtkMult, base.BAT, base.ASPD, 1, 20.0,
+		base.ATK*talAtkMult, base.BAT, base.ASPD, 1, 20.0, 0,
 		talDefIgnoreFlat, talDefIgnorePct, talResIgnoreFlat, talResIgnorePct, 1.0,
 		false, c.tags["arts_dps"], c.tags["elemental"],
 	)
@@ -328,15 +406,8 @@ func estimateOpBossDamage(
 		desc := descriptionMarkup.ReplaceAllString(lv.Description, "")
 		bb := bbMap(lv.Blackboard)
 
-		atkMult := talAtkMult
-		if v := bb["atk"]; v > 0 && v <= 5.0 {
-			atkMult += v
-		}
-		if v := bb["atk_scale"]; v >= 0.8 && v <= 8.0 {
-			atkMult *= v
-		} else if v := bb["attack_scale"]; v >= 0.8 && v <= 8.0 {
-			atkMult *= v
-		}
+		add, scale, ammo := burstModifiers(bb, desc)
+		atkMult := (talAtkMult + add) * scale
 
 		aspd := base.ASPD
 		if v := bb["attack_speed"]; v != 0 && v > -80 && v <= 300 {
@@ -364,18 +435,14 @@ func estimateOpBossDamage(
 		}
 
 		dur := lv.Duration
-		if dur <= 0 {
+		if dur <= 0 && ammo <= 0 {
 			// Passive / infinite duration or instant power-strike skill.
 			dur = 25.0
 			if lv.SpData.SpCost > 0 && lv.Duration == 0 && !strings.Contains(desc, "持续时间无限") {
 				// Instant strike: blend burst with normal attacks over 20s.
 				procInterval := math.Max(2.0, float64(lv.SpData.SpCost)*base.BAT)
 				procs := 20.0 / procInterval
-				scale := math.Max(1.0, bb["atk_scale"])
-				if scale == 1.0 && bb["attack_scale"] > 1.0 {
-					scale = bb["attack_scale"]
-				}
-				atkMult = talAtkMult * (1.0 + (scale-1.0)*math.Min(1.0, procs/10.0))
+				atkMult = talAtkMult + (atkMult-talAtkMult)*math.Min(1.0, procs/10.0)
 				dur = 20.0
 			}
 		} else if dur > 45.0 {
@@ -406,9 +473,7 @@ func estimateOpBossDamage(
 		}
 
 		vulnMult := 1.0
-		if v := bb["damage_scale"]; v > 1.0 && v <= 2.0 {
-			vulnMult = v
-		} else if strings.Contains(desc, "脆弱") || strings.Contains(desc, "受到的伤害提高") || strings.Contains(desc, "受到的法术伤害提高") || strings.Contains(desc, "受到的物理伤害提高") {
+		if bb["damage_scale"] == 0 && (strings.Contains(desc, "脆弱") || strings.Contains(desc, "受到的伤害提高") || strings.Contains(desc, "受到的法术伤害提高") || strings.Contains(desc, "受到的物理伤害提高")) {
 			vulnMult = 1.25
 		}
 
@@ -418,7 +483,7 @@ func estimateOpBossDamage(
 			strings.Contains(desc, "凋亡损伤") || strings.Contains(desc, "灼燃损伤") || strings.Contains(desc, "神经损伤")
 
 		est := evalWindow(
-			base.ATK*atkMult, bat, aspd, hits, dur,
+			base.ATK*atkMult, bat, aspd, hits, dur, ammo,
 			defIgnFlat, defIgnPct, resIgnFlat, resIgnPct, vulnMult,
 			isTrue, isArts, isElem,
 		)
