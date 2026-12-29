@@ -147,6 +147,8 @@ func selectDiverseBeamV5WithOpener(uniq []scoredState, beam int, roles map[strin
 			bestFirstLeak = ft
 		}
 	}
+	usedAntiLeakSlot := -1
+	usedSurvSlot := -1
 	if allCollapsed && beam >= 4 {
 		// 2a) 首漏推迟 / 少漏防漏槽：优先保护减少漏怪数或把首漏时间显著推后的分支
 		antiLeakSlot := beam - 1
@@ -176,7 +178,6 @@ func selectDiverseBeamV5WithOpener(uniq []scoredState, beam int, roles map[strin
 				bestLeakIdx = i
 			}
 		}
-		usedAntiLeakSlot := -1
 		if bestLeakIdx >= 0 && starsOf(selected[antiLeakSlot].v) < 3 {
 			selected[antiLeakSlot] = uniq[bestLeakIdx]
 			inSelected[stateOrderAwareDedupeKey(uniq[bestLeakIdx].state)] = true
@@ -227,29 +228,47 @@ func selectDiverseBeamV5WithOpener(uniq []scoredState, beam int, roles map[strin
 				}
 				if bestIdx >= 0 {
 					selected[survSlot] = uniq[bestIdx]
+					usedSurvSlot = survSlot
 				}
 			}
 		}
 	}
 
-	// Apply last so survival and leak diversity cannot displace the DP opener.
+	// Reserve one slot for an early DP opener without displacing the top state,
+	// vanguard opener slot, or collapsed-stage anti-leak/survival diversity slots.
 	if opener == OpenerDoubleVanguard && depth >= 2 && depth <= 6 {
-		for _, cand := range uniq {
-			if !slices.ContainsFunc(cand.state[:min(3, len(cand.state))], func(c CandidateRow) bool {
+		hasDPOpener := func(s scoredState) bool {
+			return slices.ContainsFunc(s.state[:min(3, len(s.state))], func(c CandidateRow) bool {
 				r := roles[c.Operator]
 				return r.IsFlagBearer || r.IsVanguard && r.DeployCost <= 12
-			}) {
+			})
+		}
+		if slices.ContainsFunc(selected, hasDPOpener) {
+			return selected
+		}
+		slot := -1
+		for i := len(selected) - 1; i >= 1; i-- {
+			if i == vanguardSlot || i == usedAntiLeakSlot || i == usedSurvSlot {
+				continue
+			}
+			slot = i
+			break
+		}
+		if slot < 1 {
+			return selected
+		}
+		for _, cand := range uniq {
+			if !hasDPOpener(cand) {
+				continue
+			}
+			if allCollapsed && cand.v != nil && (cand.v.Leaks > minLeaks || cand.v.Elapsed < bestElapsed-10.0) {
 				continue
 			}
 			key := stateOrderAwareDedupeKey(cand.state)
-			for _, kept := range selected {
-				if stateOrderAwareDedupeKey(kept.state) == key {
-					return selected
-				}
-			}
-			slot := len(selected) - 1
-			if slot == vanguardSlot {
-				slot--
+			if slices.ContainsFunc(selected, func(kept scoredState) bool {
+				return stateOrderAwareDedupeKey(kept.state) == key
+			}) {
+				return selected
 			}
 			selected[slot] = cand
 			break
@@ -2612,7 +2631,10 @@ func refineWithV5LNSWithBudget(
 			maxRounds = 9
 		}
 	}
-	const slowRoundThreshold = 4 * time.Second
+	slowRoundThreshold := 4 * time.Second
+	if scaled := maxLNSWallTime / 6; scaled > slowRoundThreshold {
+		slowRoundThreshold = scaled
+	}
 
 	lnsStart := time.Now()
 	parent, stop := context.WithDeadline(parent, lnsStart.Add(maxLNSWallTime))
@@ -2648,18 +2670,22 @@ func refineWithV5LNSWithBudget(
 		}
 		roundStart := time.Now()
 		pool := lnsBatch{limit: maxPerRound, minOps: minOps, maxOps: maxOps, seen: seenPlans}
-		skipWaveRepairs := round > 0 && curSeeds[0].v != nil && barrageProgress(curSeeds[0].v).waves > 0 && curSeeds[0].v.Leaks <= 1
+		skipWaveRepairs := round > 0 && curSeeds[0].v != nil && curSeeds[0].v.Leaks <= 1 && (barrageProgress(curSeeds[0].v).waves > 0 || (round > 1 && curSeeds[0].v.Elapsed >= 300))
 		if !finishOnly && !skipWaveRepairs && maxLNSWallTime >= 30*time.Second && time.Since(lnsStart) < maxLNSWallTime*3/4 {
 			// Run survival bench swaps ahead of wave repositioning and cap wave
 			// batch size so multi-round LNS can iterate instead of burning the
 			// entire wall budget in round 0.
+			survLimit := 32
+			waveLimit := 120
+			if curSeeds[0].v != nil && curSeeds[0].v.Elapsed >= 300 && curSeeds[0].v.Leaks <= 1 {
+				survLimit = 8
+				waveLimit = 24
+			}
 			if surv := waveBenchSurvivalRepairs(st, curSeeds[0], baseCands, roles, allyPool, roster); len(surv) > 0 {
-				const survLimit = 32
 				pool.limit += survLimit
 				pool.add(survLimit, curSeeds[0].plan, curSeeds[0].v, surv)
 			}
 			if wave := waveRepairs(st, curSeeds[0], roles, leakIdx, roster); len(wave) > 0 {
-				const waveLimit = 120
 				pool.limit += waveLimit
 				pool.add(waveLimit, curSeeds[0].plan, curSeeds[0].v, wave)
 			}
@@ -3028,7 +3054,7 @@ func buildZeroLeakRemnantRedeployCandidates(
 		return nil
 	}
 	facts := extractVerdictFacts(sd.v)
-	cellFreeAt := lastCellExits(*sd.plan, sd.v)
+	history := deploymentHistory(*sd.plan, sd.v)
 	pending := map[string]int{}
 	lastOrder := map[string]core.DeployOrder{}
 	for _, d := range sd.plan.Deploys {
@@ -3040,12 +3066,28 @@ func buildZeroLeakRemnantRedeployCandidates(
 			pending[eventOperatorName(ev.Who)]--
 		}
 	}
-	cellFreeBy := func(pos [2]int, at float64) bool {
-		freeAt, occupied := cellFreeAt[pos]
-		if !occupied {
+	cellFreeWindow := func(pos [2]int, start, end float64) bool {
+		if sd.v.replaceCells[pos] {
 			return true
 		}
-		return sd.v.replaceCells[pos] || actionFrame(at) > actionFrame(freeAt)
+		sf := actionFrame(start)
+		infEnd := math.IsInf(end, 1)
+		var ef int64
+		if !infEnd {
+			ef = actionFrame(end)
+		}
+		for _, a := range history {
+			if a.cell != pos || math.IsInf(a.start, 1) {
+				continue
+			}
+			if (infEnd || actionFrame(a.start) <= ef) && (math.IsInf(a.end, 1) || actionFrame(a.end) >= sf) {
+				return false
+			}
+		}
+		return true
+	}
+	cellFreeBy := func(pos [2]int, at float64) bool {
+		return cellFreeWindow(pos, at, math.Inf(1))
 	}
 
 	// Keep each observed opening paired with its own target, even when
@@ -3072,6 +3114,25 @@ func buildZeroLeakRemnantRedeployCandidates(
 	if len(openings) == 0 {
 		openings = secondary
 	}
+	// Prefer windows after the automatic opener queue finishes landing so bench
+	// carries are not wasted on early cost-denied windows.
+	var lastAuto float64
+	for _, a := range history {
+		if a.landed && sd.plan.Deploys[a.index].Time == nil {
+			lastAuto = max(lastAuto, a.start)
+		}
+	}
+	benchOpenings := slices.Clone(openings)
+	if lastAuto > 0 && len(benchOpenings) > 1 {
+		sort.SliceStable(benchOpenings, func(i, j int) bool {
+			ai := benchOpenings[i].at >= lastAuto
+			aj := benchOpenings[j].at >= lastAuto
+			if ai != aj {
+				return ai
+			}
+			return benchOpenings[i].at < benchOpenings[j].at
+		})
+	}
 	var remaining [][2]int
 	for _, rp := range sd.v.RemnantPositions {
 		if !rp.Invincible {
@@ -3084,10 +3145,10 @@ func buildZeroLeakRemnantRedeployCandidates(
 		dir   string
 		score float64
 	}
-	rankSpotsAt := func(rel []Cell, spots [][2]int, target aim) []spotChoice {
+	rankSpotsIn := func(rel []Cell, spots [][2]int, target aim, end float64) []spotChoice {
 		var choices []spotChoice
 		for _, pos := range spots {
-			if !cellFreeBy(pos, target.at) {
+			if !cellFreeWindow(pos, target.at, end) {
 				continue
 			}
 			if dir, hits := bestPathFacing(rel, pos, target.path); hits > 0 {
@@ -3096,6 +3157,9 @@ func buildZeroLeakRemnantRedeployCandidates(
 		}
 		sort.SliceStable(choices, func(i, j int) bool { return choices[i].score > choices[j].score })
 		return choices
+	}
+	rankSpotsAt := func(rel []Cell, spots [][2]int, target aim) []spotChoice {
+		return rankSpotsIn(rel, spots, target, math.Inf(1))
 	}
 	rangedSpots := st.Map.RangedSpots()
 	meleeSpots := st.Map.MeleeSpots()
@@ -3120,12 +3184,24 @@ func buildZeroLeakRemnantRedeployCandidates(
 				continue
 			}
 			choices := rankSpotsAt(rel, spots, w)
+			nextRetreat := 0.0
+			if len(choices) == 0 && w.Close != nil && *w.Close > w.at+4 {
+				if r2 := min(*w.Close+0.5, w.at+28); r2 < sd.v.Elapsed-10 {
+					choices = rankSpotsIn(rel, spots, w, r2)
+					if len(choices) > 0 {
+						nextRetreat = r2
+					}
+				}
+			}
 			if len(choices) == 0 {
 				continue
 			}
 			at := w.at
 			ord.Position, ord.Direction, ord.Time = choices[0].pos, choices[0].dir, &at
 			p.Deploys = insertTimedDeployOrdered(p.Deploys, ord)
+			if nextRetreat > 0 {
+				p.Retreats = append(p.Retreats, core.RetreatOrder{Operator: ord.Operator, Time: nextRetreat})
+			}
 			break
 		}
 		if p.Validate() != nil {
@@ -3176,12 +3252,12 @@ func buildZeroLeakRemnantRedeployCandidates(
 				return ra.DeployCost > rb.DeployCost
 			})
 			benchLimit := max(1, limit/2)
-			passes := 2
+			passes := min(max(3, len(benchOpenings)), 5)
 			// An empty plan has no redeployment section. Enumerate initial
 			// placements across windows, still rotating through all operators.
 			if len(sd.plan.Deploys) == 0 {
 				benchLimit = limit
-				passes = max(2, len(openings))
+				passes = max(2, len(benchOpenings))
 			}
 			next := make([]int, len(benchOps))
 			cycles := make(map[int]tacticalCandidate)
@@ -3195,7 +3271,7 @@ func buildZeroLeakRemnantRedeployCandidates(
 						delete(cycles, i)
 						continue
 					}
-					if next[i] >= len(openings) {
+					if next[i] >= len(benchOpenings) {
 						continue
 					}
 					spots := rangedSpots
@@ -3203,10 +3279,17 @@ func buildZeroLeakRemnantRedeployCandidates(
 						spots = meleeSpots
 					}
 					rel := solverSkillCells(bc, roster)
-					for next[i] < len(openings) {
-						target := openings[next[i]]
+					for next[i] < len(benchOpenings) {
+						target := benchOpenings[next[i]]
 						next[i]++
 						choices := rankSpotsAt(rel, spots, target)
+						mustRetreat := false
+						if len(choices) == 0 && target.Close != nil && *target.Close > target.at+4 {
+							if r := min(*target.Close+0.5, target.at+28); r < sd.v.Elapsed-10 {
+								choices = rankSpotsIn(rel, spots, target, r)
+								mustRetreat = len(choices) > 0
+							}
+						}
 						if len(choices) == 0 {
 							continue
 						}
@@ -3217,14 +3300,22 @@ func buildZeroLeakRemnantRedeployCandidates(
 						ord.Time = &at
 						p := clonePlan(*sd.plan)
 						p.Deploys = insertTimedDeployOrdered(p.Deploys, ord)
-						out = append(out, tacticalCandidate{
+						baseCand := tacticalCandidate{
 							state:         append(slices.Clone(sd.state), bc),
 							plan:          p,
 							label:         fmt.Sprintf("板凳定点斩首 %s@%v@%.1fs", bc.Operator, ch.pos, at),
 							allowSameCell: true,
-						})
+						}
+						if mustRetreat {
+							if cyc, ok := cycle(baseCand, ord, target, rel, spots); ok {
+								out = append(out, cyc)
+								break
+							}
+							continue
+						}
+						out = append(out, baseCand)
 						if pass+1 < passes && len(out) < benchLimit {
-							if cyc, ok := cycle(out[len(out)-1], ord, target, rel, spots); ok {
+							if cyc, ok := cycle(baseCand, ord, target, rel, spots); ok {
 								cycles[i] = cyc
 							}
 						}

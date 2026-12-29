@@ -1121,7 +1121,11 @@ func MatchSquadForStage(st *Stage, inputs *buildInputs, roster *core.RosterRead,
 				bonus += 40.0
 			}
 			if prof.FlyingCount > 0 && c.tags["anti_air"] {
-				bonus += 25.0
+				if prof.FlyingCount >= 10 {
+					bonus += 40.0
+				} else {
+					bonus += 25.0
+				}
 			}
 			return c.power + bonus - float64(c.cost)*1.0, true
 		})
@@ -1340,7 +1344,10 @@ func MatchSquadForStage(st *Stage, inputs *buildInputs, roster *core.RosterRead,
 			dmgRatio := math.Min(1.0, c.bossDmg.CycleDmg/prof.BossMaxHP)
 			b += dmgRatio*80.0 + c.bossDmg.PenRatio*22.0
 			if prof.BossHasOnHitCounter {
-				b += 22 * min(1.0, 40*c.bossDmg.EffectiveDPH/prof.BossMaxHP)
+				// CycleDmg is already capped at 40 hits for on-hit-counter bosses;
+				// keep the extra DPH tie-breaker modest so it does not crowd out
+				// multi-lane summon blockers on high-pressure dual-goal stages.
+				b += 12 * min(1.0, 40*c.bossDmg.EffectiveDPH/prof.BossMaxHP)
 			}
 			if c.bossDmg.PenRatio <= 0.12 && !c.tags["true_dmg"] && !c.tags["elemental"] && !c.tags["global_carry"] && !c.tags["weakness_dmg"] {
 				b -= 35.0
@@ -1383,7 +1390,11 @@ func MatchSquadForStage(st *Stage, inputs *buildInputs, roster *core.RosterRead,
 		}
 		// 塑灵术士/召唤阻挡干员在多蓝门/鉴谍/高压图具备额外阻挡价值
 		if multiBlockNeed && !q.directDefense && c.tags["summon_blocker"] {
-			b += 22.0
+			if prof.GoalCount >= 2 && prof.SurvivalPressure == "extreme" {
+				b += 34.0
+			} else {
+				b += 22.0
+			}
 		}
 		// 全局环境/弹幕高压关：优先具备敌方弹道减速/清除能力的干员
 		if prof.HasGlobalHazard && c.tags["projectile_intercept"] {
@@ -1418,7 +1429,11 @@ func MatchSquadForStage(st *Stage, inputs *buildInputs, roster *core.RosterRead,
 				bonus += 30.0
 			}
 			if prof.FlyingCount > 0 && c.tags["anti_air"] {
-				bonus += 25.0
+				if prof.FlyingCount >= 10 {
+					bonus += 40.0
+				} else {
+					bonus += 25.0
+				}
 			}
 			return c.power + bonus, true
 		})

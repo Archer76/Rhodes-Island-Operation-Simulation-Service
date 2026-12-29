@@ -1335,3 +1335,42 @@ func TestDoubleVanguardTopThree(t *testing.T) {
 		}
 	}
 }
+
+func TestDoubleVanguardPreservesAntiLeakSlot(t *testing.T) {
+	roles := map[string]opRoleInfo{
+		"flag":   {IsVanguard: true, IsFlagBearer: true, DeployCost: 8},
+		"combat": {IsVanguard: true, DeployCost: 15},
+		"dps":    {Profession: "CASTER", DeployCost: 20},
+	}
+	mk := func(ops []string, rowY int, leaks int, firstLeak float64, elapsed float64) scoredState {
+		rows := make([]CandidateRow, len(ops))
+		for i, op := range ops {
+			rows[i] = CandidateRow{Operator: op, Position: [2]int{i, rowY}, Direction: "Right"}
+		}
+		v := &Verdict{Life: 0, Leaks: leaks, Elapsed: elapsed}
+		if leaks > 0 {
+			v.LeakEvents = [][3]any{{firstLeak, "e", 1}}
+		}
+		return scoredState{v: v, state: rows}
+	}
+	antiLeak := mk([]string{"combat", "dps", "dps"}, 1, 1, 65.0, 90.0)
+	dpOpener := mk([]string{"flag", "dps", "dps"}, 2, 3, 18.0, 60.0)
+	uniq := []scoredState{
+		mk([]string{"combat", "dps", "dps"}, 0, 3, 40.0, 65.0),
+		mk([]string{"dps", "combat", "dps"}, 0, 3, 38.0, 64.0),
+		mk([]string{"dps", "dps", "combat"}, 0, 3, 36.0, 63.0),
+		mk([]string{"dps", "dps", "dps"}, 0, 3, 35.0, 62.0),
+		antiLeak,
+		dpOpener,
+	}
+	got := selectDiverseBeamV5WithOpener(uniq, 4, roles, nil, OpenerDoubleVanguard)
+	foundAntiLeak := false
+	for _, s := range got {
+		if s.v == antiLeak.v {
+			foundAntiLeak = true
+		}
+	}
+	if !foundAntiLeak {
+		t.Fatalf("expected OpenerDoubleVanguard to preserve anti-leak diversity slot")
+	}
+}
