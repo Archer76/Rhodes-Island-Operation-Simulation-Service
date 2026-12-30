@@ -621,7 +621,10 @@ func (act2MainMobsBattleHook) ValidateOperatorDeploy(ctx *simCtx, op *operator, 
 		return ActivityDeployDecision{}
 	}
 	if rem, sealed := cs.SealedCards[op.spec.CharID]; sealed && rem > 0 {
-		return ActivityDeployDecision{RejectReason: "源石封印(静滞虚幻/拟态机械)"}
+		return ActivityDeployDecision{
+			RejectReason:    "源石封印(静滞虚幻/拟态机械)",
+			DeferAutoDeploy: true,
+		}
 	}
 	if cs.SealedCells[cell] {
 		return ActivityDeployDecision{RejectReason: "封印的地面(风雪中的影子)"}

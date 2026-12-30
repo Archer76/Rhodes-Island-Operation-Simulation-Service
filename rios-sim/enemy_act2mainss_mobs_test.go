@@ -683,3 +683,49 @@ func TestAct2MainAuditSixEnemiesFixes(t *testing.T) {
 		}
 	})
 }
+
+func TestAutoDeployDefersWhileCardSealed(t *testing.T) {
+	cfgBlob, _ := json.Marshal(act2MainMechConfig{Enabled: true, PrtsTimeout: 420})
+	spec := &Spec{
+		FPS: 30, MaxTime: 35, CostInit: 99, CostMax: 99, CostTime: 1, Life: 3, DeployLimit: 8,
+		Mechanisms: []string{act2MainID},
+		MechConfig: map[string]json.RawMessage{act2MainID: cfgBlob},
+		Operators: []OperatorSpec{
+			{CharID: "op_free", Name: "未封干员", Cell: [2]int{3, 2}, MaxHP: 5000, ATK: 500, Range: [][2]int{{3, 2}}},
+			{CharID: "op_s1", Name: "被封1", Cell: [2]int{2, 2}, MaxHP: 5000, ATK: 500, Range: [][2]int{{2, 2}}},
+			{CharID: "op_s2", Name: "被封2", Cell: [2]int{2, 3}, MaxHP: 5000, ATK: 500, Range: [][2]int{{2, 3}}},
+			{CharID: "op_s3", Name: "被封3", Cell: [2]int{2, 4}, MaxHP: 5000, ATK: 500, Range: [][2]int{{2, 4}}},
+			{CharID: "op_s4", Name: "被封4", Cell: [2]int{2, 5}, MaxHP: 5000, ATK: 500, Range: [][2]int{{2, 5}}},
+		},
+		Deploys: []DeploySpec{
+			// 被封1 排在队列前面、未封干员 排在后面：被封期间应自动跳过被封1，先下未封干员，解封后再自动补下被封1
+			{Index: 1, CharID: "op_s1", Cost: 34, Time: 10, WaitForCost: true},
+			{Index: 0, CharID: "op_free", Cost: 10, Time: 10, WaitForCost: true},
+		},
+		Spawns: []SpawnSpec{
+			{EnemyID: "enemy_1565_mpprme", Name: "拟态机械", Time: 0, HP: 30000, ATK: 10, Interval: 2.0, Legs: []LegSpec{{Kind: "wait", Seconds: 40, Points: [][2]float64{{0, 0}}}}},
+		},
+	}
+	v, err := runSim(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(v.DeployRejected) != 0 {
+		t.Fatalf("expected 0 rejected deploys when auto-deploy defers sealed cards, got %v", v.DeployRejected)
+	}
+	var tFree, tSealed float64 = -1, -1
+	for _, ev := range v.Events {
+		if ev.Kind == "deploy" && ev.Who == "未封干员" {
+			tFree = ev.T
+		}
+		if ev.Kind == "deploy" && ev.Who == "被封1" {
+			tSealed = ev.T
+		}
+	}
+	if tFree < 0 || tSealed < 0 {
+		t.Fatalf("expected both operators deployed, got tFree=%.2f tSealed=%.2f events=%v", tFree, tSealed, v.Events)
+	}
+	if !(tFree < 15 && tSealed >= 25) {
+		t.Fatalf("expected unsealed op deployed early and sealed op deferred until unseal (~26s), got tFree=%.2f tSealed=%.2f", tFree, tSealed)
+	}
+}

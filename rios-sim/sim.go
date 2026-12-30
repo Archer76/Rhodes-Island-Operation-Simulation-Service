@@ -1741,6 +1741,10 @@ func runSimContext(cancelCtx context.Context, spec *Spec) (*Verdict, error) {
 			if len(registeredActivityBattleHooks) > 0 {
 				dec := dispatchActivityValidateOperatorDeploy(ctx, op, op.spec.Cell, t)
 				if dec.RejectReason != "" {
+					if d.WaitForCost && dec.DeferAutoDeploy {
+						pending = append(pending, d)
+						continue
+					}
 					verdict.DeployRejected = append(verdict.DeployRejected,
 						[3]any{t, op.spec.Name, dec.RejectReason})
 					continue

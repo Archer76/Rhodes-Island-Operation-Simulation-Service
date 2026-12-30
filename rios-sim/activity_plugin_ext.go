@@ -155,9 +155,10 @@ type ActivityOperatorExitHook interface {
 
 // ActivityDeployDecision 描述活动钩子对单次干员部署的校验与交接裁定。
 type ActivityDeployDecision struct {
-	RejectReason string
-	ReplaceOp    *operator
-	RedeployMul  float64
+	RejectReason    string
+	DeferAutoDeploy bool // 仅临时受阻（如源石封印）：自动部署队列跳过本帧并留在队列中等待解除，定时部署仍拒收
+	ReplaceOp       *operator
+	RedeployMul     float64
 }
 
 // ActivityDeployValidator 在干员部署落地前校验场地限制或触发「交接」替换。
