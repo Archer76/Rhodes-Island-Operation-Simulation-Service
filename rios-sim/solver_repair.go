@@ -11,10 +11,15 @@ import (
 // Search the actual path in travel order. Even a flag bearer can hold briefly
 // before skill activation. Only a full replay decides whether it holds long enough.
 func openingGap(sd scoredState, roles map[string]opRoleInfo, idx *leakRouteIndex) []CandidateRow {
-	if idx == nil || sd.v == nil || !sd.v.Won || sd.v.Leaks != 1 || len(sd.v.LeakPaths) != 1 || len(sd.state) < 2 {
+	if idx == nil || sd.v == nil || sd.v.Leaks < 1 || len(sd.v.LeakPaths) == 0 || len(sd.state) < 2 {
 		return nil
 	}
 	path := sd.v.LeakPaths[0]
+	for _, other := range sd.v.LeakPaths[1:] {
+		if other.Time < path.Time {
+			path = other
+		}
+	}
 	if path.IsFlying || len(path.Visits) < 2 {
 		return nil
 	}
@@ -96,10 +101,14 @@ func openingGap(sd scoredState, roles map[string]opRoleInfo, idx *leakRouteIndex
 		}
 		return a.delta < b.delta
 	})
+	limit := 6
+	if sd.v.Won && sd.v.Leaks == 1 {
+		limit = 12
+	}
 	var out []CandidateRow
 	for _, a := range candidates {
 		out = append(out, a.row)
-		if len(out) == 12 {
+		if len(out) == limit {
 			break
 		}
 	}

@@ -237,41 +237,62 @@ func selectDiverseBeamV5WithOpener(uniq []scoredState, beam int, roles map[strin
 	// Reserve one slot for an early DP opener without displacing the top state,
 	// vanguard opener slot, or collapsed-stage anti-leak/survival diversity slots.
 	if opener == OpenerDoubleVanguard && depth >= 2 && depth <= 6 {
+		isDP := func(c CandidateRow) bool {
+			r := roles[c.Operator]
+			return r.IsFlagBearer || r.IsVanguard && r.DeployCost <= 12
+		}
 		hasDPOpener := func(s scoredState) bool {
-			return slices.ContainsFunc(s.state[:min(3, len(s.state))], func(c CandidateRow) bool {
-				r := roles[c.Operator]
-				return r.IsFlagBearer || r.IsVanguard && r.DeployCost <= 12
-			})
+			return slices.ContainsFunc(s.state[:min(3, len(s.state))], isDP)
 		}
-		if slices.ContainsFunc(selected, hasDPOpener) {
-			return selected
+		reserve := func(matches func(scoredState) bool, protected int) int {
+			if slices.ContainsFunc(selected, matches) {
+				return -1
+			}
+			slot := len(selected) - 1
+			for ; slot >= 1; slot-- {
+				if slot == vanguardSlot || slot == usedAntiLeakSlot || slot == usedSurvSlot || slot == protected {
+					continue
+				}
+				if selected[slot].v == nil || starsOf(selected[slot].v) < 3 {
+					break
+				}
+			}
+			if slot < 1 {
+				return -1
+			}
+			for _, cand := range uniq {
+				if !matches(cand) || allCollapsed && (cand.v == nil || cand.v.Leaks > minLeaks || cand.v.Elapsed < bestElapsed-10.0) {
+					continue
+				}
+				key := stateOrderAwareDedupeKey(cand.state)
+				if slices.ContainsFunc(selected, func(kept scoredState) bool {
+					return stateOrderAwareDedupeKey(kept.state) == key
+				}) {
+					continue
+				}
+				selected[slot] = cand
+				return slot
+			}
+			return -1
 		}
-		slot := -1
-		for i := len(selected) - 1; i >= 1; i-- {
-			if i == vanguardSlot || i == usedAntiLeakSlot || i == usedSurvSlot {
-				continue
-			}
-			slot = i
-			break
-		}
-		if slot < 1 {
-			return selected
-		}
-		for _, cand := range uniq {
-			if !hasDPOpener(cand) {
-				continue
-			}
-			if allCollapsed && cand.v != nil && (cand.v.Leaks > minLeaks || cand.v.Elapsed < bestElapsed-10.0) {
-				continue
-			}
-			key := stateOrderAwareDedupeKey(cand.state)
-			if slices.ContainsFunc(selected, func(kept scoredState) bool {
-				return stateOrderAwareDedupeKey(kept.state) == key
-			}) {
-				return selected
-			}
-			selected[slot] = cand
-			break
+		dpOpenerSlot := reserve(hasDPOpener, -1)
+		if beam >= 4 {
+			// A cheap vanguard can fill either role, but cannot fill both alone.
+			reserve(func(s scoredState) bool {
+				early := s.state[:min(3, len(s.state))]
+				for _, dp := range early {
+					if !isDP(dp) {
+						continue
+					}
+					for _, c := range early {
+						r := roles[c.Operator]
+						if c.Operator != dp.Operator && !r.IsFlagBearer && (r.IsVanguard || r.IsMelee && r.Block > 0 && !r.NoGroundBlockOnSkill && r.DeployCost <= 16) {
+							return true
+						}
+					}
+				}
+				return false
+			}, dpOpenerSlot)
 		}
 	}
 	return selected
@@ -1431,7 +1452,13 @@ func buildOneOptLNSCandidates(
 		}
 	}
 
-	// 按优先级排定待替换的干员下标：速亡干员 > 普通阵亡干员 > 医疗/重装 > 其余干员
+	rejectedOps := map[string]bool{}
+	for _, rej := range seed.v.DeployRejected {
+		if op, ok := rej[1].(string); ok && op != "" {
+			rejectedOps[op] = true
+		}
+	}
+	// 部署失败 > 速亡干员 > 普通阵亡干员 > 医疗/重装 > 其余干员
 	idxs := make([]int, n)
 	for i := range idxs {
 		idxs[i] = i
@@ -1439,6 +1466,9 @@ func buildOneOptLNSCandidates(
 	sort.SliceStable(idxs, func(a, b int) bool {
 		ia, ib := idxs[a], idxs[b]
 		opA, opB := seed.state[ia].Operator, seed.state[ib].Operator
+		if rejectedOps[opA] != rejectedOps[opB] {
+			return rejectedOps[opA]
+		}
 		rdA, rdB := rapidDeath[opA], rapidDeath[opB]
 		if rdA != rdB {
 			return rdA
@@ -1521,9 +1551,12 @@ func buildOneOptLNSCandidates(
 			}
 		}
 
+		if rejectedOps[cur.Operator] {
+			usedPos[cur.Position] = true
+		}
 		// A) 切换技能槽（同位换技能）
 		for _, alt := range altSkills[cur.Operator] {
-			if len(out) >= maxOut {
+			if rejectedOps[cur.Operator] || len(out) >= maxOut {
 				break
 			}
 			if alt.Skill == cur.Skill {
@@ -2483,7 +2516,7 @@ func (pool *lnsBatch) addSeed(st *Stage, sd scoredState, baseCands, fallbackCand
 		queue(q.finisher, buildRemnantFinisherCandidates(st, sd, baseCands, roles, roster, pool.limit))
 	}
 	if sd.v != nil && len(sd.v.DeployRejected) > 0 {
-		queue(4, buildRejectedDeployDelayCandidates(sd))
+		queue(8, buildRejectedDeployRepairCandidates(st, sd, baseCands, fallbackCands, allyPool, roles, roster))
 	}
 	if sd.v != nil && len(sd.v.deviceCells) > 0 && starsOf(sd.v) < 3 {
 		queue(4, buildDeviceSkillCandidates(st, sd, 8))
@@ -3003,6 +3036,95 @@ func needsFinisherPass(best scoredState, maxLife, maxOps, roundsLeft int, remain
 	return !v.Won && v.Leaks == 0 && len(v.CivilianLosses) == 0 && v.Elapsed >= 300
 }
 
+func isTempCardSealRejection(reason string) bool {
+	return strings.Contains(reason, "封印") && !strings.Contains(reason, "地面")
+}
+
+func isTileDeployRejection(reason string) bool {
+	if !isTempCardSealRejection(reason) {
+		return true
+	}
+	// Explicit terrain hints take precedence over ambiguous seal wording.
+	for _, hint := range []string{"不可部署", "禁用", "占用", "封锁", "地形", "tile"} {
+		if strings.Contains(strings.ToLower(reason), hint) {
+			return true
+		}
+	}
+	return false
+}
+
+func buildRejectedDeployRepairCandidates(st *Stage, sd scoredState, baseCands, fallbackCands []CandidateRow, allyPool *allyCoveragePool, roles map[string]opRoleInfo, roster *core.RosterRead) []tacticalCandidate {
+	out := buildRejectedDeployDelayCandidates(sd)
+	if st == nil || sd.v == nil || len(sd.v.DeployRejected) == 0 || len(sd.state) == 0 {
+		return out
+	}
+	occupied := map[[2]int]bool{}
+	slots := map[string]int{}
+	for i, c := range sd.state {
+		occupied[c.Position] = true // includes the rejected cell
+		slots[c.Operator] = i
+	}
+	seen := map[string]bool{}
+	emit := func(next []CandidateRow, label string) bool {
+		key := exactOrderSig(next)
+		if seen[key] {
+			return false
+		}
+		seen[key] = true
+		p := planFromStatePreservingTactics(st.LevelID, next, sd.plan, roster)
+		out = append(out, tacticalCandidate{state: next, plan: p, label: label})
+		return true
+	}
+	for _, rej := range sd.v.DeployRejected {
+		op, _ := rej[1].(string)
+		idx, ok := slots[op]
+		if !ok || op == "" {
+			continue
+		}
+		delete(slots, op) // repair each operator once
+		moved := 0
+		relocate := func(c CandidateRow) {
+			if c.Operator != op || occupied[c.Position] {
+				return
+			}
+			next := slices.Clone(sd.state)
+			next[idx] = c
+			if emit(next, fmt.Sprintf("部署失败换位 %s -> %v", op, c.Position)) {
+				moved++
+			}
+		}
+		for _, pool := range [][]CandidateRow{baseCands, fallbackCands} {
+			for _, c := range pool {
+				if moved >= 6 {
+					break
+				}
+				relocate(c)
+			}
+		}
+		if allyPool != nil {
+			for _, entry := range allyPool.entries {
+				if moved >= 6 {
+					break
+				}
+				relocate(entry.cand)
+			}
+		}
+		if idx >= 2 {
+			first := 0
+			if roles[sd.state[0].Operator].IsVanguard {
+				first = 1
+			}
+			for _, dest := range []int{first, idx / 2} {
+				next := slices.Clone(sd.state)
+				copy(next[dest+1:idx+1], next[dest:idx])
+				next[dest] = sd.state[idx]
+				emit(next, fmt.Sprintf("提前部署 %s -> #%d", op, dest+1))
+			}
+		}
+	}
+	return out
+}
+
 // buildRejectedDeployDelayCandidates retries deployments that were temporarily blocked
 // (e.g. by a 20s deploy-card seal) by scheduling them shortly after the seal expires.
 func buildRejectedDeployDelayCandidates(sd scoredState) []tacticalCandidate {
@@ -3018,7 +3140,7 @@ func buildRejectedDeployDelayCandidates(sd scoredState) []tacticalCandidate {
 		}
 		opName, _ := rej[1].(string)
 		reason, _ := rej[2].(string)
-		if opName == "" || seen[opName] || !strings.Contains(reason, "封印") {
+		if opName == "" || seen[opName] || isTileDeployRejection(reason) {
 			continue
 		}
 		seen[opName] = true

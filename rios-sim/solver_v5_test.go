@@ -1322,6 +1322,83 @@ func TestBuildLeakRouteFastDrop_BenchFastRedeploy(t *testing.T) {
 	}
 }
 
+func TestDoubleVanguardDistinctBlocker(t *testing.T) {
+	roles := map[string]opRoleInfo{
+		"flag":   {IsFlagBearer: true, IsVanguard: true},
+		"carry":  {IsMelee: true, Block: 2, DeployCost: 24},
+		"combat": {IsVanguard: true, DeployCost: 15},
+		"cheap":  {IsVanguard: true, DeployCost: 12},
+		"guard":  {IsMelee: true, Block: 1, DeployCost: 16},
+	}
+	mk := func(first, second string, y int) scoredState {
+		return scoredState{state: []CandidateRow{{Operator: first, Position: [2]int{0, y}}, {Operator: second, Position: [2]int{1, y}}}, v: &Verdict{Life: 1}}
+	}
+	for _, blocker := range []string{"combat", "guard"} {
+		uniq := []scoredState{mk("flag", "carry", 0), mk("cheap", "carry", 1), mk("flag", "carry", 2), mk("flag", "carry", 3), mk("flag", blocker, 4)}
+		uniq[3].v.Won = true
+		got := selectDiverseBeamV5WithOpener(uniq, 4, roles, nil, OpenerDoubleVanguard)
+		if got[0].v != uniq[0].v || got[2].v != uniq[4].v || got[3].v != uniq[3].v {
+			t.Fatalf("failed to protect leader, %s and three-star branch: %+v", blocker, got)
+		}
+	}
+	uniq := []scoredState{mk("combat", "carry", 0), mk("combat", "carry", 1), mk("combat", "carry", 2), mk("combat", "carry", 3), mk("flag", "carry", 4), mk("flag", "guard", 5)}
+	got := selectDiverseBeamV5WithOpener(uniq, 4, roles, nil, OpenerDoubleVanguard)
+	if got[3].v != uniq[4].v || got[2].v != uniq[5].v {
+		t.Fatal("dual opener displaced the reserved DP opener")
+	}
+}
+
+func TestRejectedDeployRepairs(t *testing.T) {
+	st := &Stage{LevelID: "test"}
+	row := func(op string, x int) CandidateRow {
+		return CandidateRow{Operator: op, Position: [2]int{x, 0}, Direction: "Right"}
+	}
+	state := []CandidateRow{row("lead", 0), row("carry", 1), row("blocked", 2)}
+	p := planFromState(st.LevelID, state, nil)
+	sd := scoredState{state: state, plan: &p, v: &Verdict{DeployRejected: [][3]any{{30.0, "blocked", "封印的地面(2,0)"}}}}
+	roles := map[string]opRoleInfo{"lead": {IsVanguard: true}}
+	base := []CandidateRow{state[2], row("blocked", 1), row("blocked", 3)}
+	fallback := []CandidateRow{row("blocked", 3), row("blocked", 4)}
+	ally := &allyCoveragePool{entries: []allyCoverageEntry{{cand: row("blocked", 5)}}}
+	got := buildRejectedDeployRepairCandidates(st, sd, base, fallback, ally, roles, nil)
+	moves := map[int]bool{}
+	promoted := false
+	for _, c := range got {
+		d := c.plan.Deploys
+		if d[1].Operator == "blocked" && d[0].Operator == "lead" && d[2].Operator == "carry" {
+			promoted = true
+		} else if d[2].Operator == "blocked" && d[2].Position != state[2].Position {
+			moves[d[2].Position[0]] = true
+		} else {
+			t.Fatalf("unexpected same-cell retry: %+v", d)
+		}
+	}
+	if len(got) != 4 || !promoted || !moves[3] || !moves[4] || !moves[5] {
+		t.Fatalf("promoted=%v moves=%v count=%d", promoted, moves, len(got))
+	}
+	sd.v.DeployRejected[0][2] = "源石封印(20s)"
+	for _, c := range buildRejectedDeployRepairCandidates(st, sd, nil, nil, nil, roles, nil) {
+		d := c.plan.Deploys[2]
+		if d.Operator == "blocked" && d.Position == state[2].Position && d.Time != nil && *d.Time == 51 {
+			return
+		}
+	}
+	t.Fatal("missing delayed retry for temporary card seal")
+}
+
+func TestBuildOneOptRejectedBeforeRapidDeath(t *testing.T) {
+	state := []CandidateRow{{Operator: "fragile"}, {Operator: "blocked", Position: [2]int{1, 0}, Direction: "Left"}}
+	sd := scoredState{state: state, v: &Verdict{
+		DeployRejected: [][3]any{{8.0, "blocked", "占用"}},
+		Events:         []Event{{Kind: "deploy", Who: "fragile", T: 1}, {Kind: "death", Who: "fragile", T: 4}},
+	}}
+	base := []CandidateRow{{Operator: "fragile", Position: [2]int{2, 0}}, {Operator: "blocked", Position: [2]int{1, 0}, Direction: "Right"}, {Operator: "blocked", Position: [2]int{3, 0}}}
+	got := buildOneOptLNSCandidates(&Stage{}, sd, base, nil, nil, nil, nil, nil, nil, 1)
+	if len(got) != 1 || got[0].state[1].Position != base[2].Position {
+		t.Fatalf("expected first move to relocate rejected operator: %+v", got)
+	}
+}
+
 func TestDoubleVanguardTopThree(t *testing.T) {
 	roles := map[string]opRoleInfo{"cheap": {IsVanguard: true, DeployCost: 12}, "flag": {IsFlagBearer: true}, "costly": {IsVanguard: true, DeployCost: 13}}
 	mk := func(first, third, last string) scoredState {

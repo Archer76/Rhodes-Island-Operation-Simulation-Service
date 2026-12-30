@@ -6,6 +6,32 @@ import (
 	"rios-sim/core"
 )
 
+func TestOpeningGapEarliestLeakAndBudget(t *testing.T) {
+	sd := scoredState{state: []CandidateRow{{Operator: "lead"}, {Operator: "carry"}}, v: &Verdict{
+		Leaks: 3, Events: []Event{{Kind: "deploy", Who: "lead", T: 2}, {Kind: "deploy", Who: "carry", T: 20}},
+		LeakPaths: []LeakPathRecord{
+			{Time: 40, Visits: []routeVisit{{[2]int{0, 1}, 30}, {[2]int{0, 2}, 35}}},
+			{Time: 17, Visits: []routeVisit{{[2]int{1, 0}, 10}, {[2]int{2, 0}, 15}}},
+		},
+	}}
+	idx := &leakRouteIndex{costIncreaseTime: 1}
+	roles := map[string]opRoleInfo{}
+	for _, name := range []string{"a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m"} {
+		roles[name] = opRoleInfo{IsMelee: true, Block: 1, DeployCost: 8}
+		idx.entries = append(idx.entries, opLeakCoverEntry{cand: CandidateRow{Operator: name, Position: [2]int{1, 0}}})
+	}
+	got := buildOpeningGapCandidates(&Stage{}, sd, roles, idx, nil, 3)
+	if len(got) != 6 {
+		t.Fatalf("got %d candidates for failed multi-leak opener", len(got))
+	}
+	sd.v.Won = true
+	sd.v.Leaks = 1
+	sd.v.LeakPaths = sd.v.LeakPaths[1:]
+	if n := len(openingGap(sd, roles, idx)); n != 12 {
+		t.Fatalf("got %d candidates for single-leak win", n)
+	}
+}
+
 func TestSolverOpeningGap(t *testing.T) {
 	start, turn, goal := [2]int{0, 0}, [2]int{1, 0}, [2]int{2, 0}
 	sd := scoredState{
