@@ -119,3 +119,69 @@ func TestBossEliteSeedsPreservesIndependentLeakAndCycleLanes(t *testing.T) {
 		}
 	}
 }
+
+func TestCardSealAvoidanceBossStrategy(t *testing.T) {
+	seals := []CardSealWindow{
+		{Operator: "HighCostA", Start: 6.0, End: 26.0},
+		{Operator: "HighCostB", Start: 6.0, End: 26.0},
+	}
+	v := &Verdict{
+		Won:             false,
+		Elapsed:         400,
+		CardSealWindows: seals,
+		stints: []deploymentStint{
+			{index: 0, start: 2.0, end: 400},  // LowCost1 landed before seal
+			{index: 1, start: 26.1, end: 400}, // HighCostA blocked until unseal
+			{index: 2, start: 26.5, end: 400}, // LowCost2 delayed behind HighCostA
+		},
+	}
+	enc := buildEncounterFromVerdict(v)
+	if !enc.HasCardSeal || len(enc.CardSeals) != 2 {
+		t.Fatalf("expected HasCardSeal=true with 2 windows, got %+v", enc)
+	}
+	bindings := ResolveBossStrategies(enc)
+	found := false
+	for _, b := range bindings {
+		if b.Family == FamilyCardSealAvoidance {
+			found = true
+			t15 := 15.0
+			plan := core.PlayPlan{
+				Stage: "test",
+				Deploys: []core.DeployOrder{
+					{Operator: "LowCost1", Position: [2]int{1, 1}, Direction: "Right", Skill: 1},
+					{Operator: "HighCostA", Position: [2]int{2, 1}, Direction: "Right", Skill: 3},
+					{Operator: "LowCost2", Position: [2]int{3, 1}, Direction: "Right", Skill: 2},
+					{Operator: "HighCostB", Position: [2]int{4, 1}, Direction: "Right", Skill: 3, Time: &t15},
+				},
+			}
+			var got []Move
+			b.Strategy.Propose(SearchView{
+				Seed:   scoredState{plan: &plan, v: v},
+				Budget: 4,
+			}, func(m Move) bool {
+				got = append(got, m)
+				return true
+			})
+			if len(got) != 1 {
+				t.Fatalf("expected 1 deferred-seal move, got %d", len(got))
+			}
+			deps := got[0].Candidate.plan.Deploys
+			if len(deps) != 4 {
+				t.Fatalf("expected 4 deploys preserved, got %d", len(deps))
+			}
+			// Unsealed low-cost ops stay at front with Time == nil
+			if deps[0].Operator != "LowCost1" || deps[0].Time != nil || deps[1].Operator != "LowCost2" || deps[1].Time != nil {
+				t.Fatalf("expected unsealed ops first with Time==nil, got %+v %+v", deps[0], deps[1])
+			}
+			// Sealed high-cost ops are deferred strictly past End+0.5s (26.5s)
+			for _, d := range deps[2:] {
+				if d.Time == nil || *d.Time < 26.5 {
+					t.Fatalf("expected sealed op %s deferred >=26.5s, got time=%v", d.Operator, d.Time)
+				}
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("expected FamilyCardSealAvoidance binding resolved")
+	}
+}

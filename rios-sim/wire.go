@@ -904,12 +904,20 @@ type CivilianLoss struct {
 	LastHit string
 }
 
+// CardSealWindow 记录一次敌方锁卡技能（如拟态机械/静滞虚幻 CardBoom）对某名干员的源石封印区间。
+type CardSealWindow struct {
+	Operator string  `json:"operator"`
+	Start    float64 `json:"start"`
+	End      float64 `json:"end"`
+}
+
 // Verdict 是一场战斗的结果。字段名与 `BattleResult` 对齐，便于逐项对拍。
 type Verdict struct {
 	pressure                 map[string]float64
 	healingAtDeath           map[allyDeath]map[[2]int]bool
 	VulnerableAt             []float64             `json:"vulnerable_at,omitempty"`
 	VulnerabilityWindows     []VulnerabilityWindow `json:"vulnerability_windows,omitempty"`
+	CardSealWindows          []CardSealWindow      `json:"card_seal_windows,omitempty"`
 	deviceRules              map[[2]int]deviceRule
 	stints                   []deploymentStint
 	replaceCells             map[[2]int]bool

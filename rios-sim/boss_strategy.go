@@ -14,6 +14,7 @@ type FamilyID string
 
 const (
 	FamilyPRTSLinkedRebirth FamilyID = "prts_linked_rebirth"
+	FamilyCardSealAvoidance FamilyID = "card_seal_avoidance"
 )
 
 // Encounter is an immutable, mechanism-level summary of a stage encounter.
@@ -23,6 +24,8 @@ type Encounter struct {
 	HasLinkedRebirth bool
 	HasOnHitCounter  bool
 	HasVulnWindows   bool
+	HasCardSeal      bool
+	CardSeals        []CardSealWindow
 	BossTargets      map[int]EncounterTarget
 }
 
@@ -116,6 +119,11 @@ type Binding struct {
 
 var bossStrategyRegistry = []Registration{
 	{
+		Family: FamilyCardSealAvoidance,
+		Match:  matchCardSealAvoidance,
+		New:    newCardSealAvoidanceStrategy,
+	},
+	{
 		Family: FamilyPRTSLinkedRebirth,
 		Match:  matchPRTSLinkedRebirth,
 		New:    newPRTSLinkedRebirthStrategy,
@@ -132,6 +140,10 @@ func buildEncounterFromVerdict(v *Verdict) Encounter {
 		return enc
 	}
 	enc.HasVulnWindows = len(v.VulnerabilityWindows) > 0
+	if len(v.CardSealWindows) > 0 {
+		enc.HasCardSeal = true
+		enc.CardSeals = slices.Clone(v.CardSealWindows)
+	}
 	for idx, bt := range v.bossTargets {
 		if bt == nil {
 			continue
@@ -172,6 +184,150 @@ func ResolveBossStrategies(enc Encounter) []Binding {
 		}
 	}
 	return out
+}
+
+// --- Card-Seal Avoidance Strategy Family (CardBoom / 源石封印) ---
+
+func matchCardSealAvoidance(enc Encounter) bool {
+	return enc.HasCardSeal && len(enc.CardSeals) > 0
+}
+
+func newCardSealAvoidanceStrategy(enc Encounter) BossStrategy {
+	return cardSealAvoidanceStrategy{seals: slices.Clone(enc.CardSeals)}
+}
+
+type cardSealAvoidanceStrategy struct {
+	seals []CardSealWindow
+}
+
+func (cardSealAvoidanceStrategy) Targets(Encounter) TargetSet           { return TargetSet{} }
+func (cardSealAvoidanceStrategy) Bias(Loadout, TargetSet) MatchDelta    { return MatchDelta{} }
+func (cardSealAvoidanceStrategy) Progress(Trace, TargetSet) ProgressKey { return ProgressKey{} }
+
+// nextUnsealedTime returns the earliest time >= at that does not fall inside any
+// CardSealWindow for opName (adding a 0.5s post-unseal safety buffer).
+func nextUnsealedTime(opName string, at float64, seals []CardSealWindow) float64 {
+	t := at
+	for changed := true; changed; {
+		changed = false
+		for _, w := range seals {
+			if w.Operator != opName {
+				continue
+			}
+			if t >= w.Start-0.5 && t < w.End+0.5 {
+				t = math.Ceil((w.End+0.5)*10) / 10
+				changed = true
+			}
+		}
+	}
+	return t
+}
+
+// deferSealedDeploys moves any operator deploy that collides with a CardSealWindow
+// (either an early auto-deploy queued while sealed, or a timed deploy falling
+// inside [Start, End]) out of the locked window and schedules it strictly after
+// the 20s unseal time so locked operators never enter the deployment queue early.
+func deferSealedDeploys(plan core.PlayPlan, v *Verdict, seals []CardSealWindow) (core.PlayPlan, bool) {
+	if len(seals) == 0 || len(plan.Deploys) == 0 {
+		return plan, false
+	}
+	sealsByOp := map[string][]CardSealWindow{}
+	for _, w := range seals {
+		sealsByOp[w.Operator] = append(sealsByOp[w.Operator], w)
+	}
+	history := deploymentHistory(plan, v)
+	landedAt := make(map[int]float64, len(history))
+	for _, a := range history {
+		if a.landed {
+			landedAt[a.index] = a.start
+		}
+	}
+
+	var keptAuto []core.DeployOrder
+	var timed []core.DeployOrder
+	changed := false
+
+	for i, d := range plan.Deploys {
+		ws := sealsByOp[d.Operator]
+		if len(ws) == 0 {
+			if d.Time == nil {
+				keptAuto = append(keptAuto, d)
+			} else {
+				timed = append(timed, d)
+			}
+			continue
+		}
+		if d.Time == nil {
+			// If this auto-deploy did not land cleanly before the seal started,
+			// defer it until strictly after the seal ends so it never blocks the queue.
+			landT, ok := landedAt[i]
+			collides := false
+			unlockT := 0.0
+			for _, w := range ws {
+				if !ok || landT >= w.Start-0.5 {
+					collides = true
+					u := math.Ceil((w.End+0.5)*10) / 10
+					if u > unlockT {
+						unlockT = u
+					}
+				}
+			}
+			if collides && unlockT > 0 {
+				dc := d
+				ut := unlockT
+				dc.Time = &ut
+				timed = append(timed, dc)
+				changed = true
+			} else {
+				keptAuto = append(keptAuto, d)
+			}
+			continue
+		}
+		// Timed deploy: push out of any active seal window.
+		newT := nextUnsealedTime(d.Operator, *d.Time, ws)
+		if newT > *d.Time+1e-6 {
+			dc := d
+			tCopy := newT
+			dc.Time = &tCopy
+			timed = append(timed, dc)
+			changed = true
+		} else {
+			timed = append(timed, d)
+		}
+	}
+	if !changed {
+		return plan, false
+	}
+	out := clonePlan(plan)
+	out.Deploys = keptAuto
+	for _, td := range timed {
+		out.Deploys = insertTimedDeployOrdered(out.Deploys, td)
+	}
+	return out, true
+}
+
+func (s cardSealAvoidanceStrategy) Propose(view SearchView, emit func(Move) bool) {
+	if view.Budget <= 0 || view.Seed.plan == nil || view.Seed.v == nil {
+		return
+	}
+	seals := s.seals
+	if len(view.Seed.v.CardSealWindows) > 0 {
+		seals = view.Seed.v.CardSealWindows
+	}
+	if len(seals) == 0 {
+		return
+	}
+	p, changed := deferSealedDeploys(*view.Seed.plan, view.Seed.v, seals)
+	if !changed || p.Validate() != nil {
+		return
+	}
+	cand := tacticalCandidate{
+		state:         slices.Clone(view.Seed.state),
+		plan:          p,
+		label:         "策略避开锁卡期(解锁后入队)",
+		allowSameCell: true,
+	}
+	emit(Move{Candidate: cand})
 }
 
 // --- PRTS Linked-Rebirth Strategy Family ---
@@ -432,7 +588,7 @@ func (prtsLinkedRebirthStrategy) Propose(view SearchView, emit func(Move) bool) 
 			if emitted >= view.Budget {
 				return
 			}
-			at := math.Ceil(max(minReady, w.open+0.5)*10) / 10
+			at := nextUnsealedTime(bc.Operator, math.Ceil(max(minReady, w.open+0.5)*10)/10, sd.v.CardSealWindows)
 			if at >= sd.v.Elapsed-15 {
 				continue
 			}
@@ -502,6 +658,7 @@ func (prtsLinkedRebirthStrategy) Propose(view SearchView, emit func(Move) bool) 
 				if emitted >= view.Budget {
 					return
 				}
+				at = nextUnsealedTime(bc.Operator, at, sd.v.CardSealWindows)
 				if at < minReady || at >= w.close-6.0 || at >= sd.v.Elapsed-15 {
 					continue
 				}

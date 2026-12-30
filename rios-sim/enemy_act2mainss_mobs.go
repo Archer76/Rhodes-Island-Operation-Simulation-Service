@@ -235,13 +235,18 @@ func ensureAct2MainMobsCtx(ctx *simCtx) *act2MainMobsCtxState {
 	return cs
 }
 
-// sealAct2MainCards 一次性源石封印待部署区中部署费用最高 > 最右侧的至多 count 名干员 duration 秒。
+// sealAct2MainCards 一次性源石封印待部署区中部署费用最高 > 最右侧的至多 count 名干员 duration 秒，
+// 并同步将锁卡窗口写入 Verdict.CardSealWindows 供 BossStrategy 算子消费。
 func sealAct2MainCards(ctx *simCtx, count int, duration float64) []string {
 	if ctx == nil || count <= 0 || duration <= 0 {
 		return nil
 	}
 	cs := ensureAct2MainMobsCtx(ctx)
 	var sealed []string
+	now := 0.0
+	if ctx.time != nil {
+		now = *ctx.time
+	}
 	for i := 0; i < count; i++ {
 		cid := act2MainMobPickCardBoomTarget(ctx, cs)
 		if cid == "" {
@@ -249,6 +254,20 @@ func sealAct2MainCards(ctx *simCtx, count int, duration float64) []string {
 		}
 		cs.SealedCards[cid] = duration
 		sealed = append(sealed, cid)
+		if ctx.verdict != nil && ctx.objs != nil {
+			opName := cid
+			for _, op := range *ctx.objs {
+				if op != nil && op.spec.CharID == cid && op.spec.Name != "" {
+					opName = op.spec.Name
+					break
+				}
+			}
+			ctx.verdict.CardSealWindows = append(ctx.verdict.CardSealWindows, CardSealWindow{
+				Operator: opName,
+				Start:    now,
+				End:      now + duration,
+			})
+		}
 	}
 	return sealed
 }
@@ -1090,9 +1109,8 @@ func (act2MainMobsBattleHook) TickEnemies(ctx *simCtx, dt, t float64) {
 				if st.CardBoomFlightRem <= 1e-9 {
 					st.CardBoomFlying = false
 					st.CardBoomExploded = true
-					if cid := act2MainMobPickCardBoomTarget(ctx, cs); cid != "" {
-						cs.SealedCards[cid] = act2MainCardBoomDurationSec
-						st.SealedCharID = cid
+					if sealed := sealAct2MainCards(ctx, 1, act2MainCardBoomDurationSec); len(sealed) > 0 {
+						st.SealedCharID = sealed[0]
 					}
 				}
 			}
