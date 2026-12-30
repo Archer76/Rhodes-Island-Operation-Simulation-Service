@@ -10,7 +10,7 @@ import (
 )
 
 // enemy_main_victoria.go 实现主线维多利亚篇（第九章至第十三章：main_9..main_13）的深度机制与首领/装置运行时：
-//   - Ch 13 (main_13 恶兆湍流): 杜卡雷·君主之红 (blord / blord_2), 反巫术变位炸弹 (bmbcar1/2), 血珀 (dseed), 血祭坛 (bonore/bldore), 源石祭坛开关 (outset), 城防副炮 (gunctrl)
+//   - Ch 13 (main_13 恶兆湍流): 杜卡雷·君主之红 (blord / blord_2), 反巫术变位炸弹 (bmbcar1/2), 血珀 (dseed), 血祭坛 (bonore/bldore), 炸弹载荷点 (outset), 城防副炮 (gunctrl)
 //   - Ch 12 (main_12 惊霆无声): 侦察/费用上限系统 (sightSystem, max_cost=20..99), 平民 (wdfmr), 补给箱 (wdfarm), 密探隐匿/显形 (1314..1316/wdslm), 变形者集群 (wdslm), 过场单位 (wdncr/wdslms)
 //   - Ch 11 (main_11 淬火尘霾): 最后的蒸汽骑士 (stmkgt/stmkgt2), 特雷西斯 (telex), 污染侵蚀 (trap_086_larva), 城防支援屏障 (trap_087_allady)
 //   - Ch 10 (main_10 破碎日冕): 曼弗雷德 (manfri), 伦蒂尼姆城防副炮 (trap_058_gunctrl)
@@ -49,21 +49,22 @@ type mainVictoriaConfig struct {
 	HighGroundCells    [][2]int `json:"high_ground_cells,omitempty"`
 	BlordAttackHPRatio float64  `json:"blord_attack_hp_ratio,omitempty"`
 
-	Bombs       *heroBombConfig       `json:"hero_bomb,omitempty"`
-	Wdslm       *wdslmConfig          `json:"wdslm,omitempty"`
-	H11         *h11Config            `json:"h11_4,omitempty"`
-	Enabled     bool                  `json:"enabled"`
-	Chapter     int                   `json:"chapter"`
-	StageCode   string                `json:"stage_code,omitempty"`
-	HardMode    bool                  `json:"hard_mode,omitempty"`
-	InitMaxCost float64               `json:"init_max_cost,omitempty"`
-	Altars      [][2]int              `json:"altars,omitempty"`    // trap_125_bonore / trap_127_bldore
-	Outsets     [][2]int              `json:"outsets,omitempty"`   // trap_126_outset
-	GunCtrls    []victoriaGunCtrlSpec `json:"gun_ctrls,omitempty"` // trap_058_gunctrl
-	Larvas      [][2]int              `json:"larvas,omitempty"`    // trap_086_larva
-	Alladies    [][2]int              `json:"alladies,omitempty"`  // trap_087_allady
-	Pillars     []victoriaPillarSpec  `json:"pillars,omitempty"`   // trap_043_dupilr
-	Blasters    [][2]int              `json:"blasters,omitempty"`  // trap_045_dublst
+	Bombs        *heroBombConfig       `json:"hero_bomb,omitempty"`
+	Wdslm        *wdslmConfig          `json:"wdslm,omitempty"`
+	H11          *h11Config            `json:"h11_4,omitempty"`
+	Enabled      bool                  `json:"enabled"`
+	Chapter      int                   `json:"chapter"`
+	StageCode    string                `json:"stage_code,omitempty"`
+	HardMode     bool                  `json:"hard_mode,omitempty"`
+	InitMaxCost  float64               `json:"init_max_cost,omitempty"`
+	Altars       [][2]int              `json:"altars,omitempty"` // trap_125_bonore / trap_127_bldore
+	DeviceSpawns []victoriaDeviceSpawn `json:"device_spawns,omitempty"`
+	Outsets      [][2]int              `json:"outsets,omitempty"`   // trap_126_outset
+	GunCtrls     []victoriaGunCtrlSpec `json:"gun_ctrls,omitempty"` // trap_058_gunctrl
+	Larvas       [][2]int              `json:"larvas,omitempty"`    // trap_086_larva
+	Alladies     [][2]int              `json:"alladies,omitempty"`  // trap_087_allady
+	Pillars      []victoriaPillarSpec  `json:"pillars,omitempty"`   // trap_043_dupilr
+	Blasters     [][2]int              `json:"blasters,omitempty"`  // trap_045_dublst
 }
 
 func matchVictoriaChapter(levelID, code string) int {
@@ -254,6 +255,11 @@ func buildMainVictoriaMechSpec(st *Stage, raw map[string]json.RawMessage, diffic
 		if err != nil {
 			return err
 		}
+		if ch == 13 {
+			if err := cfg.loadDeviceSpawns(st, pre); err != nil {
+				return err
+			}
+		}
 		for _, tk := range pre.Tokens {
 			cell := tk.Cell
 			switch tk.Key {
@@ -312,9 +318,74 @@ type victoriaAltarState struct {
 	PulseTimer float64
 }
 
-type victoriaOutsetState struct {
+// Device branches can start on a different tile than the device itself.
+type victoriaDeviceSpawn struct {
 	Cell [2]int
-	SP   float64
+	Unit SpawnSpec
+}
+
+func (cfg *mainVictoriaConfig) loadDeviceSpawns(st *Stage, pre chapterPredefines) error {
+	for _, tk := range pre.Tokens {
+		var key, id string
+		switch tk.Key {
+		case "trap_125_bonore":
+			key, id = "SummonSpilot.branch_id", victoriaCh13Spilot
+		case "trap_126_outset":
+			key, id = "branch_id", victoriaCh13Bmbcar1
+		default:
+			continue
+		}
+		for _, bb := range tk.OverrideSkillBlackboard {
+			if !strings.EqualFold(bb.Key, key) || bb.ValueStr == "" {
+				continue
+			}
+			actions := st.Branches[bb.ValueStr]
+			if len(actions) == 0 || actions[0].EnemyKey != id {
+				return fmt.Errorf("invalid %s branch %q", id, bb.ValueStr)
+			}
+			ri := actions[0].RouteIndex
+			if ri < 0 || ri >= len(st.ExtraRoutes) {
+				return fmt.Errorf("%s route %d out of range", bb.ValueStr, ri)
+			}
+			legs := st.LegsOf(st.ExtraRoutes[ri])
+			sp := SpawnSpec{EnemyID: id}
+			// Ursula inherits the stage-adjusted unit spec of the defeated commander.
+			if id == victoriaCh13Spilot {
+				data, err := json.Marshal(legsSpec(legs))
+				if err != nil {
+					return err
+				}
+				if err = json.Unmarshal(data, &sp.Legs); err != nil {
+					return err
+				}
+			} else {
+				lib, err := LoadEnemyLibrary()
+				if err != nil {
+					return err
+				}
+				stats, err := StatsForSpawn(lib, st, id, 0)
+				if err != nil {
+					return err
+				}
+				data, err := json.Marshal(unitSpecOf(viewOf(stats, id, 0, legs, nil, lib, false), 0, nil))
+				if err != nil {
+					return err
+				}
+				if err = json.Unmarshal(data, &sp); err != nil {
+					return err
+				}
+			}
+			cfg.DeviceSpawns = append(cfg.DeviceSpawns, victoriaDeviceSpawn{Cell: tk.Cell, Unit: sp})
+		}
+	}
+	return nil
+}
+
+type victoriaOutsetState struct {
+	Bomb              *SpawnSpec
+	Marked, Destroyed bool
+	Cell              [2]int
+	SP                float64
 }
 
 type victoriaGunCtrlState struct {
@@ -332,6 +403,7 @@ type victoriaPillarState struct {
 type victoriaOpEffect struct {
 	// Ch 13 BloodFog (-40 ASPD) & Blord2 Attack DoT (10s, 50->200/s)
 	BloodFogRem      float64
+	BloodFogHit      bool
 	AttackDotEl      float64 // elapsed in [0, 10]
 	AttackDotOn      bool
 	AttackDotHPRatio float64
@@ -384,13 +456,9 @@ type victoriaEnemyState struct {
 	BloodFountainOn   bool
 	BloodFountainEl   float64
 	BloodFountainTick float64
-	BloodFountainCD   float64
+	BloodFogCenter    [2]float64
 	BloodFountain2Cnt int
 	HpAuraDisabledRem float64
-
-	// Ch 13 bmbcar
-	BmbSP       float64
-	BmbExploded bool
 
 	// Ch 12 sightSystem / spy / wdslm
 	Unrevealed       bool
@@ -664,50 +732,6 @@ func victoriaTriggerPillarTopple(ctx *simCtx, cs *victoriaCtxState, p *victoriaP
 	}
 }
 
-func victoriaTriggerBmbcarExplosion(ctx *simCtx, cs *victoriaCtxState, bmb *enemy, st *victoriaEnemyState, t float64) {
-	if st.BmbExploded {
-		return
-	}
-	st.BmbExploded = true
-	pos := bmb.position
-	disableDur := 15.0
-	if cs.Cfg.HardMode {
-		disableDur = 10.0
-	}
-	// 摧毁范围内祭坛
-	for _, a := range cs.Altars {
-		if a.Alive && victoriaDistCell(pos, a.Cell) <= 1.7 {
-			a.Alive = false
-		}
-	}
-	// r=1.7 内造成 5000 真实伤害，并关闭 blord_2 的 HpAura
-	if ctx.enemies != nil {
-		for _, other := range *ctx.enemies {
-			if other == nil || other == bmb || !other.alive() {
-				continue
-			}
-			if victoriaDist(pos, other.position) <= 1.7 {
-				if ost, ok := getEnemyActState[victoriaEnemyState](other, mainVictoriaID); ok && ost.Kind == "blord" && ost.IsP2 {
-					ost.HpAuraDisabledRem = disableDur
-					if ctx.verdict != nil {
-						ctx.verdict.Events = append(ctx.verdict.Events, Event{T: t, Kind: "blord2_hpaura_disabled", Who: other.spec.Name})
-					}
-				}
-				other.takeTyped(5000, "TRUE", nil, true)
-			}
-		}
-	}
-	bmb.spec.LifeCost = 0
-	bmb.hp = 0
-	if ctx.verdict != nil {
-		ctx.verdict.Events = append(ctx.verdict.Events, Event{T: t, Kind: "bmbcar_explode", Who: bmb.spec.Name})
-	}
-}
-
-// =========================================================================
-// ActivityBattleHook 实现
-// =========================================================================
-
 type mainVictoriaBattleHook struct{}
 
 func (mainVictoriaBattleHook) ActivityID() string { return mainVictoriaID }
@@ -733,6 +757,16 @@ func (mainVictoriaBattleHook) OnBattleStart(ctx *simCtx, spec *Spec) {
 	}
 	for _, c := range cfg.Outsets {
 		cs.Outsets = append(cs.Outsets, &victoriaOutsetState{Cell: c, SP: 0})
+	}
+	for i := range cfg.DeviceSpawns {
+		d := &cfg.DeviceSpawns[i]
+		if d.Unit.EnemyID == victoriaCh13Bmbcar1 {
+			for _, out := range cs.Outsets {
+				if out.Cell == d.Cell {
+					out.Bomb = &d.Unit
+				}
+			}
+		}
 	}
 	for _, g := range cfg.GunCtrls {
 		spCost := g.SPCost
@@ -781,22 +815,16 @@ func (mainVictoriaBattleHook) OnEnemyInit(e *enemy) {
 	case strings.HasPrefix(id, "enemy_1547_blord"):
 		isP2 := strings.HasSuffix(id, "_2")
 		st := &victoriaEnemyState{
-			Kind:            "blord",
-			IsP2:            isP2,
-			Phase:           1,
-			BloodFogCD:      10.0, // init=10
-			BloodFountainCD: 20.0,
+			Kind:       "blord",
+			IsP2:       isP2,
+			Phase:      1,
+			BloodFogCD: 10.0, // init=10
+
 		}
 		if isP2 {
 			st.Phase = 2
 		}
 		setEnemyActState(e, mainVictoriaID, st)
-	case strings.HasPrefix(id, "enemy_1369_bmbcar"):
-		e.spec.Unblockable = true
-		setEnemyActState(e, mainVictoriaID, &victoriaEnemyState{
-			Kind:  "bmbcar",
-			BmbSP: 0,
-		})
 	case strings.HasPrefix(id, "enemy_1367_dseed"):
 		setEnemyActState(e, mainVictoriaID, &victoriaEnemyState{
 			Kind: "dseed",
@@ -1022,13 +1050,17 @@ func (mainVictoriaBattleHook) OnDeviceSkillUse(ctx *simCtx, cell [2]int, t float
 	}
 	// Ch 13 trap_126_outset: 手动消耗 10 DP，需要 40s SP
 	for _, out := range cs.Outsets {
-		if out.Cell == cell {
+		if out.Cell == cell && !out.Destroyed {
 			if out.SP < 40.0 || ctx.cost == nil || *ctx.cost < 10.0 {
 				return true // 命中装置但条件不足
 			}
 			*ctx.cost -= 10.0
 			out.SP = 0
 			cs.OutsetActivations++
+			if out.Bomb != nil && ctx.enemies != nil {
+				bomb := ctx.spawnBossUnit(*out.Bomb, [2]float64{})
+				getOrInitVictoriaCh13State(ensureVictoriaCh13Ctx(ctx), bomb).Payload = out
+			}
 			if ctx.verdict != nil {
 				ctx.verdict.Events = append(ctx.verdict.Events, Event{T: t, Kind: "outset_activated", Who: "trap_126_outset"})
 			}
@@ -1066,7 +1098,7 @@ func (mainVictoriaBattleHook) CustomEnemyMove(e *enemy, dt float64) bool {
 		return false
 	}
 	// 重生、血泉无敌或 HeroBomb 升空瞄准期间暂停寻路移动
-	return st.channeling() || st.Reborn || st.BloodFountainOn || st.HeroBombing
+	return st.channeling() || st.BloodFountain2Cnt > 0 || st.Reborn || st.BloodFountainOn || st.HeroBombing
 }
 
 func (mainVictoriaBattleHook) EnemyMoveSpeedMul(e *enemy) float64 {
@@ -1075,8 +1107,6 @@ func (mainVictoriaBattleHook) EnemyMoveSpeedMul(e *enemy) float64 {
 		return 1.0
 	}
 	switch st.Kind {
-	case "bmbcar":
-		return 1.0 + math.Min(2.0, st.BmbSP*0.05)
 	case "stmkgt":
 		if k := st.Knight; k != nil {
 			switch {
@@ -1499,21 +1529,6 @@ func (mainVictoriaBattleHook) FilterEnemyDamageTyped(e *enemy, amount float64, d
 		return amount
 	}
 	cs, hasCtx := getCtxActState[victoriaCtxState](e.sim, mainVictoriaID)
-	// Ch 13 blord_2 HpAura: r=1.7 内其他敌人获得 90% 减伤
-	if hasCtx && cs.Cfg.Enabled && cs.Cfg.Chapter == 13 && e.sim.enemies != nil {
-		for _, other := range *e.sim.enemies {
-			if other == nil || other == e || !other.alive() {
-				continue
-			}
-			if ost, ok := getEnemyActState[victoriaEnemyState](other, mainVictoriaID); ok && ost.Kind == "blord" && ost.IsP2 && ost.HpAuraDisabledRem <= 0 {
-				if victoriaDist(e.position, other.position) <= 1.7 {
-					amount *= 0.10
-					break
-				}
-			}
-		}
-	}
-
 	st, ok := getEnemyActState[victoriaEnemyState](e, mainVictoriaID)
 	if !ok {
 		return amount
@@ -1538,6 +1553,10 @@ func (mainVictoriaBattleHook) FilterEnemyDamageTyped(e *enemy, amount float64, d
 	}
 
 	switch st.Kind {
+	case "blord":
+		if hasCtx && cs.Cfg.Chapter == 13 && e.spec.EnemyID == blord2ID && st.HpAuraDisabledRem <= 0 {
+			amount *= math.Max(0, 1-math.Max(0.9, e.spec.DmgResRatio))
+		}
 	case "wdslm":
 		// 同步减伤：每个活跃碎片提供 20% 物理/法术减伤（加算）
 		frags := victoriaCountWdslmFragments(e.sim, e)
@@ -1654,10 +1673,6 @@ func (mainVictoriaBattleHook) OnEnemyDeath(e *enemy, ctx *simCtx, life *int, t f
 	st.stopRay(cs, false)
 	st.SlashTarget = nil
 	switch st.Kind {
-	case "bmbcar":
-		if !st.BmbExploded {
-			victoriaTriggerBmbcarExplosion(ctx, cs, e, st, t)
-		}
 	case "wdfarm":
 		// Ch 12 摧毁 trap_111_wdfarm: +5 max DP (capped at 99) & +5 DP
 		cs.WdfarmDestroyed++
@@ -1687,6 +1702,7 @@ func (mainVictoriaBattleHook) TickEnemies(ctx *simCtx, dt, t float64) {
 		if ef == nil || op == nil || !op.alive() {
 			return
 		}
+		ef.BloodFogHit = false
 		if ef.BloodFogRem > 0 {
 			ef.BloodFogRem = math.Max(0, ef.BloodFogRem-dt)
 		}
@@ -1744,7 +1760,7 @@ func (mainVictoriaBattleHook) TickEnemies(ctx *simCtx, dt, t float64) {
 	}
 	// Ch 13 trap_126_outset 40s SP 自动充能
 	for _, out := range cs.Outsets {
-		if out.SP < 40.0 {
+		if !out.Destroyed && out.SP < 40.0 {
 			out.SP = math.Min(40.0, out.SP+dt)
 		}
 	}
@@ -1866,8 +1882,6 @@ func (mainVictoriaBattleHook) TickEnemies(ctx *simCtx, dt, t float64) {
 		switch st.Kind {
 		case "blord":
 			tickVictoriaBlord(ctx, cs, e, st, dt, t)
-		case "bmbcar":
-			tickVictoriaBmbcar(ctx, cs, e, st, dt, t)
 		case "dseed":
 			// 无祭坛时每秒流失 10% 最大生命值
 			if !victoriaHasActiveAltar(cs) && e.spec.HP > 0 {
@@ -1897,9 +1911,37 @@ func (mainVictoriaBattleHook) TickEnemies(ctx *simCtx, dt, t float64) {
 	}
 }
 
+func startBloodFountain2(st *victoriaEnemyState, out *victoriaOutsetState) {
+	if out == nil || out.Destroyed || st.BloodFountain2Cnt > 0 {
+		return
+	}
+	out.Marked = true
+	st.BloodFountain2Cnt = 2
+	st.BloodFountainEl, st.BloodFountainTick = 0, 0
+}
+
+func convertFogAmber(ctx *simCtx, center [2]float64, t float64) {
+	if ctx.enemies == nil {
+		return
+	}
+	for _, a := range *ctx.enemies {
+		if a == nil || !a.alive() || a.offMap || a.leaked || !isVictoriaCh13Dseed(a.spec.EnemyID) || victoriaDist(a.position, center) > 1.7+1e-9 {
+			continue
+		}
+		releaseEnemyBlock(a)
+		a.spec.LifeCost = 0
+		a.hp = 0
+		cs := ensureVictoriaCh13Ctx(ctx)
+		cs.PendingSpawns = append(cs.PendingSpawns, victoriaCh13PendingSpawn{Due: t + 1, EnemyID: victoriaCh13Dfello, Parent: a, Pos: a.position})
+	}
+}
+
 func tickVictoriaBlord(ctx *simCtx, cs *victoriaCtxState, e *enemy, st *victoriaEnemyState, dt, t float64) {
 	// P1 血泉无敌阶段 (20s, 每 5s 800 法伤 + 5s 晕眩十字, 结束后自毁)
 	if st.BloodFountainOn {
+		if st.BloodFogActive {
+			tickVictoriaFog(ctx, cs, e, st, dt, t)
+		}
 		st.BloodFountainEl += dt
 		st.BloodFountainTick += dt
 		if st.BloodFountainTick >= 5.0 {
@@ -1930,21 +1972,30 @@ func tickVictoriaBlord(ctx *simCtx, cs *victoriaCtxState, e *enemy, st *victoria
 				if other == nil || other == e || !other.alive() {
 					continue
 				}
-				if victoriaDist(e.position, other.position) <= 1.7 {
+				if !other.offMap && !other.leaked && victoriaDist(e.position, other.position) <= 1.7+1e-9 {
 					other.hp = math.Min(other.spec.HP, other.hp+300.0*dt)
 				}
 			}
 		}
 		// P2 BloodFountain2: 10s, 2x 50% ATK 法伤 + 5s 晕眩
-		st.BloodFountainCD -= dt
-		if st.BloodFountainCD <= 0 {
-			st.BloodFountainCD = 35.0
-			st.BloodFountain2Cnt = 2
-			st.BloodFountainTick = 0
-		}
-		if st.BloodFountain2Cnt > 0 {
+		if st.BloodFountain2Cnt == 0 {
+			for _, out := range cs.Outsets {
+				if !out.Destroyed && victoriaDistCell(e.position, out.Cell) <= 2+1e-9 {
+					startBloodFountain2(st, out)
+					break
+				}
+			}
+		} else {
+			st.BloodFountainEl += dt
+			if st.BloodFountainEl >= 7-1e-9 {
+				for _, out := range cs.Outsets {
+					if out.Marked {
+						out.Destroyed, out.Marked = true, false
+					}
+				}
+			}
 			st.BloodFountainTick += dt
-			if st.BloodFountainTick >= 5.0 {
+			for st.BloodFountain2Cnt > 0 && st.BloodFountainTick >= 5-1e-9 {
 				st.BloodFountainTick -= 5.0
 				st.BloodFountain2Cnt--
 				if target := victoriaPickTargetOp(ctx, e, 0, false, t); target != nil && ctx.ops != nil {
@@ -1959,25 +2010,36 @@ func tickVictoriaBlord(ctx *simCtx, cs *victoriaCtxState, e *enemy, st *victoria
 		}
 	}
 
+	tickVictoriaFog(ctx, cs, e, st, dt, t)
+}
+
+func tickVictoriaFog(ctx *simCtx, cs *victoriaCtxState, e *enemy, st *victoriaEnemyState, dt, t float64) {
 	// BloodFog (P1: cd=25/init=10, dur=10s; P2: cd=30/init=10, dur=15s)
 	if st.BloodFogActive {
-		st.BloodFogEl += dt
-		dur := st.BloodFogDur
-		if dur <= 0 {
-			dur = 10.0
+		center := e.position
+		if !st.IsP2 {
+			center = st.BloodFogCenter
+			convertFogAmber(ctx, center, t)
 		}
+		dur := st.BloodFogDur
+		dt = math.Min(dt, dur-st.BloodFogEl)
+		st.BloodFogEl += dt
 		ratio := math.Min(1.0, st.BloodFogEl/dur)
 		dps := 50.0 + 150.0*ratio
 		if ctx.ops != nil {
 			for _, op := range *ctx.ops {
-				if op != nil && op.alive() && victoriaDist(e.position, op.cell) <= 1.7 {
+				if op != nil && op.alive() && victoriaDist(center, op.cell) <= 1.7+1e-9 {
 					ef := cs.opEff(op)
-					ef.BloodFogRem = math.Max(ef.BloodFogRem, 0.25)
+					if ef.BloodFogHit {
+						continue
+					}
+					ef.BloodFogHit = true
+					ef.BloodFogRem = math.Max(0, math.Min(dt, dur-st.BloodFogEl))
 					victoriaApplyOpDamage(cs, op, dps*dt, "ARTS")
 				}
 			}
 		}
-		if st.BloodFogEl >= dur {
+		if st.BloodFogEl >= dur-1e-9 {
 			st.BloodFogActive = false
 			if st.IsP2 {
 				st.BloodFogCD = 30.0
@@ -1987,40 +2049,21 @@ func tickVictoriaBlord(ctx *simCtx, cs *victoriaCtxState, e *enemy, st *victoria
 		}
 	} else {
 		st.BloodFogCD -= dt
-		if st.BloodFogCD <= 0 {
+		if st.BloodFogCD <= 1e-9 {
+			if !st.IsP2 {
+				target := victoriaPickTargetOp(ctx, e, 0, false, t)
+				if target == nil {
+					return
+				}
+				st.BloodFogCenter = [2]float64{math.Round(target.cell[0]), math.Round(target.cell[1])}
+				convertFogAmber(ctx, st.BloodFogCenter, t)
+			}
 			st.BloodFogActive = true
 			st.BloodFogEl = 0
 			if st.IsP2 {
 				st.BloodFogDur = 15.0
 			} else {
 				st.BloodFogDur = 10.0
-			}
-		}
-	}
-}
-
-func tickVictoriaBmbcar(ctx *simCtx, cs *victoriaCtxState, e *enemy, st *victoriaEnemyState, dt, t float64) {
-	if st.BmbExploded {
-		return
-	}
-	st.BmbSP += dt
-	// 接近祭坛 (bonore/bldore) 或 blord_2 时引爆
-	for _, a := range cs.Altars {
-		if a.Alive && victoriaDistCell(e.position, a.Cell) <= 0.8 {
-			victoriaTriggerBmbcarExplosion(ctx, cs, e, st, t)
-			return
-		}
-	}
-	if ctx.enemies != nil {
-		for _, other := range *ctx.enemies {
-			if other == nil || other == e || !other.alive() {
-				continue
-			}
-			if ost, ok := getEnemyActState[victoriaEnemyState](other, mainVictoriaID); ok && ost.Kind == "blord" && ost.IsP2 {
-				if victoriaDist(e.position, other.position) <= 0.8 {
-					victoriaTriggerBmbcarExplosion(ctx, cs, e, st, t)
-					return
-				}
 			}
 		}
 	}

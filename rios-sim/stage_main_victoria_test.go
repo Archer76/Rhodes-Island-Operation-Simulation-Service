@@ -199,7 +199,7 @@ func TestMainVictoriaCh13BlordBmbcarDseedOutset(t *testing.T) {
 					Time: 0.5, Name: "变位炸弹", EnemyID: "enemy_1369_bmbcar1",
 					HP: 1000, ATK: 0, DEF: 0, RES: 0, MoveSpeed: 1.0, Interval: 5.0,
 					DamageType: "PHYSICAL", Weight: 1, LifeCost: 0,
-					Legs: []LegSpec{{Kind: "walk", Points: [][2]float64{{4, 1}, {3, 1}}, Length: 1.0}},
+					Legs: []LegSpec{{Kind: "walk", Points: [][2]float64{{3.4, 1}, {2.4, 1}}, Length: 1.0}},
 				},
 				{
 					Time: 0.1, Name: "血珀", EnemyID: "enemy_1367_dseed",

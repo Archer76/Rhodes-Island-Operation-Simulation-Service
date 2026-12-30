@@ -553,8 +553,9 @@ type chapterToken struct {
 }
 
 type tokenOverride struct {
-	Key   string
-	Value float64
+	Key      string
+	Value    float64
+	ValueStr string
 }
 
 type chapterPredefines struct {

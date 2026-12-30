@@ -202,6 +202,13 @@ func (genericEnemyMechBattleHook) FilterEnemyDamageTyped(e *enemy, amount float6
 		return amount
 	}
 	if isPhysOrArtsDamage(dmgType) {
+		// Crimson Crown resolves the maximum of both shelter values.
+		if e.spec.EnemyID == blord2ID && e.sim != nil {
+			cs, enabled := getCtxActState[victoriaCtxState](e.sim, mainVictoriaID)
+			if st, ok := getEnemyActState[victoriaEnemyState](e, mainVictoriaID); ok && enabled && cs.Cfg.Chapter == 13 && st.HpAuraDisabledRem <= 0 {
+				return amount
+			}
+		}
 		scale := math.Max(0.0, 1.0-e.spec.DmgResRatio)
 		return amount * scale
 	}
