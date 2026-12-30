@@ -3124,8 +3124,43 @@ func buildZeroLeakRemnantRedeployCandidates(
 	limit int,
 	support ...string,
 ) []tacticalCandidate {
-	if limit <= 0 || st == nil || sd.plan == nil || sd.v == nil || sd.v.Won || sd.v.Leaks > 1 || len(sd.v.CivilianLosses) > 0 {
+	if limit <= 0 || st == nil || sd.plan == nil || sd.v == nil {
 		return nil
+	}
+	var out []tacticalCandidate
+	enc := buildEncounterFromVerdict(sd.v)
+	if bindings := ResolveBossStrategies(enc); len(bindings) > 0 {
+		sup := ""
+		if len(support) > 0 {
+			sup = support[0]
+		}
+		for _, b := range bindings {
+			rem := limit - len(out)
+			if rem <= 0 {
+				break
+			}
+			b.Strategy.Propose(SearchView{
+				Stage:       st,
+				Seed:        sd,
+				BaseCands:   baseCands,
+				Roles:       roles,
+				RespawnByOp: respawnByOp,
+				Roster:      roster,
+				MaxOps:      maxOps,
+				Support:     sup,
+				Targets:     b.Targets,
+				Budget:      min(rem, 6),
+			}, func(m Move) bool {
+				if len(out) >= limit {
+					return false
+				}
+				out = append(out, m.Candidate)
+				return len(out) < limit
+			})
+		}
+	}
+	if sd.v.Won || sd.v.Leaks > 1 || len(sd.v.CivilianLosses) > 0 || len(out) >= limit {
+		return out
 	}
 	facts := extractVerdictFacts(sd.v)
 	history := deploymentHistory(*sd.plan, sd.v)
@@ -3349,7 +3384,6 @@ func buildZeroLeakRemnantRedeployCandidates(
 		return base, true
 	}
 
-	var out []tacticalCandidate
 	// 1. If we know vulnerable boss coordinates and have unused bench DPS operators,
 	// try deploying a bench DPS onto the top target-aimed tile (including vacated
 	// high-value cells) aligned with vulnerable windows (within distinct operator cap).
@@ -3607,39 +3641,5 @@ func buildZeroLeakRemnantRedeployCandidates(
 			break
 		}
 	}
-	if len(out) < limit {
-		enc := buildEncounterFromVerdict(sd.v)
-		if bindings := ResolveBossStrategies(enc); len(bindings) > 0 {
-			sup := ""
-			if len(support) > 0 {
-				sup = support[0]
-			}
-			for _, b := range bindings {
-				rem := limit - len(out)
-				if rem <= 0 {
-					break
-				}
-				b.Strategy.Propose(SearchView{
-					Stage:       st,
-					Seed:        sd,
-					BaseCands:   baseCands,
-					Roles:       roles,
-					RespawnByOp: respawnByOp,
-					Roster:      roster,
-					MaxOps:      maxOps,
-					Support:     sup,
-					Targets:     b.Targets,
-					Budget:      min(rem, 6),
-				}, func(m Move) bool {
-					if len(out) >= limit {
-						return false
-					}
-					out = append(out, m.Candidate)
-					return len(out) < limit
-				})
-			}
-		}
-	}
-
 	return out
 }
