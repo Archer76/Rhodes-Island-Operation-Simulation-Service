@@ -1,6 +1,6 @@
 # 第三方来源、许可与合规说明
 
-本文档说明 R.I.O.S.（`ak-tactic`）所使用的第三方软件依赖、参考项目边界、外部数据来源与合规原则，与根目录 [`LICENSE`](LICENSE)（MIT License）共同构成本仓库的许可说明。
+本文档说明 R.I.O.S.（`ak-tactic`）所使用的第三方软件依赖、参考项目边界、外部数据来源与合规原则，与根目录 [`LICENSE`](LICENSE)（MIT + No Capture License, MITNC-1.1 / `LicenseRef-MITNC-1.1`）共同构成本仓库的许可说明。
 
 ---
 
@@ -10,14 +10,14 @@
 | --- | --- |
 | 仓库源码归属 | 本仓库跟踪的 Go、Python、TypeScript 源码与文档均为原创实现，未复制任何受传染性许可（GPL/AGPL）或无授权项目约束的源码。 |
 | 第三方数据分发 | 本仓库**不存储亦不分发**任何游戏本体数据、原始 gamedata 文件或社区百科数据库；所有运行时数据与派生产物均落盘于 `.gitignore` 排除目录（如 `data/`、`out/`）。 |
-| MIT 许可适用范围 | 根目录 `LICENSE`（MIT）仅适用于本仓库的原创代码与文档，不覆盖运行时从上游获取或派生的第三方数据。 |
+| MITNC-1.1 许可适用范围 | 根目录 `LICENSE`（MITNC-1.1）仅适用于本仓库的原创代码与文档，不覆盖运行时从上游获取或派生的第三方数据。 |
 | 版权与隶属声明 | 《明日方舟》游戏内容（干员名、技能文本、数值、地图与图鉴等）版权归**上海鹰角网络科技有限公司**所有。本项目与鹰角网络无隶属关系、未获其授权，亦不提供游戏客户端或资源下载。 |
 
 ---
 
 ## 二、第三方软件依赖
 
-本项目全部直接第三方依赖均采用宽松开源许可（MIT / BSD / ISC / Apache-2.0），与仓库 MIT 许可相容，无传染性义务。
+本项目全部直接第三方依赖均采用宽松开源许可（MIT / BSD / ISC / Apache-2.0），与仓库 MITNC-1.1 许可相容，无传染性义务。
 
 ### 2.1 Go 模块依赖（`rios-sim/go.mod`）
 
@@ -56,7 +56,7 @@ Python 侧核心数据管线、CLI、公式编译与引擎驱动层仅使用标�
 | 参考项目 | 许可状态 | 参照内容 | 是否复制代码 | 后续维护红线 |
 | --- | --- | --- | --- | --- |
 | [xulai1001/akdata](https://github.com/xulai1001/akdata) | MIT | 伤害、攻速、SP 回转与攻击次数公式口径对照（见 `docs/formula-sources.md`） | 否（独立实现） | 保留来源标注即可 |
-| [wxhwwla/calc-framework](https://github.com/wxhwwla/calc-framework) | **AGPL-3.0 / 商业双许可** | 仅用于法术保底、攻速下限与攻击力取整分歧的口径反面对照 | 否 | **严禁复制任何源码**，否则将触发 AGPL-3.0 传染性条款并破坏 MIT 许可 |
+| [wxhwwla/calc-framework](https://github.com/wxhwwla/calc-framework) | **AGPL-3.0 / 商业双许可** | 仅用于法术保底、攻速下限与攻击力取整分歧的口径反面对照 | 否 | **严禁复制任何源码**，否则将触发 AGPL-3.0 传染性条款并破坏 MITNC-1.1 许可 |
 | [arkntools/arknights-toolbox](https://github.com/arkntools/arknights-toolbox) | MIT | 核查经验/升级数据结构边界 | 否 | 遵循 MIT 归属要求 |
 | [MaaAssistantArknights](https://github.com/MaaAssistantArknights/MaaAssistantArknights) | **AGPL-3.0** | 仅按其公开的 Copilot JSON 数据规范导出作业文件 | 否 | **严禁链接、嵌入或复制其代码**；数据格式互通不构成衍生作品 |
 | [Arknights-yituliu/BackEndV3](https://github.com/Arknights-yituliu/BackEndV3) | **未声明许可**（保留全部权利） | 核对鹰角官方扫码端点（`as.hypergryph.com`）及状态码语义等公开事实 | 否（独立实现） | **严禁复制任何代码** |
@@ -82,8 +82,8 @@ Python 侧核心数据管线、CLI、公式编译与引擎驱动层仅使用标�
 
 ### 4.2 代码许可与数据许可分离
 
-- 本仓库**代码**遵循 MIT 许可，允许商业与非商业使用；
-- 由 `prts.wiki` 与 `theresa.wiki` 派生的**数据**（包括敌人库、地块字典及备注文本）遵循 **CC BY-NC-SA 4.0**，受**非商业性使用（NC）**与**相同方式共享（SA）**约束，不受 MIT 许可覆盖；
+- 本仓库**代码**遵循 **MITNC-1.1**（`LicenseRef-MITNC-1.1`，Source-Available）许可，对所有非排除方允许商业与非商业使用；
+- 由 `prts.wiki` 与 `theresa.wiki` 派生的**数据**（包括敌人库、地块字典及备注文本）遵循 **CC BY-NC-SA 4.0**，受**非商业性使用（NC）**与**相同方式共享（SA）**约束，不受 MITNC-1.1 许可覆盖；
 - 游戏本体 `gamedata` 版权归鹰角网络所有，未经授权不得随衍生作品再分发。
 
 ### 4.3 独立社区数据包仓库（`rios-data`）
@@ -94,7 +94,7 @@ Python 侧核心数据管线、CLI、公式编译与引擎驱动层仅使用标�
 - **包含内容**：仅包含 `enemydb.sqlite`（派生自 `prts.wiki`）与 `theresa/tile_info.json`（派生自 `theresa.wiki`）
 - **严格排除**：不含任何游戏本体数据（无关卡 JSON、无 `enemy_database.json`、无 `excel/` 源表）
 - **代码级门禁**：`ak_tactic/datapack.py` 在导出与装入双侧均执行强校验（`offending()` 与 `missing_decl()`），缺失许可声明文件或夹带游戏本体数据时直接拒绝安装
-- **仓库隔离原则**：`rios-data` 中的内容不得合入本仓库，且不受本仓库 MIT 许可覆盖
+- **仓库隔离原则**：`rios-data` 中的内容不得合入本仓库，且不受本仓库 MITNC-1.1 许可覆盖
 
 ---
 

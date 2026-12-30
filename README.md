@@ -196,8 +196,8 @@ python tools/cjk_quote_lint.py
 
 ## 许可与合规
 
-- **代码许可**：本仓库原创代码与文档基于 **MIT License** 开源，全文见 [`LICENSE`](LICENSE)。
+- **代码许可**：本仓库原创代码与文档采用 **MIT + No Capture License (MITNC-1.1)**（`LicenseRef-MITNC-1.1`，Source-Available），全文见 [`LICENSE`](LICENSE)。
 - **数据边界**：本仓库不存储亦不分发任何《明日方舟》游戏本体数据或社区百科副本。游戏内容版权归上海鹰角网络科技有限公司所有，本项目与鹰角网络无隶属关系且未获其授权。
-- **社区派生数据**：由 prts.wiki 与 theresa.wiki 派生的数据适用 **CC BY-NC-SA 4.0**（署名—非商业—相同方式共享），不在 MIT 许可范围内。
+- **社区派生数据**：由 prts.wiki 与 theresa.wiki 派生的数据适用 **CC BY-NC-SA 4.0**（署名—非商业—相同方式共享），不在 MITNC-1.1 许可范围内。
 
 完整的第三方依赖清单、参考项目合规边界与数据再分发自查条目，请查阅 [`THIRD-PARTY.md`](THIRD-PARTY.md)。
