@@ -261,6 +261,16 @@ func estimateOpBossDamage(
 	if !c.tags["dps"] && !c.tags["true_dmg"] && !c.tags["elemental"] && !c.tags["arts_dps"] && !c.tags["phys_dps"] {
 		return bossDamageEstimate{}
 	}
+	if len(prof.BossProfiles) > 0 {
+		var best bossDamageEstimate
+		for _, b := range prof.BossProfiles {
+			target := StageProfile{BossCount: 1, BossMaxDEF: b.DEF, BossMaxRES: b.RES, BossMaxEpRes: b.EpRes, BossHasOnHitCounter: b.HasOnHitCounter}
+			if dmg := estimateOpBossDamage(c, target, skillTable); dmg.CycleDmg > best.CycleDmg {
+				best = dmg
+			}
+		}
+		return best
+	}
 	targetDEF := prof.BossMaxDEF
 	targetRES := prof.BossMaxRES
 	targetEpRes := prof.BossMaxEpRes

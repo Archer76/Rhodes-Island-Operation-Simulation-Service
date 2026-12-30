@@ -317,3 +317,61 @@ func TestMatcherProfileResistanceAndImmunityExtraction(t *testing.T) {
 		t.Fatalf("expected non-zero status immune ratio for boss enemy_1542_wdslm, got %+v", prof)
 	}
 }
+
+func TestSupportPromotionAndMastery(t *testing.T) {
+	chdirRepoRootForData(t)
+	st, err := LoadStage("main_01-07")
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := newBuildInputs(st.LevelID, "", "")
+	// Even E0/E1-only rosters can borrow full E2 support units, with M3 only on the primary or requested skill.
+	for _, tc := range []struct {
+		ownElite, slot int
+		skill          string
+	}{
+		{0, 0, "skchr_wisdel_3"},
+		{1, 0, "skchr_wisdel_3"},
+		{1, 2, "skchr_wisdel_2"},
+		{2, 2, "skchr_wisdel_2"},
+	} {
+		base := &core.RosterRead{Entries: []core.RosterEntry{{Name: "黍", Elite: tc.ownElite}}}
+		got := ensureSupportInRoster(base, st, in, "维什戴尔", tc.slot).Entries[1]
+		if got.Elite != 2 || got.Level != 90 || got.Potential != 1 || got.DefaultSkillID != tc.skill || *got.SkillLevel != 7 {
+			t.Fatalf("%+v got %+v", tc, got)
+		}
+		if len(got.Mastery) != 1 || got.Mastery[tc.skill] != 3 {
+			t.Fatalf("expected single-skill M3 on %s, got mastery=%+v", tc.skill, got.Mastery)
+		}
+	}
+}
+
+func TestDistinctBossTargets(t *testing.T) {
+	prof := StageProfile{BossCount: 2, BossMaxDEF: 3000, BossMaxRES: 90, BossProfiles: []BossTargetProfile{
+		{EnemyID: "A", DEF: 3000}, {EnemyID: "B", RES: 90},
+	}}
+	for _, tag := range []string{"phys_dps", "arts_dps"} {
+		c := scoredRosterOp{meta: makeMatcherTestChar(1000, 1000, 0, 0, 1, "", ""), tags: map[string]bool{tag: true}}
+		dmg := estimateOpBossDamage(c, prof, nil)
+		unarmored := estimateOpBossDamage(c, StageProfile{BossCount: 1}, nil)
+		if dmg.CycleDmg <= 0 || dmg != unarmored {
+			t.Fatalf("%s got %+v want %+v", tag, dmg, unarmored)
+		}
+	}
+}
+
+func TestLinkedRebirthProfile(t *testing.T) {
+	counter := StageProfile{BossCount: 1, BossHasOnHitCounter: true, BossProfiles: []BossTargetProfile{{EnemyID: "counter", MaxHP: 100, HasOnHitCounter: true}}}
+	if enc := counter.bossEncounter(); enc.HasLinkedRebirth || enc.HasVulnWindows || matchPRTSLinkedRebirth(enc) {
+		t.Fatalf("counter alone: %+v", enc)
+	}
+	chdirRepoRootForData(t)
+	st, err := LoadStage("15-20")
+	if err != nil {
+		t.Fatal(err)
+	}
+	prof := analyzeStageProfile(st, newBuildInputs("15-20", "", ""), "")
+	if len(prof.BossProfiles) != 2 || !matchPRTSLinkedRebirth(prof.bossEncounter()) {
+		t.Fatalf("15-20 profiles %+v", prof.BossProfiles)
+	}
+}

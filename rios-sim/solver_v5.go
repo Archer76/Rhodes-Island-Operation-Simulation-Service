@@ -2588,7 +2588,7 @@ func lnsSeedSignature(sc scoredState) string {
 //  1. Best overall legal incumbent (best)
 //  2. Independent leak-repair lane (strictly fewer leaks or later first leak
 //     than best, never evicted by a high-progress leaky plan)
-//  3. Primary boss net-progress lane (highest bossNetProgress)
+//  3. Combined strategy progress lane (falls back to bossNetProgress)
 //  4. Cycle-diversity lane (distinct retreat/redeploy cycle plan so a
 //     first-window move that enables a later second window survives)
 func bossEliteSeeds(best scoredState, batch []scoredState, used map[string]bool) []scoredState {
@@ -2604,19 +2604,13 @@ func bossEliteSeeds(best scoredState, batch []scoredState, used map[string]bool)
 			return 0
 		}
 		enc := buildEncounterFromVerdict(v)
-		bestP := 0.0
-		matched := false
-		for _, b := range ResolveBossStrategies(enc) {
-			pk := b.Strategy.Progress(Trace{Verdict: v}, b.Targets)
-			if pk.PrimaryProgress > 0 || pk.Bucket > 0 {
-				matched = true
-				if pk.PrimaryProgress > bestP {
-					bestP = pk.PrimaryProgress
-				}
+		bindings := ResolveBossStrategies(enc)
+		if len(bindings) > 0 {
+			var total float64
+			for _, b := range bindings {
+				total += b.Strategy.Progress(Trace{Verdict: v}, b.Targets).PrimaryProgress
 			}
-		}
-		if matched {
-			return bestP
+			return total
 		}
 		return v.bossNetProgress()
 	}

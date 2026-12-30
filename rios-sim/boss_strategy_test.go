@@ -603,3 +603,21 @@ func TestPRTSStaggerOnlyRepeatedSpecialist(t *testing.T) {
 		t.Fatalf("failed to stagger return %+v", p)
 	}
 }
+
+func TestBossEliteSeedsCombinedProgress(t *testing.T) {
+	seed := func(name string, hp float64) scoredState {
+		return scoredState{state: []CandidateRow{{Operator: name}}, v: &Verdict{
+			Elapsed: 420, Events: []Event{{Kind: "main_reunion_bsnake_screen_wave", T: 10}},
+			VulnerabilityWindows: []VulnerabilityWindow{{EnemyIndex: 0, Open: 20}},
+			bossTargets:          map[int]*bossTargetProgress{0: {maxHP: 100, effectiveHP: hp}, 1: {conditionalRebirth: true}},
+		}}
+	}
+	low, high := seed("low", 90), seed("high", 10)
+	if len(ResolveBossStrategies(buildEncounterFromVerdict(low.v))) != 2 {
+		t.Fatal("expected both strategies")
+	}
+	got := bossEliteSeeds(seed("best", 100), []scoredState{low, high}, map[string]bool{})
+	if len(got) != 2 || got[1].v != high.v {
+		t.Fatalf("expected higher secondary progress, got %+v", got)
+	}
+}

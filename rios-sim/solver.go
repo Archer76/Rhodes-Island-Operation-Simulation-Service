@@ -808,11 +808,15 @@ func SolveWithProgress(level, path string, q SolveQuery, notify func(progress.Sn
 		Params: map[string]any{"level": level, "path": path,
 			"operators": len(q.Operators), "max_ops": q.MaxOps,
 			"beam": q.Beam, "per_op": q.PerOp, "min_ops": q.MinOps}}
-	//: 助战**如实回声**（它不是搜索参数，所以不进上面那串搜索旋钮里；单独放一栏，
-	//: 空的时候连键都不出现 —— 不带助战的应答与加这个字段之前逐字节相同）。
-	if strings.TrimSpace(q.Support) != "" {
-		out.Support = strings.TrimSpace(q.Support)
+	// Explicit squads bypass matching, so include the support before building loadouts.
+	q.Support = strings.TrimSpace(q.Support)
+	if q.Support != "" {
+		out.Support = q.Support
 		out.Params["support"] = out.Support
+		if !q.AutoMatch && len(q.Operators) > 0 && !slices.Contains(q.Operators, q.Support) {
+			q.Operators = append(slices.Clone(q.Operators), q.Support)
+			out.Params["operators"] = len(q.Operators)
+		}
 	}
 	var st *Stage
 	var err error
@@ -838,8 +842,8 @@ func SolveWithProgress(level, path string, q SolveQuery, notify func(progress.Sn
 	inputs := newBuildInputs(level, path, q.Difficulty)
 	inputs.weighted = q.weighted
 	inputs.gateOnce.Do(func() { inputs.gateStage = st })
-	if strings.TrimSpace(q.Support) != "" {
-		roster = ensureSupportInRoster(roster, st, inputs, q.Support)
+	if q.Support != "" {
+		roster = ensureSupportInRoster(roster, st, inputs, q.Support, q.Skills[q.Support][0])
 	}
 	inputs.roster = roster
 
@@ -926,6 +930,7 @@ func SolveWithProgress(level, path string, q SolveQuery, notify func(progress.Sn
 			out.Note = "几何剪枝后一个候选都不剩 —— 所有干员的攻击范围都罩不到" +
 				"敌人的行进路线。先核对落位坐标口径（MAA，原点左上）。"
 		}
+		out.recordSolveFacts(nil, searchCtx.Err() != nil)
 		return out, nil
 	}
 	maxOps, beam, minOps := q.MaxOps, q.Beam, q.MinOps
@@ -1107,6 +1112,7 @@ func SolveWithProgress(level, path string, q SolveQuery, notify func(progress.Sn
 			out.Depth = len(best.state)
 			out.Evaluated = stats.Evaluated
 			out.Covered = stats
+			out.recordSolveFacts(&best, searchCtx.Err() != nil)
 			return out, nil
 		}
 	}
@@ -1231,6 +1237,7 @@ func SolveWithProgress(level, path string, q SolveQuery, notify func(progress.Sn
 				maxOps, len(overall.state), verdictLine(overall.v, maxLife))
 		}
 	}
+	out.recordSolveFacts(overall, searchCtx.Err() != nil)
 	// When the first squad collapses or leaks repeatedly, try one
 	// independent lineup using skill descriptions and immediate blockers.
 	// Keep explicit budgets and manually selected squads single-pass.
@@ -1298,6 +1305,37 @@ func shouldBreakBeamForRemnantFinisher(depth, minOps, maxOps, maxLife int, v *Ve
 	return v.OperatorDeaths == 0 && v.clearableRemnants() <= 2
 }
 
+func (out *SolveOut) recordSolveFacts(overall *scoredState, exhausted bool) {
+	if out.Support != "" {
+		deployed := false
+		if overall != nil && overall.plan != nil {
+			deployed = slices.ContainsFunc(overall.plan.Deploys, func(d core.DeployOrder) bool { return d.Operator == out.Support })
+		}
+		out.Params["support_deployed"] = deployed
+	}
+	if out.OK {
+		return
+	}
+	stats := out.Covered
+	var reason string
+	switch {
+	case overall == nil && stats.Incomplete > 0:
+		reason = "incomplete_mechanisms"
+	case overall != nil && overall.v.Won:
+		reason = "sub_3star"
+	case exhausted:
+		reason = "budget_exhausted"
+	case overall != nil:
+		reason = "combat_failed"
+	}
+	facts := map[string]any{"incomplete_count": stats.Incomplete, "has_placeholders": len(stats.Placeholders) > 0, "budget_exhausted": exhausted}
+	// Empty candidate sets have no combat verdict or applicable failure reason.
+	if reason != "" {
+		facts["reason"] = reason
+	}
+	out.Params["failure_attribution"] = facts
+}
+
 func chooseSquadResult(out, alt SolveOut) SolveOut {
 	selected := len(alt.Verdict) > 0 && alt.resultKey.better(out.resultKey)
 	if selected {
@@ -1319,6 +1357,10 @@ func chooseSquadResult(out, alt SolveOut) SolveOut {
 	out.Covered.Incomplete += alt.Covered.Incomplete
 	out.Covered.Placeholders = mechanisms.Merge(out.Covered.Placeholders, alt.Covered.Placeholders)
 	out.Placeholders = out.Covered.Placeholders
+	if facts, ok := out.Params["failure_attribution"].(map[string]any); ok {
+		facts["incomplete_count"] = out.Covered.Incomplete
+		facts["has_placeholders"] = len(out.Placeholders) > 0
+	}
 	if out.Covered.FirstError == "" {
 		out.Covered.FirstError = alt.Covered.FirstError
 	}

@@ -28,7 +28,19 @@ const (
 	OpenerDoubleVanguard OpenerPolicy = "double_vanguard" // 锁费上限或极早期偷家+高压：双先锋（投锋+战斗/反隐先锋）极速抢节奏
 )
 
+type BossTargetProfile struct {
+	EnemyID          string  `json:"enemy_id"`
+	MaxHP            float64 `json:"max_hp"`
+	DEF              float64 `json:"def"`
+	RES              float64 `json:"res"`
+	EpRes            float64 `json:"ep_res"`
+	HasOnHitCounter  bool    `json:"has_on_hit_counter,omitempty"`
+	HasLinkedRebirth bool    `json:"has_linked_rebirth,omitempty"`
+}
+
 type StageProfile struct {
+	BossProfiles []BossTargetProfile `json:"boss_profiles,omitempty"`
+
 	LevelID             string       `json:"level_id"`
 	Code                string       `json:"code"`
 	InitialCost         float64      `json:"initial_cost"`
@@ -438,7 +450,15 @@ func analyzeStageProfile(st *Stage, inputs *buildInputs, difficulty string) Stag
 			isBoss := isEnemyBossLevelType(es.LevelType)
 			if isBoss {
 				p.BossCount += cnt
-				p.BossHasOnHitCounter = p.BossHasOnHitCounter || bossHasOnHitCounter(es)
+				if !slices.ContainsFunc(p.BossProfiles, func(b BossTargetProfile) bool { return b.EnemyID == sp.EnemyID }) {
+					// Match the primary and dependent roles of act2MainBattleHook.OnEnemyInit.
+					counter := bossHasOnHitCounter(es) || strings.HasPrefix(sp.EnemyID, "enemy_1564_mpprts")
+					p.BossHasOnHitCounter = p.BossHasOnHitCounter || counter
+					p.BossProfiles = append(p.BossProfiles, BossTargetProfile{
+						EnemyID: sp.EnemyID, MaxHP: derefFloat(es.MaxHP), DEF: def, RES: res, EpRes: derefFloat(es.EpDamageResistance),
+						HasOnHitCounter: counter, HasLinkedRebirth: strings.HasPrefix(sp.EnemyID, "enemy_1565_mpprme"),
+					})
+				}
 				if hp := derefFloat(es.MaxHP); hp > p.BossMaxHP {
 					p.BossMaxHP = hp
 				}
@@ -925,6 +945,19 @@ func rosterOpHasSupportedSkill(entry core.RosterEntry, skillCount int, stage *St
 	return len(supportedRosterSlots(stage, nil, entry, skillCount)) > 0
 }
 
+func (prof StageProfile) bossEncounter() Encounter {
+	enc := Encounter{HasOnHitCounter: prof.BossHasOnHitCounter, HasScreenBarrage: prof.HasGlobalHazard, BossTargets: map[int]EncounterTarget{}}
+	var primary, dependent bool
+	for i, b := range prof.BossProfiles {
+		primary = primary || strings.HasPrefix(b.EnemyID, "enemy_1564_mpprts")
+		dependent = dependent || b.HasLinkedRebirth
+		enc.BossTargets[i] = EncounterTarget{EnemyIndex: i, ConditionalRebirth: b.HasLinkedRebirth, EffectiveMaxHP: b.MaxHP, EffectiveHP: b.MaxHP}
+	}
+	enc.HasLinkedRebirth = primary && dependent
+	enc.HasVulnWindows = enc.HasLinkedRebirth
+	return enc
+}
+
 func MatchSquadForStage(st *Stage, inputs *buildInputs, roster *core.RosterRead, q SquadMatchQuery) (SquadMatchResult, error) {
 	prof := analyzeStageProfile(st, inputs, q.Difficulty)
 	res := SquadMatchResult{
@@ -1347,22 +1380,7 @@ func MatchSquadForStage(st *Stage, inputs *buildInputs, roster *core.RosterRead,
 	multiBlockNeed := prof.GoalCount >= 2 || prof.HasSpyDisguise || prof.SurvivalPressure == "extreme"
 
 	// 机制级 BossStrategy.Bias 接入（零关卡/干员硬编码）
-	strategyEnc := Encounter{
-		HasOnHitCounter:  prof.BossHasOnHitCounter,
-		HasScreenBarrage: prof.HasGlobalHazard,
-		BossTargets:      map[int]EncounterTarget{},
-	}
-	if prof.BossCount > 0 && prof.BossHasOnHitCounter {
-		strategyEnc.HasLinkedRebirth = true
-		strategyEnc.HasVulnWindows = true
-		strategyEnc.BossTargets[0] = EncounterTarget{
-			EnemyIndex:         0,
-			ConditionalRebirth: false,
-			EffectiveMaxHP:     max(prof.BossMaxHP, 1),
-			EffectiveHP:        max(prof.BossMaxHP, 1),
-		}
-	}
-	strategyBindings := ResolveBossStrategies(strategyEnc)
+	strategyBindings := ResolveBossStrategies(prof.bossEncounter())
 
 	dpsMechanismBonus := func(c scoredRosterOp) float64 {
 		b := 0.0
@@ -1613,16 +1631,17 @@ func MatchSquadForStage(st *Stage, inputs *buildInputs, roster *core.RosterRead,
 	return res, nil
 }
 
-// ensureSupportInRoster synthesizes a max-investment (max elite, max level,
-// full trust 100, skill Lv7 + M3, highest supported normal module) RosterEntry
-// in memory for a borrowed support operator when it is absent from or weaker
-// than the local roster. It never mutates the caller's slice or disk roster.
-func ensureSupportInRoster(roster *core.RosterRead, st *Stage, inputs *buildInputs, supportName string) *core.RosterRead {
+// ensureSupportInRoster synthesizes a realistic full-promotion support entry
+// (max elite, max level, potential 1, trust 100, skill Lv7, M3 on the primary
+// or requested skill only, and highest supported normal combat module) without
+// mutating the caller's roster. Arknights no longer caps support promotion to
+// the player's own squad elite level.
+func ensureSupportInRoster(roster *core.RosterRead, st *Stage, inputs *buildInputs, supportName string, preferred ...int) *core.RosterRead {
 	supName := strings.TrimSpace(supportName)
 	if supName == "" {
 		return roster
 	}
-	entry, ok := synthesizeSupportRosterEntry(supName, st, inputs)
+	entry, ok := synthesizeSupportRosterEntry(supName, st, inputs, preferred...)
 	if !ok {
 		return roster
 	}
@@ -1645,7 +1664,7 @@ func ensureSupportInRoster(roster *core.RosterRead, st *Stage, inputs *buildInpu
 	return out
 }
 
-// supportEntryStronger returns true when the synthesized max-investment support
+// supportEntryStronger returns true when the synthesized support
 // entry is strictly stronger than the local roster entry on any training axis
 // (elite, level, trust, skill level, mastery, or equipped module level).
 func supportEntryStronger(cur, sup core.RosterEntry) bool {
@@ -1690,7 +1709,7 @@ func supportEntryStronger(cur, sup core.RosterEntry) bool {
 	return false
 }
 
-func synthesizeSupportRosterEntry(supName string, st *Stage, inputs *buildInputs) (core.RosterEntry, bool) {
+func synthesizeSupportRosterEntry(supName string, st *Stage, inputs *buildInputs, preferred ...int) (core.RosterEntry, bool) {
 	charTable, err := loadCharTable()
 	if err != nil {
 		return core.RosterEntry{}, false
@@ -1718,6 +1737,9 @@ func synthesizeSupportRosterEntry(supName string, st *Stage, inputs *buildInputs
 			MaxLevel int `json:"maxLevel"`
 		} `json:"phases"`
 		Skills []struct {
+			UnlockCond struct {
+				Phase string `json:"phase"`
+			} `json:"unlockCond"`
 			SkillID string `json:"skillId"`
 		} `json:"skills"`
 	}
@@ -1733,13 +1755,17 @@ func synthesizeSupportRosterEntry(supName string, st *Stage, inputs *buildInputs
 	skillLv := 7
 	mastery := map[string]int{}
 	defaultSkill := ""
-	for _, sk := range info.Skills {
-		if sk.SkillID != "" {
-			if maxElite >= 2 {
-				mastery[sk.SkillID] = 3
-			}
-			defaultSkill = sk.SkillID
+	for i, sk := range info.Skills {
+		if sk.SkillID == "" || phaseOf(sk.UnlockCond.Phase) > maxElite {
+			continue
 		}
+		defaultSkill = sk.SkillID
+		if maxElite >= 2 && len(preferred) > 0 && preferred[0] == i+1 {
+			break
+		}
+	}
+	if maxElite >= 2 && defaultSkill != "" {
+		mastery[defaultSkill] = 3
 	}
 	entry := core.RosterEntry{
 		Name:           supName,
@@ -2061,7 +2087,7 @@ func MatchSquadByLevel(level, path string, q SquadMatchQuery) (SquadMatchResult,
 	inputs := newBuildInputs(level, path, q.Difficulty)
 	roster := &rr
 	if strings.TrimSpace(q.Support) != "" {
-		roster = ensureSupportInRoster(roster, st, inputs, q.Support)
+		roster = ensureSupportInRoster(roster, st, inputs, q.Support, q.skills[strings.TrimSpace(q.Support)][0])
 	}
 	inputs.roster = roster
 	return MatchSquadForStage(st, inputs, roster, q)
