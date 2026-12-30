@@ -630,12 +630,8 @@ func hasModule(ops []UsedOperator) bool {
 //
 // `stage_name` 缺省用 `plan.Stage`（levelId），**这是刻意的** —— 见包文档第一节。
 //
-// # H3 导出边界
-//
-// 只接收 nil-time 顺序自动部署，拒绝显式时刻、手动技能计划与撤退时序。
-// H3 dynamic 只等待费用，不等待已在场、再部署冷却或位满；MAA 可能等待更多条件。
-// 保留 Deploy 顺序不等于验证两端执行真值，不能据此声称模拟与 MAA 时序相同。
-// AutoSkill 映射到按干员配置的 skill_usage；同名部署的设置不能互相冲突。
+// 编队和说明沿用计划顺序。提供轨迹时，动作按生效帧排列，避免 MAA
+// 顺序执行时被 CardBoom 封锁的卡牌挡住后续可部署干员。
 //
 // # 惰性与具名失败
 //
@@ -716,11 +712,12 @@ func ToMaa(plan core.PlayPlan, roster *core.RosterRead, tbl map[string]ModuleInf
 			Name: op.Name, Skill: op.Skill,
 			SkillUsage: usage, Requirements: req,
 		}
+		// 再部署校验需要完整技能配置，即使助战在 opers 中只输出名字。
+		byName[op.Name] = oper
 		if !pureAuto && opt.SupportName != "" && op.Name == opt.SupportName {
 			supportInDeploys = true
 			oper = SupportOper(op.Name)
 		}
-		byName[op.Name] = oper
 		opers = append(opers, oper)
 	}
 	//: 助战那一格加在**末尾**（第 13 位）。若助战已在战术部署中去重写入，则不重复追加。
@@ -731,8 +728,10 @@ func ToMaa(plan core.PlayPlan, roster *core.RosterRead, tbl map[string]ModuleInf
 	var actions []MaaAction
 	usedBulletTime := false
 	if pureAuto {
-		actions = make([]MaaAction, 0, len(ops)+2)
-		for _, op := range ops {
+		order := pureAutoDeployOrder(plan, opt.ActionTraces)
+		actions = make([]MaaAction, 0, len(order)+2)
+		for _, idx := range order {
+			op := ops[idx]
 			skill := "—"
 			if op.Skill != 0 {
 				skill = strconv.Itoa(op.Skill)
@@ -791,6 +790,59 @@ func ToMaa(plan core.PlayPlan, roster *core.RosterRead, tbl map[string]ModuleInf
 	return job, nil
 }
 
+// pureAutoDeployOrder 在提供 ActionTraces 时，按真实落地 Frame 升序重排纯自动部署序列，
+// 消除实机 MAA 遇 CardBoom 锁卡时按旧队列顺序干等导致的撞锁超时；
+// 无轨迹或轨迹同序时保持原计划顺序，未落地的部署按原相对顺序置后。
+func pureAutoDeployOrder(plan core.PlayPlan, traces []core.ActionTrace) []int {
+	n := len(plan.Deploys)
+	order := make([]int, 0, n)
+	if len(traces) == 0 {
+		for i := 0; i < n; i++ {
+			order = append(order, i)
+		}
+		return order
+	}
+	sorted := append([]core.ActionTrace(nil), traces...)
+	sort.SliceStable(sorted, func(i, j int) bool {
+		if sorted[i].Frame != sorted[j].Frame {
+			return sorted[i].Frame < sorted[j].Frame
+		}
+		return sorted[i].Time < sorted[j].Time
+	})
+	used := make([]bool, n)
+	match := func(tr core.ActionTrace) int {
+		matches := func(i int) bool {
+			d := plan.Deploys[i]
+			return !used[i] && d.Operator == tr.Operator && (tr.Position == nil || d.Position == *tr.Position)
+		}
+		if i := tr.OrderIndex; i >= 0 && i < n && matches(i) {
+			used[i] = true
+			return i
+		}
+		for i := 0; i < n; i++ {
+			if matches(i) {
+				used[i] = true
+				return i
+			}
+		}
+		return -1
+	}
+	for _, tr := range sorted {
+		if tr.Kind != "deploy" {
+			continue
+		}
+		if di := match(tr); di >= 0 {
+			order = append(order, di)
+		}
+	}
+	for i := 0; i < n; i++ {
+		if !used[i] {
+			order = append(order, i)
+		}
+	}
+	return order
+}
+
 // compileTacticalActions 将含显式时刻、撤退、再部署、手动技能、装置技能与召唤物部署的
 // 完整战术计划编译为 MAA Copilot 动作序列；有 ActionTraces 时优先使用状态锚点条件。
 func compileTacticalActions(
@@ -836,20 +888,35 @@ func compileTacticalActions(
 
 		deployUsed := make([]bool, len(plan.Deploys))
 		matchDeploy := func(tr core.ActionTrace) int {
-			if tr.OrderIndex >= 0 && tr.OrderIndex < len(plan.Deploys) && !deployUsed[tr.OrderIndex] && plan.Deploys[tr.OrderIndex].Operator == tr.Operator {
-				deployUsed[tr.OrderIndex] = true
-				return tr.OrderIndex
+			// OrderIndex 缺省时也是 0，必须同时核对位置，避免误用首次部署。
+			matches := func(i int) bool {
+				d := plan.Deploys[i]
+				return !deployUsed[i] && d.Operator == tr.Operator && (tr.Position == nil || d.Position == *tr.Position)
 			}
-			for i, d := range plan.Deploys {
-				if deployUsed[i] || d.Operator != tr.Operator {
-					continue
-				}
-				if tr.Position == nil || d.Position == *tr.Position {
+			if i := tr.OrderIndex; i >= 0 && i < len(plan.Deploys) && matches(i) {
+				deployUsed[i] = true
+				return i
+			}
+			for i := range plan.Deploys {
+				if matches(i) {
 					deployUsed[i] = true
 					return i
 				}
 			}
 			return -1
+		}
+
+		deployAction := func(i int) MaaAction {
+			op := ops[i]
+			if u := deployUsages[i]; u != curUsage[op.Name] {
+				actions = append(actions, MaaAction{Type: "SkillUsage", Name: op.Name, SkillUsage: &u})
+				curUsage[op.Name] = u
+			}
+			return MaaAction{
+				Type: "Deploy", Name: op.Name,
+				Location:  []int{op.Position[0], op.Position[1]},
+				Direction: op.Direction, Doc: formatDeployDoc(op),
+			}
 		}
 
 		prevKills := 0
@@ -868,25 +935,8 @@ func compileTacticalActions(
 				if di < 0 {
 					continue
 				}
-				op := ops[di]
 				isTimedOrTactical = plan.Deploys[di].Time != nil
-				// 若再部署切换了自动开技策略，先下发 SkillUsage 切换。
-				if deployUsages[di] != curUsage[op.Name] {
-					u := deployUsages[di]
-					actions = append(actions, MaaAction{
-						Type:       "SkillUsage",
-						Name:       op.Name,
-						SkillUsage: &u,
-					})
-					curUsage[op.Name] = u
-				}
-				act = MaaAction{
-					Type:      "Deploy",
-					Name:      op.Name,
-					Location:  []int{op.Position[0], op.Position[1]},
-					Direction: op.Direction,
-					Doc:       formatDeployDoc(op),
-				}
+				act = deployAction(di)
 			case "retreat":
 				act = MaaAction{
 					Type: "Retreat",
@@ -981,7 +1031,14 @@ func compileTacticalActions(
 			hasPrev = true
 		}
 
-		// 若存在手动技能干员且需要保持技能监控，末尾追加 SpeedUp + SkillDaemon。
+		// 战斗结束时仍在等费或被封锁的自动部署按原顺序置后，不干扰已生效动作的锚点。
+		for i, dep := range plan.Deploys {
+			if dep.Time == nil && !deployUsed[i] {
+				act := deployAction(i)
+				actions = append(actions, act)
+			}
+		}
+
 		_ = manualSkillOps
 		actions = append(actions, MaaAction{Type: "SpeedUp"}, MaaAction{Type: "SkillDaemon"})
 		return actions, usedBulletTime

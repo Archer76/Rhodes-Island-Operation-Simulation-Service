@@ -895,3 +895,123 @@ func TestDegenerateDivergence(t *testing.T) {
 		t.Fatalf("退化形态的 doc 该是 `精0 0  潜0`（Python 印的是 `精None None  潜None`）：\n%s", blob)
 	}
 }
+
+func TestPureAutoReorderByActionTraces(t *testing.T) {
+	plan := core.PlayPlan{
+		Stage: "act2mainss_15-20",
+		Deploys: []core.DeployOrder{
+			{Operator: "玫兰莎", Position: [2]int{1, 1}, Direction: "Right"},
+			{Operator: "石英", Position: [2]int{2, 1}, Direction: "Right"},
+			{Operator: "克洛丝", Position: [2]int{3, 1}, Direction: "Right"},
+		},
+	}
+	pos0, pos1, pos2 := [2]int{1, 1}, [2]int{2, 1}, [2]int{3, 1}
+	// 模拟 CardBoom 锁住 0 号干员（玫兰莎），1/2 号干员先落地，0 号最后落地。
+	traces := []core.ActionTrace{
+		{Frame: 750, Time: 25.0, Kind: "deploy", Operator: "玫兰莎", Position: &pos0, OrderIndex: 0},
+		{Frame: 150, Time: 5.0, Kind: "deploy", Operator: "石英", Position: &pos1, OrderIndex: 1},
+		{Frame: 300, Time: 10.0, Kind: "deploy", Operator: "克洛丝", Position: &pos2, OrderIndex: 2},
+	}
+	job, err := ToMaa(plan, nil, nil, nil, MaaOptions{ActionTraces: traces})
+	if err != nil {
+		t.Fatalf("ToMaa failed: %v", err)
+	}
+	var got []string
+	for _, a := range job.Actions {
+		if a.Type == "Deploy" {
+			got = append(got, a.Name)
+		}
+	}
+	want := []string{"石英", "克洛丝", "玫兰莎"}
+	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] || got[2] != want[2] {
+		t.Fatalf("expected deploy order %v, got %v", want, got)
+	}
+
+	// 仅部分落地时，未落地自动部署保底按原顺序排在末尾。
+	partialTraces := []core.ActionTrace{
+		{Frame: 300, Time: 10.0, Kind: "deploy", Operator: "克洛丝", Position: &pos2, OrderIndex: 2},
+	}
+	partialJob, err := ToMaa(plan, nil, nil, nil, MaaOptions{ActionTraces: partialTraces})
+	if err != nil {
+		t.Fatalf("ToMaa partial failed: %v", err)
+	}
+	got = got[:0]
+	for _, a := range partialJob.Actions {
+		if a.Type == "Deploy" {
+			got = append(got, a.Name)
+		}
+	}
+	wantPartial := []string{"克洛丝", "玫兰莎", "石英"}
+	if len(got) != len(wantPartial) || got[0] != wantPartial[0] || got[1] != wantPartial[1] || got[2] != wantPartial[2] {
+		t.Fatalf("expected partial deploy order %v, got %v", wantPartial, got)
+	}
+
+	// 落地顺序与原计划一致时，导出 JSON 与无 trace 逐字节一致。
+	inOrderTraces := []core.ActionTrace{
+		{Frame: 100, Time: 3.3, Kind: "deploy", Operator: "玫兰莎", Position: &pos0, OrderIndex: 0},
+		{Frame: 200, Time: 6.6, Kind: "deploy", Operator: "石英", Position: &pos1, OrderIndex: 1},
+		{Frame: 300, Time: 10.0, Kind: "deploy", Operator: "克洛丝", Position: &pos2, OrderIndex: 2},
+	}
+	baseJob, err := ToMaa(plan, nil, nil, nil, MaaOptions{})
+	if err != nil {
+		t.Fatalf("ToMaa base failed: %v", err)
+	}
+	sameOrderJob, err := ToMaa(plan, nil, nil, nil, MaaOptions{ActionTraces: inOrderTraces})
+	if err != nil {
+		t.Fatalf("ToMaa inOrder failed: %v", err)
+	}
+	baseBlob, _ := MarshalJob(baseJob)
+	sameBlob, _ := MarshalJob(sameOrderJob)
+	if !bytes.Equal(baseBlob, sameBlob) {
+		t.Fatalf("expected byte-identical output when trace order matches plan order")
+	}
+}
+
+func TestTacticalTraceMatchAndUnexecutedFallback(t *testing.T) {
+	tRetreat := 12.0
+	posA1, posB, posA2 := [2]int{1, 1}, [2]int{2, 1}, [2]int{4, 1}
+	plan := core.PlayPlan{
+		Stage: "act2mainss_15-20",
+		Deploys: []core.DeployOrder{
+			{Operator: "玫兰莎", Position: posA1, Direction: "Right"},
+			{Operator: "石英", Position: posB, Direction: "Right"},
+			{Operator: "玫兰莎", Position: posA2, Direction: "Left"},
+			{Operator: "克洛丝", Position: [2]int{5, 1}, Direction: "Right"},
+		},
+		Retreats: []core.RetreatOrder{
+			{Operator: "玫兰莎", Time: tRetreat},
+		},
+	}
+	// 故意省略 OrderIndex（零值 0），依赖 Position 精确区分再部署，且克洛丝未落地应保底置后。
+	traces := []core.ActionTrace{
+		{Frame: 120, Time: 4.0, Kind: "deploy", Operator: "石英", Position: &posB},
+		{Frame: 210, Time: 7.0, Kind: "deploy", Operator: "玫兰莎", Position: &posA1},
+		{Frame: 360, Time: 12.0, Kind: "retreat", Operator: "玫兰莎", Position: &posA1},
+		{Frame: 900, Time: 30.0, Kind: "deploy", Operator: "玫兰莎", Position: &posA2},
+	}
+	job, err := ToMaa(plan, nil, nil, nil, MaaOptions{ActionTraces: traces})
+	if err != nil {
+		t.Fatalf("ToMaa tactical failed: %v", err)
+	}
+	var seq []string
+	for _, a := range job.Actions {
+		if a.Type == "Deploy" || a.Type == "Retreat" {
+			seq = append(seq, fmt.Sprintf("%s:%s@%v", a.Type, a.Name, a.Location))
+		}
+	}
+	want := []string{
+		"Deploy:石英@[2 1]",
+		"Deploy:玫兰莎@[1 1]",
+		"Retreat:玫兰莎@[]",
+		"Deploy:玫兰莎@[4 1]",
+		"Deploy:克洛丝@[5 1]",
+	}
+	if len(seq) != len(want) {
+		t.Fatalf("expected %d actions %v, got %d: %v", len(want), want, len(seq), seq)
+	}
+	for i := range want {
+		if seq[i] != want[i] {
+			t.Fatalf("action[%d]: want %s, got %s (full=%v)", i, want[i], seq[i], seq)
+		}
+	}
+}
