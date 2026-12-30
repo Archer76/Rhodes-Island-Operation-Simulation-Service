@@ -1462,7 +1462,7 @@ func (o *operator) effectiveBlockLimit() int {
 
 // canBlock 对应 `OperatorUnit.can_block`：飞行单位挡不住，阻挡位满也挡不住。
 func (o *operator) canBlock(e *enemy) bool {
-	if e.civilian || e.spec.IsFlying || e.isDowned() || e.isLevitated() || o.imprisoned() || o.dozeTimer > 0 || o.stunTimer > 0 {
+	if e.civilianBlocksDisabled() || e.spec.IsFlying || e.isDowned() || e.isLevitated() || o.imprisoned() || o.dozeTimer > 0 || o.stunTimer > 0 {
 		return false
 	}
 	limit := o.effectiveBlockLimit()
@@ -4086,9 +4086,9 @@ func updateBlocking(ops []*operator, enemies []*enemy) {
 		}
 		keep := op.blocking[:0]
 		for _, e := range op.blocking {
-			if e.hp > 0 && e.blockedBy == op && !e.civilian && !e.isSleepingOrNightmare() {
+			if e.hp > 0 && e.blockedBy == op && !e.civilianBlocksDisabled() && !e.isSleepingOrNightmare() {
 				keep = append(keep, e)
-			} else if e != nil && e.blockedBy == op && (e.civilian || e.isSleepingOrNightmare()) {
+			} else if e != nil && e.blockedBy == op && (e.civilianBlocksDisabled() || e.isSleepingOrNightmare()) {
 				e.blockedBy = nil
 			}
 		}

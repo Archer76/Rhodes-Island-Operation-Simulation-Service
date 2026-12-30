@@ -236,7 +236,7 @@ func TestMainVictoriaCh12SightSystemWdslmAndSpies(t *testing.T) {
 		BlockCnt: 3, AttackInterval: 1.0, DamageType: "PHYSICAL",
 	}
 	spec := &Spec{
-		Stage: "main_12-20", FPS: 30, MaxTime: 65.0, Life: 5,
+		Stage: "main_12-20", FPS: 30, MaxTime: 105.0, Life: 5,
 		CostInit: 10, CostMax: 99, CostTime: 1, SpeedScale: 1,
 		Mechanisms: []string{mainVictoriaID},
 		MechConfig: map[string]json.RawMessage{mainVictoriaID: cfg},
@@ -247,7 +247,7 @@ func TestMainVictoriaCh12SightSystemWdslmAndSpies(t *testing.T) {
 				Time: 0.1, Name: "平民", EnemyID: "enemy_1313_wdfmr",
 				HP: 1000, ATK: 0, DEF: 0, RES: 0, MoveSpeed: 2.0, Interval: 5.0,
 				DamageType: "PHYSICAL", Weight: 1, LifeCost: 1,
-				Legs: []LegSpec{{Kind: "walk", Points: [][2]float64{{5, 5}, {6, 5}}, Length: 1.0}},
+				Legs: []LegSpec{{Kind: "walk", Points: [][2]float64{{2, 1}, {1, 1}}, Length: 1.0}},
 			},
 			{
 				Time: 0.1, Name: "补给箱", EnemyID: "trap_111_wdfarm",
@@ -286,7 +286,7 @@ func TestMainVictoriaCh12SightSystemWdslmAndSpies(t *testing.T) {
 		t.Fatalf("expected wdfarm_destroyed event")
 	}
 	if !hasEventKind(v, "victoria_spy_revealed") {
-		t.Fatalf("expected victoria_spy_revealed event when blocked")
+		t.Fatalf("expected victoria_spy_revealed event after detection")
 	}
 	if !hasEventKind(v, "wdslm_spawn_fragment") {
 		t.Fatalf("expected wdslm_spawn_fragment at 50%% P1 HP")

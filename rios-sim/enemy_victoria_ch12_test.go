@@ -121,11 +121,11 @@ func TestVictoriaCh12_SpyRevealAndPostRevealBonuses(t *testing.T) {
 				t.Fatalf("expected unrevealed spy invincible/non-attacking/base speed")
 			}
 
-			// 被阻挡后显形
+			// 被阻挡并完成两阶段鉴定后显形（每 0.1s +2，共需 30s）
 			e.blockedBy = op
-			hook.TickEnemies(ctx, 0.1, 1.0)
+			hook.TickEnemies(ctx, 30.0, 31.0)
 			if e.invincible || !hook.EnemyCanTargetOperator(e, op) {
-				t.Fatalf("expected spy revealed after being blocked")
+				t.Fatalf("expected spy revealed after two-stage detection")
 			}
 			if mul := hook.EnemyMoveSpeedMul(e); math.Abs(mul-tc.wantMul) > 1e-6 {
 				t.Fatalf("expected speed mul %v, got %v", tc.wantMul, mul)
@@ -175,9 +175,9 @@ func TestVictoriaCh12_UnrevealedSpyImmuneToColdFreezeAndTargeting(t *testing.T) 
 			e.coldTimer, e.freezeTimer, e.frozenSnow)
 	}
 
-	// Reveal via blocking
+	// Reveal via blocking + two-stage detection (30s)
 	e.blockedBy = op
-	hook.TickEnemies(ctx, 0.1, 1.0)
+	hook.TickEnemies(ctx, 30.0, 31.0)
 	if e.disguisedNeutral {
 		t.Fatalf("expected revealed spy to clear disguisedNeutral")
 	}
