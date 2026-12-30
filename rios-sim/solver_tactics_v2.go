@@ -610,30 +610,112 @@ func remnantBlockSpots(records []RemnantPosRecord, legal map[[2]int]bool) (out [
 	return out
 }
 
-// Rescue a collapsed formation without disturbing its opener. Beam
-// insertion before the first casualty can delay the only early blocker.
-func buildMedicRescueCandidates(st *Stage, seed scoredState, pool *allyCoveragePool, roles map[string]opRoleInfo, roster *core.RosterRead) []tacticalCandidate {
-	if seed.v == nil || seed.v.Leaks == 0 || seed.v.OperatorDeaths < 3 || len(seed.state) < 2 || hasDeployedMedic(seed, roles) || pool == nil {
-		return nil
+func medicRescueDrops(seed scoredState, roles map[string]opRoleInfo) []int {
+	facts := extractVerdictFacts(seed.v)
+	var drops []int
+	add := func(i int) {
+		if len(drops) < 2 && !slices.Contains(drops, i) {
+			drops = append(drops, i)
+		}
 	}
-	usedOp := map[string]bool{}
-	usedPos := map[[2]int]bool{}
-	for _, c := range seed.state {
-		usedOp[c.Operator] = true
-		usedPos[c.Position] = true
+	for _, rej := range seed.v.DeployRejected {
+		op, _ := rej[1].(string)
+		for i, c := range seed.state {
+			if c.Operator == op {
+				add(i)
+			}
+		}
 	}
-	var out []tacticalCandidate
-	for _, h := range expandDeathDrivenHealers(seed, pool, usedOp, usedPos, 1, len(roles)) {
-		if roles[h.Operator].Profession != "MEDIC" {
+	for i, c := range seed.state {
+		r := roles[c.Operator]
+		dep, deployed := facts.lastDeployTime[c.Operator]
+		death, died := facts.deathTime[c.Operator]
+		if !r.IsVanguard && !r.WaveClear && deployed && died && death-dep <= 15 {
+			add(i)
+		}
+	}
+	fallback := -1
+	for i := len(seed.state) - 1; i >= 0 && len(drops) < 2; i-- {
+		r := roles[seed.state[i].Operator]
+		if r.IsVanguard {
 			continue
 		}
-		for at := 1; at <= min(2, len(seed.state)); at++ {
-			next := make([]CandidateRow, 0, len(seed.state)+1)
-			next = append(next, seed.state[:at]...)
-			next = append(next, h)
-			next = append(next, seed.state[at:]...)
-			plan := planFromStatePreservingTactics(st.LevelID, next, seed.plan, roster)
-			out = append(out, tacticalCandidate{state: next, plan: plan, label: "前排急救"})
+		if fallback < 0 {
+			fallback = i
+		}
+		if !r.WaveClear {
+			add(i)
+		}
+	}
+	if len(drops) == 0 && fallback >= 0 {
+		add(fallback)
+	}
+	return drops
+}
+
+// An omitted squad limit keeps the original insertion-only behavior.
+func buildMedicRescueCandidates(st *Stage, seed scoredState, pool *allyCoveragePool, roles map[string]opRoleInfo, roster *core.RosterRead, maxOps ...int) []tacticalCandidate {
+	if st == nil || seed.v == nil || seed.v.OperatorDeaths < 3 || len(seed.state) < 2 || pool == nil || hasDeployedMedic(seed, roles) {
+		return nil
+	}
+	if seed.v.Leaks == 0 && (seed.v.Won || seed.v.OperatorDeaths < 4) {
+		return nil
+	}
+	drops := []int{-1} // spare squad slot
+	if len(maxOps) > 0 && maxOps[0] > 0 && len(seed.state) >= maxOps[0] {
+		drops = medicRescueDrops(seed, roles)
+	}
+	seen := map[string]bool{}
+	var out []tacticalCandidate
+	for _, drop := range drops {
+		rem := seed
+		if drop >= 0 {
+			rem.state = slices.Delete(slices.Clone(seed.state), drop, drop+1)
+		}
+		usedOp := map[string]bool{}
+		usedPos := map[[2]int]bool{}
+		prefix := 0
+		for i, c := range rem.state {
+			usedOp[c.Operator] = true
+			usedPos[c.Position] = true
+			if i == prefix && roles[c.Operator].IsVanguard {
+				prefix++
+			}
+		}
+		at := 1
+		if drop >= 0 {
+			at = len(rem.state)
+			for _, ev := range seed.v.Events {
+				if ev.Kind == "death" && usedOp[eventOperatorName(ev.Who)] {
+					at = slices.IndexFunc(rem.state, func(c CandidateRow) bool { return c.Operator == eventOperatorName(ev.Who) })
+					break
+				}
+			}
+			at = min(max(prefix, at), 3)
+		}
+		count := 0
+		for _, h := range expandDeathDrivenHealers(rem, pool, usedOp, usedPos, 1, len(roles)) {
+			if roles[h.Operator].Profession != "MEDIC" {
+				continue
+			}
+			label := "前排急救"
+			if drop >= 0 {
+				label = "满编急救换入 " + h.Operator
+			}
+			for _, pos := range []int{at, min(2, len(rem.state))} {
+				next := slices.Insert(slices.Clone(rem.state), pos, h)
+				key := exactOrderSig(next)
+				if seen[key] {
+					continue
+				}
+				seen[key] = true
+				plan := planFromStatePreservingTactics(st.LevelID, next, seed.plan, roster)
+				out = append(out, tacticalCandidate{state: next, plan: plan, label: label})
+			}
+			count++
+			if drop >= 0 && count == 2 {
+				break
+			}
 		}
 	}
 	return out

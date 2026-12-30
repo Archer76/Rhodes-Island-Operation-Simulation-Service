@@ -249,7 +249,10 @@ func waveBenchSurvivalRepairs(
 	allyPool *allyCoveragePool,
 	roster *core.RosterRead,
 ) []tacticalCandidate {
-	if st == nil || sd.v == nil || sd.v.Won || sd.v.TimedOut || len(sd.v.LeakPaths) < 2 || sd.v.OperatorDeaths < 4 || len(sd.state) < 5 {
+	if st == nil || sd.v == nil || sd.v.Won || sd.v.TimedOut || sd.v.OperatorDeaths < 4 || len(sd.state) < 5 {
+		return nil
+	}
+	if sd.v.Leaks < 2 && len(sd.v.LeakPaths) < 2 && hasDeployedMedic(sd, roles) {
 		return nil
 	}
 	facts := extractVerdictFacts(sd.v)

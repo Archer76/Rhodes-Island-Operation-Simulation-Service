@@ -1454,6 +1454,10 @@ func buildOneOptLNSCandidates(
 
 	rejectedOps := map[string]bool{}
 	for _, rej := range seed.v.DeployRejected {
+		reason, _ := rej[2].(string)
+		if isDeployLimitRejection(reason) {
+			continue
+		}
 		if op, ok := rej[1].(string); ok && op != "" {
 			rejectedOps[op] = true
 		}
@@ -2524,9 +2528,7 @@ func (pool *lnsBatch) addSeed(st *Stage, sd scoredState, baseCands, fallbackCand
 	if zeroLeakBossTimeout || (nearBossTimeout && sd.v.Leaks <= 1) {
 		queue(q.finisher*2, buildZeroLeakRemnantRedeployCandidates(st, sd, baseCands, roles, respawnByOp, roster, pool.maxOps, min(pool.limit, q.finisher*2), support))
 	}
-	if len(sd.state) < pool.maxOps {
-		queue(q.save, buildMedicRescueCandidates(st, sd, allyPool, roles, roster))
-	}
+	queue(q.save, buildMedicRescueCandidates(st, sd, allyPool, roles, roster, pool.maxOps))
 	if sd.v != nil && sd.v.Leaks > 0 {
 		reserves := reserveFire(sd, leakIdx, roster, pool.maxOps)
 		quota := q.intercept * 2
@@ -3040,7 +3042,14 @@ func isTempCardSealRejection(reason string) bool {
 	return strings.Contains(reason, "封印") && !strings.Contains(reason, "地面")
 }
 
+func isDeployLimitRejection(reason string) bool {
+	return strings.Contains(reason, "部署位已满")
+}
+
 func isTileDeployRejection(reason string) bool {
+	if isDeployLimitRejection(reason) {
+		return false
+	}
 	if !isTempCardSealRejection(reason) {
 		return true
 	}
@@ -3051,6 +3060,50 @@ func isTileDeployRejection(reason string) bool {
 		}
 	}
 	return false
+}
+
+func freeVanguardSlots(sd scoredState, roles map[string]opRoleInfo, op string, rejT float64) []tacticalCandidate {
+	if sd.plan == nil {
+		return nil
+	}
+	// Replay only the prefix. A later redeploy can hide an earlier exit.
+	live := map[string]float64{}
+	for _, ev := range sd.v.Events {
+		if ev.T >= rejT {
+			continue
+		}
+		name := eventOperatorName(ev.Who)
+		switch ev.Kind {
+		case "deploy":
+			live[name] = ev.T
+		case "death", "retreat":
+			delete(live, name)
+		}
+	}
+	retT := math.Floor(max(0.1, rejT-0.5)*10) / 10
+	var out []tacticalCandidate
+	for _, flag := range []bool{true, false} {
+		for _, row := range sd.state {
+			vg := row.Operator
+			r := roles[vg]
+			dep, ok := live[vg]
+			if !ok || dep > retT || !r.IsVanguard || r.IsFlagBearer != flag {
+				continue
+			}
+			if slices.ContainsFunc(sd.plan.Retreats, func(order core.RetreatOrder) bool {
+				return order.Operator == vg && order.Time >= dep && order.Time <= retT+1
+			}) {
+				continue
+			}
+			p := clonePlan(*sd.plan)
+			p.Retreats = append(p.Retreats, core.RetreatOrder{Operator: vg, Time: retT})
+			out = append(out, tacticalCandidate{state: sd.state, plan: p, label: fmt.Sprintf("撤先锋%s腾位部署 %s", vg, op)})
+			if len(out) == 2 {
+				return out
+			}
+		}
+	}
+	return out
 }
 
 func buildRejectedDeployRepairCandidates(st *Stage, sd scoredState, baseCands, fallbackCands []CandidateRow, allyPool *allyCoveragePool, roles map[string]opRoleInfo, roster *core.RosterRead) []tacticalCandidate {
@@ -3082,6 +3135,12 @@ func buildRejectedDeployRepairCandidates(st *Stage, sd scoredState, baseCands, f
 			continue
 		}
 		delete(slots, op) // repair each operator once
+		if reason, _ := rej[2].(string); isDeployLimitRejection(reason) {
+			if rejT, ok := numOf(rej[0]); ok {
+				out = append(out, freeVanguardSlots(sd, roles, op, rejT)...)
+			}
+			continue
+		}
 		moved := 0
 		relocate := func(c CandidateRow) {
 			if c.Operator != op || occupied[c.Position] {
@@ -3140,7 +3199,7 @@ func buildRejectedDeployDelayCandidates(sd scoredState) []tacticalCandidate {
 		}
 		opName, _ := rej[1].(string)
 		reason, _ := rej[2].(string)
-		if opName == "" || seen[opName] || isTileDeployRejection(reason) {
+		if opName == "" || seen[opName] || isDeployLimitRejection(reason) || isTileDeployRejection(reason) {
 			continue
 		}
 		seen[opName] = true

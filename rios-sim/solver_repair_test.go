@@ -6,6 +6,27 @@ import (
 	"rios-sim/core"
 )
 
+func TestWaveBenchSurvivalWithoutLeakPaths(t *testing.T) {
+	sd := scoredState{v: &Verdict{OperatorDeaths: 4}}
+	for i, name := range []string{"a", "b", "c", "d", "e"} {
+		sd.state = append(sd.state, CandidateRow{Operator: name, Position: [2]int{i, 0}})
+	}
+	roles := map[string]opRoleInfo{"heal": {Profession: "MEDIC"}}
+	base := []CandidateRow{{Operator: "heal", Position: [2]int{1, 1}}}
+	build := func() int { return len(waveBenchSurvivalRepairs(&Stage{}, sd, base, roles, nil, nil)) }
+	if build() == 0 {
+		t.Fatal("missing bench rescue without a deployed medic")
+	}
+	sd.v.Events = []Event{{Kind: "deploy", Who: "heal"}}
+	if build() != 0 {
+		t.Fatal("medic deployed with no leaks")
+	}
+	sd.v.Leaks = 2
+	if build() == 0 {
+		t.Fatal("leak count should suffice without paths")
+	}
+}
+
 func TestOpeningGapEarliestLeakAndBudget(t *testing.T) {
 	sd := scoredState{state: []CandidateRow{{Operator: "lead"}, {Operator: "carry"}}, v: &Verdict{
 		Leaks: 3, Events: []Event{{Kind: "deploy", Who: "lead", T: 2}, {Kind: "deploy", Who: "carry", T: 20}},

@@ -2,11 +2,93 @@ package main
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 
 	"rios-sim/core"
 )
+
+func TestMedicRescueFullSquad(t *testing.T) {
+	roles := map[string]opRoleInfo{
+		"vg": {IsVanguard: true}, "core": {WaveClear: true}, "heal": {Profession: "MEDIC"},
+	}
+	var state []CandidateRow
+	for i, op := range []string{"vg", "core", "rapid", "blocked", "tail"} {
+		state = append(state, CandidateRow{Operator: op, Position: [2]int{i, 0}})
+	}
+	pool := &allyCoveragePool{entries: []allyCoverageEntry{{
+		isMedic: true, cand: CandidateRow{Operator: "heal", Position: [2]int{1, 1}},
+		coverSet: map[[2]int]bool{{1, 0}: true},
+	}}}
+	sd := scoredState{state: state, v: &Verdict{Leaks: 1, OperatorDeaths: 3,
+		DeployRejected: [][3]any{{30.0, "blocked", "部署位已满"}},
+		Events: []Event{{Kind: "deploy", Who: "core", T: 5}, {Kind: "deploy", Who: "rapid", T: 10},
+			{Kind: "death", Who: "core", T: 15}, {Kind: "death", Who: "rapid", T: 25}},
+	}}
+	build := func(limit int) []tacticalCandidate {
+		return buildMedicRescueCandidates(&Stage{}, sd, pool, roles, nil, limit)
+	}
+	got := build(5)
+	if len(got) != 4 {
+		t.Fatalf("got %d swaps", len(got))
+	}
+	for i, c := range got {
+		drop := []string{"blocked", "rapid"}[i/2]
+		if len(c.state) != 5 || c.state[0].Operator != "vg" || c.state[1+i%2].Operator != "heal" ||
+			c.label != "满编急救换入 heal" || slices.ContainsFunc(c.state, func(r CandidateRow) bool { return r.Operator == drop }) {
+			t.Fatalf("swap %d should drop %s: %+v", i, drop, c)
+		}
+	}
+	if got := build(6); len(got) != 2 || len(got[0].state) != 6 || got[0].state[1].Operator != "heal" {
+		t.Fatalf("spare slot: %+v", got)
+	}
+	sd.v.DeployRejected = nil
+	sd.v.Leaks, sd.v.OperatorDeaths, sd.v.TimedOut = 0, 4, true
+	if got := build(5); len(got) != 4 || got[2].state[4].Operator != "blocked" {
+		t.Fatalf("expected rapid then tail replacement on wipe: %+v", got)
+	}
+}
+
+func TestRejectedDeployLimitRetreat(t *testing.T) {
+	roles := map[string]opRoleInfo{}
+	sd := scoredState{v: &Verdict{DeployRejected: [][3]any{{114.0, "blocked", "部署位已满（同时上限 8）"}}}}
+	for i, op := range []string{"dead", "gone", "scheduled", "regular", "extra", "flag", "blocked"} {
+		sd.state = append(sd.state, CandidateRow{Operator: op, Position: [2]int{i, 0}})
+		if op != "blocked" {
+			roles[op] = opRoleInfo{IsVanguard: true, IsFlagBearer: op == "flag"}
+			sd.v.Events = append(sd.v.Events, Event{Kind: "deploy", Who: op, T: 1})
+		}
+	}
+	sd.v.Events = append(sd.v.Events, Event{Kind: "death", Who: "dead", T: 10}, Event{Kind: "retreat", Who: "gone", T: 20},
+		Event{Kind: "deploy", Who: "dead", T: 114}, Event{Kind: "death", Who: "flag", T: 120})
+	p := planFromState("test", sd.state, nil)
+	p.Retreats = []core.RetreatOrder{{Operator: "scheduled", Time: 114.5}}
+	sd.plan = &p
+	base := []CandidateRow{{Operator: "blocked", Position: [2]int{9, 0}}}
+	got := buildRejectedDeployRepairCandidates(&Stage{}, sd, base, nil, nil, roles, nil)
+	if len(got) != 2 || len(p.Retreats) != 1 {
+		t.Fatalf("unexpected repairs: %+v", got)
+	}
+	for i, op := range []string{"flag", "regular"} {
+		c := got[i]
+		if len(c.plan.Retreats) != 2 || c.plan.Retreats[1] != (core.RetreatOrder{Operator: op, Time: 113.5}) ||
+			c.label != "撤先锋"+op+"腾位部署 blocked" || c.plan.Deploys[6].Time != nil || exactOrderSig(c.state) != exactOrderSig(sd.state) {
+			t.Fatalf("unexpected repair: %+v", c)
+		}
+	}
+}
+
+func TestBuildOneOptDeployLimit(t *testing.T) {
+	sd := scoredState{state: []CandidateRow{{Operator: "lead", Skill: 1}, {Operator: "blocked", Position: [2]int{1, 0}, Skill: 1}},
+		v: &Verdict{DeployRejected: [][3]any{{114.0, "blocked", "部署位已满（同时上限 8）"}}}}
+	alts := map[string][]altSkillChoice{"lead": {{Skill: 2}}, "blocked": {{Skill: 2}}}
+	base := []CandidateRow{{Operator: "blocked", Position: [2]int{2, 0}}}
+	got := buildOneOptLNSCandidates(&Stage{}, sd, base, nil, nil, alts, nil, nil, nil, 2)
+	if len(got) != 2 || got[0].state[0].Skill != 2 || got[1].state[1].Skill != 2 {
+		t.Fatalf("expected normal priority and same-cell skill changes: %+v", got)
+	}
+}
 
 func TestSelectDiverseBeamV5_PreservesVanguardAndSurvival(t *testing.T) {
 	roles := map[string]opRoleInfo{
