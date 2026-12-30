@@ -258,18 +258,16 @@ func deferSealedDeploys(plan core.PlayPlan, v *Verdict, seals []CardSealWindow) 
 			continue
 		}
 		if d.Time == nil {
-			// If this auto-deploy did not land cleanly before the seal started,
-			// defer it until strictly after the seal ends so it never blocks the queue.
+			// Only defer for the specific seal window this auto-deploy actually
+			// collided with (not later post-rebirth CardBoom windows hundreds of seconds later).
 			landT, ok := landedAt[i]
 			collides := false
 			unlockT := 0.0
 			for _, w := range ws {
-				if !ok || landT >= w.Start-0.5 {
+				if (!ok && unlockT == 0) || (ok && landT >= w.Start-0.5 && landT <= w.End+1.5) {
 					collides = true
-					u := math.Ceil((w.End+0.5)*10) / 10
-					if u > unlockT {
-						unlockT = u
-					}
+					unlockT = math.Ceil((w.End+0.5)*10) / 10
+					break
 				}
 			}
 			if collides && unlockT > 0 {

@@ -237,6 +237,7 @@ type rankKey struct {
 	bossLeakChip         float64 //: 单漏致败（0平民损）时对唯一漏怪的削血比例，排在弹幕进度之后
 	negLost              float64 //: 取负的「漏怪扣命」之和
 	bossProgressBucket   int
+	negSealRejects       int //: 取负的因源石封印(CardBoom)撞锁的干员数，零撞锁严格优于撞锁
 	damage               float64
 }
 
@@ -283,6 +284,9 @@ func (a rankKey) better(b rankKey) bool {
 	}
 	if a.escort.survivors != b.escort.survivors {
 		return a.escort.survivors > b.escort.survivors
+	}
+	if a.negSealRejects != b.negSealRejects {
+		return a.negSealRejects > b.negSealRejects
 	}
 	return cmp.Compare(a.damage, b.damage) > 0
 }
@@ -383,6 +387,14 @@ func rankOf(v *Verdict) rankKey {
 	if !v.Won && len(v.CivilianLosses) == 0 && (v.Leaks == 0 || (v.Leaks <= 1 && v.Elapsed >= 300)) {
 		bucket = int(math.Floor(v.bossNetProgress() * 200))
 	}
+	sealRejectOps := map[string]bool{}
+	for _, r := range v.DeployRejected {
+		if reason, _ := r[2].(string); strings.Contains(reason, "源石封印") {
+			if opName, _ := r[1].(string); opName != "" {
+				sealRejectOps[opName] = true
+			}
+		}
+	}
 	return rankKey{
 		negDeaths:            -v.OperatorDeaths,
 		escort:               barrageProgress(v),
@@ -394,6 +406,7 @@ func rankOf(v *Verdict) rankKey {
 		leakProgress:         singleLeakProgress(v),
 		bossLeakChip:         bossLeakChip(v),
 		bossProgressBucket:   bucket,
+		negSealRejects:       -len(sealRejectOps),
 		damage:               v.DamageDealt,
 	}
 }
