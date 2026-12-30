@@ -745,6 +745,8 @@ func legLength(pts [][2]float64) float64 {
 }
 
 type operator struct {
+	// Separate ownership keeps ordinary stun timers intact on cocoon death.
+	cocoon      *enemy
 	spec        OperatorSpec
 	attackClock timing.Accumulator
 	shieldClock timing.Accumulator
@@ -1460,7 +1462,7 @@ func (o *operator) effectiveBlockLimit() int {
 
 // canBlock 对应 `OperatorUnit.can_block`：飞行单位挡不住，阻挡位满也挡不住。
 func (o *operator) canBlock(e *enemy) bool {
-	if e.civilian || e.spec.IsFlying || e.isDowned() || e.isLevitated() || o.dozeTimer > 0 || o.stunTimer > 0 {
+	if e.civilian || e.spec.IsFlying || e.isDowned() || e.isLevitated() || o.imprisoned() || o.dozeTimer > 0 || o.stunTimer > 0 {
 		return false
 	}
 	limit := o.effectiveBlockLimit()
@@ -1545,6 +1547,14 @@ func runSimContext(cancelCtx context.Context, spec *Spec) (*Verdict, error) {
 	cursor := 0
 	steamWaveStart := -1.0
 	spawns := spec.Spawns
+	bossQueueReleased := false
+	for _, sp := range spawns {
+		if sp.BossWave > 0 {
+			spawns = append([]SpawnSpec(nil), spawns...)
+			sort.SliceStable(spawns, func(i, j int) bool { return spawns[i].BossWave < spawns[j].BossWave })
+			break
+		}
+	}
 	for _, sp := range spawns {
 		if sp.BlackSnakeWave > 0 || sp.AfterSteamWave {
 			spawns = append([]SpawnSpec(nil), spawns...)
@@ -1580,7 +1590,7 @@ func runSimContext(cancelCtx context.Context, spec *Spec) (*Verdict, error) {
 	successfulDeploys := 0
 	// 机制看到的世界：**读**用只读视图，**写**一律走效果请求，由主循环施加
 	// （帧内顺序的权威只有一处）。空机制时这一层不产生任何行为——`Empty()` 直接跳。
-	ctx := &simCtx{spec: spec, objs: &objs, ops: &ops, onField: onField, lastLeft: lastLeft, enemies: &enemies, mechanisms: mechanisms,
+	ctx := &simCtx{life: &life, spec: spec, objs: &objs, ops: &ops, onField: onField, lastLeft: lastLeft, enemies: &enemies, mechanisms: mechanisms,
 		time: &t, frame: &frameNo, verdict: verdict, cost: &cost,
 		//: 召唤物的下标发号从**出怪表之后**开始。见 `simCtx.nextEnemyIndex`。
 		nextEnemyIndex: len(spec.Spawns)}
@@ -2167,6 +2177,9 @@ func runSimContext(cancelCtx context.Context, spec *Spec) (*Verdict, error) {
 				continue
 			}
 			op := findRetreatTarget(onField, objs, ops, r.Operator)
+			if op != nil && op.imprisoned() {
+				continue
+			}
 			if op != nil && op.spec.CharID == iceGoalID {
 				verdict.DeployRejected = append(verdict.DeployRejected, [3]any{t, r.Operator, "冻结保护目标无法手动撤退"})
 				continue
@@ -2232,8 +2245,50 @@ func runSimContext(cancelCtx context.Context, spec *Spec) (*Verdict, error) {
 		}
 
 		// ---- 2. 出怪（1753-1760）
+		if len(ctx.pendingBranch) > 0 {
+			pending := ctx.pendingBranch[:0]
+			for _, child := range ctx.pendingBranch {
+				if ctx.skipBossWave && child.BossWave == ctx.skippedWave {
+					continue
+				}
+				if child.Time <= t+1e-9 {
+					ctx.spawnBossUnit(child, [2]float64{})
+				} else {
+					pending = append(pending, child)
+				}
+			}
+			ctx.pendingBranch = pending
+		}
+		// Release and merge future waves even if the old wave still has
+		// scheduled actions. The cached input spec must remain immutable.
+		if ctx.bossReleased && !bossQueueReleased && cursor < len(spawns) && spawns[len(spawns)-1].BossWave > 0 {
+			bossQueueReleased = true
+			for i := cursor; i < len(spawns); i++ {
+				if spawns[i].BossWave > 0 {
+					spawns[i].Time += ctx.bossRelease
+				}
+			}
+			rest := spawns[cursor:]
+			sort.SliceStable(rest, func(i, j int) bool { return rest[i].Time < rest[j].Time })
+		}
 		for cursor < len(spawns) {
 			sp := spawns[cursor]
+			if ctx.skipBossWave && sp.BossWave == ctx.skippedWave {
+				cursor++
+				continue
+			}
+			if sp.BossWave > 0 {
+				if !ctx.bossReleased {
+					break
+				}
+				if sp.EnemyID == "enemy_1553_lrdead" {
+					// The transition already instantiated this scheduled body.
+					spawnsPlaced++
+					cursor++
+					continue
+				}
+
+			}
 			if sp.AfterSteamWave {
 				if steamWaveStart < 0 {
 					if !steamWaveCleared(enemies) {
@@ -2742,7 +2797,7 @@ func runSimContext(cancelCtx context.Context, spec *Spec) (*Verdict, error) {
 			won = false
 			break
 		}
-		if cursor >= len(spec.Spawns) && !anyActive(enemies) {
+		if cursor >= len(spec.Spawns) && len(ctx.pendingBranch) == 0 && !anyActive(enemies) {
 			won = true
 			break
 		}
@@ -2846,6 +2901,13 @@ func runSimContext(cancelCtx context.Context, spec *Spec) (*Verdict, error) {
 // 每次现取，不能在第一帧把切片头存下来（否则机制看到的是一个冻结的、越用越旧的
 // 列表——这类错只在"敌人变多的那一刻"才现形）。
 type simCtx struct {
+	life          *int
+	pendingBranch []SpawnSpec
+	bossReleased  bool
+	bossRelease   float64
+	skipBossWave  bool
+	skippedWave   int
+
 	enemyProjectiles   ProjectileEngine
 	h11                *h11Battle
 	blackSnakeReleases []float64
@@ -4013,7 +4075,7 @@ func updateBlocking(ops []*operator, enemies []*enemy) {
 		if len(op.blocking) == 0 {
 			continue
 		}
-		if op.stunTimer > 0 || op.dozeTimer > 0 {
+		if op.imprisoned() || op.stunTimer > 0 || op.dozeTimer > 0 {
 			for _, e := range op.blocking {
 				if e != nil && e.blockedBy == op {
 					e.blockedBy = nil
@@ -4058,7 +4120,7 @@ func updateBlocking(ops []*operator, enemies []*enemy) {
 		}
 	}
 	for _, e := range enemies {
-		if b := e.blockedBy; b != nil && (!b.alive() || b.stunTimer > 0 || b.dozeTimer > 0) {
+		if b := e.blockedBy; b != nil && (!b.alive() || b.imprisoned() || b.stunTimer > 0 || b.dozeTimer > 0) {
 			e.blockedBy = nil
 		}
 	}
@@ -4140,7 +4202,7 @@ func operatorsAttackMode(ops []*operator, enemies []*enemy, dt, t float64, spec 
 		if !op.alive() {
 			continue
 		}
-		if op.freezeTimer > 0 || op.dozeTimer > 0 || op.stunTimer > 0 {
+		if op.imprisoned() || op.freezeTimer > 0 || op.dozeTimer > 0 || op.stunTimer > 0 {
 			continue
 		}
 		//: 逻各斯技能二「提喻」：攻击**改为**锁定一个目标的周期性法术伤害，
@@ -6030,7 +6092,7 @@ func enemyTarget(e *enemy, ops []*operator, ranged bool) *operator {
 	var picked *operator
 	bestTaunt := math.Inf(-1)
 	for _, op := range ops {
-		if !op.alive() || op.dozeTimer > 0 {
+		if !op.alive() || op.imprisoned() || op.dozeTimer > 0 {
 			continue
 		}
 		if op.blockCamo != nil {
@@ -6134,6 +6196,9 @@ func resolve(enemies []*enemy, cost *float64, life *int, t float64,
 			dispatchActivityOnEnemyDeath(e, e.sim, life, t)
 		}
 		if e.hp > 0 && !e.leaked && !e.offMap && e.reachedEnd() {
+			if e.act56 != nil && witchRouteEnd(e) {
+				continue
+			}
 			e.leaked = true
 			e.leakTime = t
 			closeWindow(e, t, verdict)
@@ -6230,6 +6295,11 @@ func (e *enemy) isNonPrimaryExempt() bool { return e.spec.NotCountInTotal && e.s
 // 只有用时等于时间上限**（这一局根本收不了场），而 Go 的判决里此前
 // 连"场上还剩谁"都不报，只能看到一个 +80 秒然后去猜。
 func (e *enemy) cannotClear() bool {
+	// Temporary boss immunity on a stationary route must not end the battle.
+	switch e.spec.EnemyID {
+	case "enemy_1593_musnake", "enemy_1553_lrdead_2", "enemy_1554_lrtsia", "enemy_1572_folchr", "enemy_1595_agbmes", "enemy_1599_dctwch":
+		return false
+	}
 	if e.isNonPrimaryExempt() {
 		return true
 	}
@@ -6434,6 +6504,9 @@ func (e *enemy) takeTyped(amount float64, dmgType string, src *operator, ignores
 	amount = dispatchActivityFilterEnemyDamageTyped(e, amount, dmgType, src)
 	amount = dispatchActivityFilterEnemyDamage(e, amount, src)
 	amount = act55InterceptLethal(e, amount)
+	if e.act56 != nil && amount >= e.hp && e.hp > 0 && startWitchRebirth(e) {
+		return 0
+	}
 	dealt := math.Min(e.hp, math.Max(0, amount))
 	if dealt > 0 && dealt == e.hp && (e.juWound != nil || src != nil && src.spec.CharID == juCharID) {
 		dealt = juLethal(e, src, dealt)
@@ -6897,6 +6970,9 @@ func (o *operator) takeWithMeta(amount float64, dmgType string, srcOp *operator,
 }
 
 func (o *operator) takeHit(amount float64, dmgType string, srcOp *operator, fromSkillSlot int, attacker *enemy, hostile bool) float64 {
+	if o.imprisoned() {
+		return 0
+	}
 	dmgType = canonicalDamageType(dmgType)
 	if o.dozeTimer > 0 {
 		return 0
@@ -7069,7 +7145,7 @@ func (o *operator) hurt(dealt float64) {
 }
 
 func (o *operator) hurtWithMeta(dealt float64, dmgType string, srcOp *operator, fromSkillSlot int) {
-	if dealt <= 0 {
+	if o.imprisoned() || dealt <= 0 {
 		return
 	}
 	if sakikoTryPreventFatalDamage(o, dealt) {
@@ -7223,6 +7299,11 @@ func (o *operator) hurtWithMeta(dealt float64, dmgType string, srcOp *operator, 
 	if o.spec.CharID == tanyaCharID && dmgType != "LIFE_LOSS" && o.hp < hpBefore {
 		tanyaAfterHPLoss(o)
 	}
+	o.finishDeath()
+}
+
+// Forced deaths bypass damage prevention but still need the same exit hooks.
+func (o *operator) finishDeath() {
 	if !o.alive() && !o.retreated && !o.deathLogged && o.sim != nil {
 		if o.spec.CharID == wangCharID && o.wangState != nil {
 			o.wangState.CleanupOnExit()
@@ -7238,9 +7319,12 @@ func (o *operator) hurtWithMeta(dealt float64, dmgType string, srcOp *operator, 
 		o.runExitCleanup(tm, o.sim.verdict)
 		dispatchActivityOperatorExit(o, "death", o.sim, tm)
 		o.deathLogged = true
+		if o.sim.verdict == nil {
+			return
+		}
 		// 措辞照原版日志那一行：`阵亡（承受 N 伤害）`。
 		o.sim.verdict.Events = append(o.sim.verdict.Events, Event{
-			T: *o.sim.time, Kind: "death",
+			T: tm, Kind: "death",
 			Who: fmt.Sprintf("%s（承受 %.0f 伤害）", o.spec.Name, o.damageTaken)})
 	}
 }

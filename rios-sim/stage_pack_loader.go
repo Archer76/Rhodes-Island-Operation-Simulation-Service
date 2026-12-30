@@ -372,7 +372,59 @@ func LoadStageFromPack(packPath string, stageID string, difficulty string, enemy
 		spec.Spawns = append(spec.Spawns, sp)
 	}
 
+	hydratePackedBossData(spec, difficulty)
 	return spec, nil
+}
+
+// Older SQLite packs omit extraRoutes, branches and some skill rows. Retain
+// their combat stats and rune overrides, filling only the missing boss data
+// from the same stage. If unavailable, bossMechanismGaps blocks simulation.
+func hydratePackedBossData(spec *Spec, difficulty string) {
+	needed := false
+	for i := range spec.Spawns {
+		switch spec.Spawns[i].EnemyID {
+		case "enemy_1553_lrdead_2", "enemy_1554_lrtsia", "enemy_1572_folchr", "enemy_1591_mutwin", "enemy_1595_agbmes", act56EnemyDctwch:
+			needed = true
+		}
+	}
+	if !needed {
+		return
+	}
+	out, err := BuildSpecFull(spec.Stage, "", BuildSpecQuery{Difficulty: difficulty})
+	if err != nil {
+		return
+	}
+	for _, key := range []string{act1MainID, act3MainID, act4MainID, act53ID} {
+		if raw := out.Spec.MechConfig[key]; len(raw) > 0 {
+			spec.MechConfig[key] = raw
+		}
+	}
+	type spawnKey struct {
+		id   string
+		time float64
+	}
+	byKey := map[spawnKey][]int{}
+	for i := range spec.Spawns {
+		sp := &spec.Spawns[i]
+		key := spawnKey{sp.EnemyID, sp.Time}
+		byKey[key] = append(byKey[key], i)
+	}
+	for _, row := range out.Spec.Spawns {
+		id, _ := row["enemy_id"].(string)
+		tm, _ := row["time"].(float64)
+		key := spawnKey{id, tm}
+		indices := byKey[key]
+		if len(indices) == 0 {
+			continue
+		}
+		sp := &spec.Spawns[indices[0]]
+		byKey[key] = indices[1:]
+		sp.BossWave, _ = row["boss_wave"].(int)
+		if branches, ok := row["boss_branches"].(map[string][]SpawnSpec); ok {
+			sp.BossBranches = branches
+			sp.RawSources, _ = row["raw_sources"].([]EnemyRawSource)
+		}
+	}
 }
 
 // LoadStageObjectFromPack 从活动关卡包还原标准 *Stage 结构体，供 TUI load/solve 与几何剪枝使用

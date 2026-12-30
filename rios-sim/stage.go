@@ -94,6 +94,7 @@ type EnemySpawn struct {
 
 // BranchAction 是支线里的一条出怪动作。
 type BranchAction struct {
+	phase      int     // retain branch cast boundaries without changing the public stage JSON
 	EnemyKey   string  `json:"enemy_key"`
 	RouteIndex int     `json:"route_index"`
 	Count      int     `json:"count"`
@@ -706,7 +707,7 @@ func parseBranches(raw json.RawMessage) (map[string][]BranchAction, error) {
 	}
 	for name, blk := range blks {
 		acts := []BranchAction{}
-		for _, ph := range blk.Phases {
+		for phase, ph := range blk.Phases {
 			for _, a := range ph.Actions {
 				if strings.ToUpper(actionTypeOf(a.ActionType)) != "SPAWN" {
 					continue
@@ -723,7 +724,7 @@ func parseBranches(raw json.RawMessage) (map[string][]BranchAction, error) {
 				if a.Interval != nil {
 					iv = *a.Interval
 				}
-				acts = append(acts, BranchAction{
+				acts = append(acts, BranchAction{phase: phase,
 					EnemyKey: a.Key, RouteIndex: ri, Count: a.count(),
 					Interval: iv, PreDelay: a.PreDelay,
 				})

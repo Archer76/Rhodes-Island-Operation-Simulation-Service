@@ -20,6 +20,7 @@ func init() {
 }
 
 type act53MechConfig struct {
+	Width          int      `json:"width,omitempty"`
 	Enabled        bool     `json:"enabled"`
 	MailboxCell    *[2]int  `json:"mailbox_cell,omitempty"`
 	MailboxMaxSP   int      `json:"mailbox_max_sp,omitempty"`
@@ -37,10 +38,10 @@ func buildAct53MechSpec(st *Stage, raw map[string]json.RawMessage, difficulty st
 		return nil
 	}
 	isAct53 := strings.HasPrefix(strings.ToLower(st.Code), "to-") || strings.Contains(strings.ToLower(st.LevelID), "act53side")
-	if !isAct53 {
+	if !isAct53 && !stageHasBoss(st, "enemy_1595_agbmes") {
 		return nil
 	}
-	cfg := act53MechConfig{
+	cfg := act53MechConfig{Width: st.Map.Width,
 		Enabled:       true,
 		MailboxMaxSP:  3,
 		MailboxLevel:  1,
@@ -110,6 +111,8 @@ func buildAct53MechSpec(st *Stage, raw map[string]json.RawMessage, difficulty st
 }
 
 type act53CtxState struct {
+	Width          int
+	Bombs          []pilotBomb
 	Enabled        bool
 	MailboxCell    *[2]int
 	MailboxSP      int
@@ -127,6 +130,9 @@ type act53CtxState struct {
 }
 
 type act53EnemyState struct {
+	*pilotState
+	Pulled      bool
+	PlaneTimer  float64
 	BaseKind    string
 	IsVar2      bool
 	MaskBroken  bool    // agporc 面具是否已碎
@@ -170,7 +176,7 @@ func (act53BattleHook) OnBattleStart(ctx *simCtx, spec *Spec) {
 	if cfg.PackDamageCnt <= 0 {
 		cfg.PackDamageCnt = 5
 	}
-	setCtxActState(ctx, act53ID, &act53CtxState{
+	setCtxActState(ctx, act53ID, &act53CtxState{Width: cfg.Width,
 		Enabled:        true,
 		MailboxCell:    cfg.MailboxCell,
 		MailboxMaxSP:   cfg.MailboxMaxSP,
@@ -216,6 +222,13 @@ func (act53BattleHook) OnEnemyInit(e *enemy) {
 	case "enemy_1595_agbmes":
 		st.IsBoss = true
 		st.BossPhase = 1
+		st.initPilot(e)
+	case "enemy_1597_agbbms":
+		setBossImmunity(e, true)
+		e.spec.Unblockable = true
+		e.spec.SkillAtkNoNormal = true
+		e.spec.NotCountInTotal = true
+		e.spec.LifeCost = 0
 	}
 	setEnemyActState(e, act53ID, st)
 }
@@ -248,8 +261,8 @@ func (act53BattleHook) EnemyStatDeltas(e *enemy) (atkD, defD, resD, weightD floa
 			weightD += cs.ActrWeightAdd
 		case "enemy_1595_agbmes":
 			if st.CarryStacks > 0 {
-				defD += float64(st.CarryStacks) * 100
-				resD += float64(st.CarryStacks) * 3.0
+				defD += float64(st.CarryStacks) * st.stackDef
+				resD += float64(st.CarryStacks) * st.stackRes
 			}
 		}
 	}
@@ -282,7 +295,7 @@ func (act53BattleHook) EnemyMoveSpeedMul(e *enemy) float64 {
 	if !ok {
 		return 1.0
 	}
-	if st.BallStunRem > 0 || st.BossReborn {
+	if st.BallStunRem > 0 || st.BossReborn || st.IsBoss && (st.mode == pilotRecovery || st.mode == pilotParalysis || st.swallow > 0) {
 		return 0.0
 	}
 	if st.BaseKind == "enemy_10228_agball" && st.BallBuffed {
@@ -372,12 +385,30 @@ func (act53BattleHook) FilterEnemyDamage(e *enemy, amount float64, src *operator
 		}
 		return 0
 	case "enemy_1595_agbmes":
+		if st.mode == pilotRecovery {
+			return 0
+		}
+		if st.mode == pilotHover && amount >= e.hp {
+			if st.BossPhase == 2 {
+				return math.Max(0, e.hp-1)
+			}
+			if st.landing <= 0 {
+				st.landing = 1
+				setBossImmunity(e, true)
+				return 0
+			}
+		}
 		if st.BossPhase == 1 && amount >= e.hp {
 			st.BossPhase = 2
 			st.BossReborn = true
-			st.RebornRem = 10.7
+			e.spec.IsFlying = false
+			st.landing = 0
+			st.RebornRem = st.rebirth
+			st.stopPull(e)
+			e.spec.SkillAtkNoNormal = true
+			e.spec.Unblockable = true
 			e.hp = 1
-			e.invincible = true
+			setBossImmunity(e, true)
 			releaseEnemyBlock(e)
 			return 0
 		}
@@ -390,6 +421,7 @@ func (act53BattleHook) TickEnemies(ctx *simCtx, dt, t float64) {
 	if !ok || !cs.Enabled || ctx.enemies == nil {
 		return
 	}
+	cs.tickBombs(ctx, t)
 	for _, e := range *ctx.enemies {
 		if e == nil || !e.alive() || e.leaked || e.offMap {
 			continue
@@ -401,14 +433,16 @@ func (act53BattleHook) TickEnemies(ctx *simCtx, dt, t float64) {
 		if st.BallStunRem > 0 {
 			st.BallStunRem = math.Max(0, st.BallStunRem-dt)
 		}
-		if st.BossReborn {
-			st.RebornRem -= dt
-			if st.RebornRem <= 0 {
-				st.BossReborn = false
-				e.invincible = false
-				e.hp = e.spec.HP
-			}
+		if st.IsBoss {
+			st.tickPilot(ctx, cs, e, dt, t)
 			continue
+		}
+		if st.BaseKind == "enemy_1597_agbbms" && e.legIndex < len(e.spec.Legs) && e.spec.Legs[e.legIndex].Kind == "walk" {
+			st.PlaneTimer -= dt
+			if st.PlaneTimer <= 1e-9 {
+				st.PlaneTimer += 0.1
+				cs.Bombs = append(cs.Bombs, pilotBomb{e.position, t + 0.8, e.atk()})
+			}
 		}
 		// 惊喜信件 5s 倒计时爆炸
 		if st.BaseKind == "enemy_10227_agbomb" || st.BaseKind == "enemy_1596_agbmal" {
@@ -480,4 +514,274 @@ func (act53BattleHook) TickEnemies(ctx *simCtx, dt, t float64) {
 			}
 		}
 	}
+}
+
+type pilotMode uint8
+
+const (
+	pilotGround pilotMode = iota
+	pilotHover
+	pilotParalysis
+	pilotRecovery
+)
+
+type pilotBomb struct {
+	pos     [2]float64
+	at, atk float64
+}
+type pilotState struct {
+	mode                                          pilotMode
+	rebirth, ratio, stackDef, stackRes            float64
+	flight, blocked, landing, paralysis, recovery float64
+	flyTimer, swallowTimer, bombardTimer          float64
+	swallow, check, bombTimer                     float64
+	dropHits                                      int
+	nums                                          map[string]float64
+	skills                                        map[string]act56SkillSpec
+}
+
+func (st *act53EnemyState) initPilot(e *enemy) {
+	nums, _ := parseAct56TalentBBFromRaw(e.spec.RawSources)
+	skills := parseAct56SkillsFromRaw(e.spec.RawSources)
+	for k, v := range map[string][2]float64{"T0Fly": {40, 30}, "T1Fly": {40, 20}, "T0Swallow": {60, 40}, "T1Swallow": {0, 99999}, "T1Bombard": {20, 15}} {
+		if _, ok := skills[k]; !ok {
+			skills[k] = act56SkillSpec{InitCooldown: v[0], Cooldown: v[1]}
+		}
+	}
+	st.pilotState = &pilotState{
+		nums:         nums,
+		skills:       skills,
+		rebirth:      bossNum(nums, "Reborn.duration", 1.87),
+		ratio:        bossNum(nums, "Reborn.hp_ratio", 0.01),
+		stackDef:     bossNum(nums, "AgpackCarry.def", 100),
+		stackRes:     bossNum(nums, "AgpackCarry.magic_resistance", 3),
+		flyTimer:     skills["T0Fly"].InitCooldown,
+		swallowTimer: skills["T0Swallow"].InitCooldown}
+	st.CarryStacks = int(nums["AgpackCarry.init_agpack_num"])
+}
+func (cs *act53CtxState) tickBombs(ctx *simCtx, t float64) {
+	remaining := cs.Bombs[:0]
+	for _, b := range cs.Bombs {
+		if b.at > t+1e-9 {
+			remaining = append(remaining, b)
+			continue
+		}
+		if ctx.ops == nil {
+			continue
+		}
+		for _, op := range *ctx.ops {
+			if op != nil && op.alive() && math.Hypot(op.cell[0]-b.pos[0], op.cell[1]-b.pos[1]) <= 0.45 {
+				op.takeWithMeta(resolveDamage(b.atk, "PHYSICAL", 1, op.defense(), op.res(), op.dodgeVs("PHYSICAL")), "PHYSICAL", nil, 0)
+			}
+		}
+	}
+	cs.Bombs = remaining
+}
+
+func (st *act53EnemyState) bombard(ctx *simCtx, cs *act53CtxState, e *enemy, n int) {
+	planes := e.spec.BossBranches["enemy_1597_agbbms"]
+	if ctx.ops == nil || len(planes) == 0 || cs.Width < 2 {
+		return
+	}
+	now := 0.0
+	if ctx.time != nil {
+		now = *ctx.time
+	}
+	for _, op := range chapterTargets(e, *ctx.ops, math.Inf(1), now) {
+		if n <= 0 {
+			break
+		}
+		n--
+		start, end := [2]float64{0, op.cell[1]}, [2]float64{float64(cs.Width - 1), op.cell[1]}
+		plane := planes[0]
+		plane.Legs = []LegSpec{{Kind: "wait", Seconds: 5}, {Kind: "walk", Points: [][2]float64{start, end}, Length: end[0]}}
+		ctx.spawnBossUnit(plane, start)
+	}
+}
+
+func (st *act53EnemyState) stopPull(e *enemy) {
+	if st.swallow <= 0 {
+		return
+	}
+	st.swallow = 0
+	for _, letter := range *e.sim.enemies {
+		if ls, ok := getEnemyActState[act53EnemyState](letter, act53ID); ok && ls.Pulled {
+			ls.Pulled = false
+			if letter.alive() {
+				setRoute(letter, [][2]float64{letter.position})
+			}
+		}
+	}
+}
+
+func (st *act53EnemyState) pull(e *enemy, dt float64) {
+	st.check -= dt
+	if st.check <= 1e-9 {
+		st.check = 0.3
+		for _, letter := range *e.sim.enemies {
+			ls, ok := getEnemyActState[act53EnemyState](letter, act53ID)
+			if !ok || !letter.alive() || letter.offMap || letter.leaked {
+				continue
+			}
+			switch ls.BaseKind {
+			case "enemy_10231_agpack", "enemy_10227_agbomb", "enemy_1596_agbmal":
+			default:
+				continue
+			}
+			if bossCell(letter.position) == bossCell(e.position) {
+				if ls.BaseKind == "enemy_10231_agpack" {
+					st.CarryStacks++
+				}
+				letter.hp = 0
+				releaseEnemyBlock(letter)
+			} else if !ls.Pulled {
+				ls.Pulled = true
+				setRoute(letter, [][2]float64{letter.position, e.position})
+				// Hold at the destination until the next 0.3 s consumption check.
+				letter.spec.Legs = append(letter.spec.Legs, LegSpec{Kind: "static"})
+			}
+		}
+	}
+	if st.swallow <= dt+1e-9 {
+		st.stopPull(e)
+		e.spec.SkillAtkNoNormal = false
+	} else {
+		st.swallow -= dt
+	}
+}
+
+func (st *act53EnemyState) tickPilot(ctx *simCtx, cs *act53CtxState, e *enemy, dt, t float64) {
+	if st.BossReborn {
+		st.RebornRem -= dt
+		if st.RebornRem <= 1e-9 {
+			st.BossReborn = false
+			st.mode = pilotRecovery
+			st.recovery = 0
+			e.hp = math.Max(1, e.spec.HP*st.ratio)
+			ctx.releaseBossWave(t)
+			ctx.summonBranch(e, "agbmes_branch", t)
+			st.bombard(ctx, cs, e, 3)
+			st.bombardTimer = st.skills["T1Bombard"].InitCooldown
+			st.flyTimer = st.skills["T1Fly"].InitCooldown
+			st.swallowTimer = st.skills["T1Swallow"].InitCooldown
+		}
+		return
+	}
+	prefix, hover, down := "T0", "T0M1", "T0M2"
+	if st.BossPhase == 2 {
+		prefix, hover, down = "T1", "T1M5", "T1M6"
+		st.bombardTimer -= dt
+		if st.bombardTimer <= 1e-9 && (st.mode == pilotGround || st.mode == pilotRecovery) {
+			sk := st.skills["T1Bombard"]
+			st.bombard(ctx, cs, e, int(bossNum(sk.Nums, "max_target", 1)))
+			st.bombardTimer = sk.Cooldown
+		}
+	}
+	switch st.mode {
+	case pilotRecovery:
+		duration := bossNum(st.nums, "M3Passive.m3_revive_duration", 10)
+		st.recovery += dt
+		e.hp = math.Min(e.spec.HP, e.spec.HP*(st.ratio+math.Min(duration, st.recovery)*bossNum(st.nums, "M3Passive.hp_recovery_per_sec_by_max_hp_ratio", 0.1)))
+		if st.recovery >= duration+0.7-1e-9 {
+			st.mode = pilotGround
+			setBossImmunity(e, false)
+			e.spec.Unblockable = false
+			e.spec.SkillAtkNoNormal = false
+		}
+	case pilotGround:
+		st.flyTimer -= dt
+		st.swallowTimer -= dt
+		if st.swallow > 0 {
+			st.pull(e, dt)
+			return
+		}
+		if st.flyTimer <= 1e-9 {
+			st.mode = pilotHover
+			st.flight = bossNum(st.nums, hover+"Land.fly_duration", 30)
+			st.blocked = 0
+			st.bombTimer = bossNum(st.nums, hover+"Bomb.interval", 2)
+			st.flyTimer = st.skills[prefix+"Fly"].Cooldown
+			releaseEnemyBlock(e)
+			e.spec.IsFlying = true
+			e.spec.Unblockable = true
+			e.spec.SkillAtkNoNormal = true
+		} else if st.swallowTimer <= 1e-9 {
+			sk := st.skills[prefix+"Swallow"]
+			st.swallowTimer = sk.Cooldown
+			st.swallow = bossNum(sk.Nums, "anim_duration", 10)
+			st.check = 0
+			e.spec.SkillAtkNoNormal = true
+			st.pull(e, dt)
+		}
+	case pilotHover:
+		if st.landing > 0 {
+			st.landing -= dt
+			if st.landing <= 1e-9 {
+				st.landing = 0
+				st.mode = pilotParalysis
+				st.dropHits = 0
+				st.paralysis = bossNum(st.nums, down+"Recover.paralysis_duration", 8) + 0.7
+				setBossImmunity(e, false)
+				e.spec.IsFlying = false
+				e.spec.Unblockable = false
+				releaseEnemyBlock(e)
+			}
+			return
+		}
+		st.flight -= dt
+		st.bombTimer -= dt
+		if st.bombTimer <= 1e-9 {
+			st.bombTimer += bossNum(st.nums, hover+"Bomb.interval", 2)
+			cs.Bombs = append(cs.Bombs, pilotBomb{e.position, t + 1, e.atk() * bossNum(st.nums, hover+"Bomb.atk_scale", 1)})
+		}
+		if e.blockedBy != nil {
+			st.blocked += dt
+		} else {
+			st.blocked = 0
+		}
+		if st.flight <= 1e-9 || st.blocked >= bossNum(st.nums, hover+"Land.block_duration", 15) {
+			st.landing = 1
+		}
+	case pilotParalysis:
+		st.paralysis -= dt
+		if st.paralysis <= 1e-9 {
+			st.mode = pilotGround
+			e.spec.SkillAtkNoNormal = false
+		}
+	}
+}
+
+// The typed hook observes only damage that survived all mitigation.
+func (act53BattleHook) FilterEnemyDamageTyped(e *enemy, amount float64, dmgType string, src *operator) float64 {
+	return amount
+}
+
+func (act53BattleHook) OnEnemyDamagedTyped(e *enemy, dealt float64, dmgType string, src *operator, t float64) {
+	st, ok := getEnemyActState[act53EnemyState](e, act53ID)
+	if !ok || !st.IsBoss || st.mode != pilotParalysis || dealt <= 0 || src == nil {
+		return
+	}
+	st.dropHits++
+	key := "T0M2DropAgpack.each_attack_cnt"
+	if st.BossPhase == 2 {
+		key = "T1M6DropAgpack.each_attack_cnt"
+	}
+	if st.dropHits < int(bossNum(st.nums, key, 5)) {
+		return
+	}
+	st.dropHits = 0
+	if st.CarryStacks <= 0 {
+		return
+	}
+	st.CarryStacks--
+	rng := src.ensureProbRNG()
+	cell := bossCell(e.position)
+	pos := [2]float64{float64(cell[0]) + 2*rng.float() - 1, float64(cell[1]) + 2*rng.float() - 1}
+	sp := SpawnSpec{EnemyID: "enemy_10231_agpack", HP: 1000, MoveSpeed: 0.8, IsFlying: true, NotCountInTotal: true}
+	if templates := e.spec.BossBranches["agbmes_branch"]; len(templates) > 0 {
+		sp = templates[0]
+		sp.Legs = nil
+	}
+	child := e.sim.spawnBossUnit(sp, pos)
+	child.invincibleUntil = t + 1
 }

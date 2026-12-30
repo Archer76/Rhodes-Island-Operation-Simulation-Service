@@ -9,7 +9,7 @@ import (
 // enemy_act3mainss.go 实现主线第十六章「反常光谱」(act3mainss) 完整活动机制：
 // - 高危污染 (`tile_pollution_roadf` + `trap_271_fowstn` x-2 + `folchr` 光环): 禁部署 + 污染格敌人隐匿/迷彩，可被 `enemy_3010_mcreep` 周围 3x3 驱散 3s（未被恐惧时）
 // - 狂躁异质裂兽 (`enemy_1571_mirbst`): 易伤标记(+100%受该怪伤害 20s) / P1 2连击 + 20%锁血 + 狂暴(+200攻速/50%物法减伤) / <=50%血或120s触发10s保留血量转P2 / P2 3目标 + 60s狂暴(+100%攻/60%物法减伤) + ThrowStone(cd=20/init=10, 150%物伤+10s晕眩)
-// - 圣愚 (`enemy_1572_folchr`): 不可阻挡 + 扩散污染 + 【国度】干员-70攻速 / P1 攻击+1SP / RangeAttack(cd=20/init=10, 50%法伤半径1.7+恐惧mcreep) / PowerAttack(3SP, 200%法伤+造国度/已在国度直接处决) / P1->P2(1.8s无敌重生+处决在场干员且再部署时间-80%) / P2 BAT+4.0s + 5连击70%法伤 + 每失20%HP施放M2AOE(150%法伤半径1.7)
+// - 圣愚 (`enemy_1572_folchr`): 不可阻挡 + 扩散污染 + 【国度】干员-70攻速 / P1 攻击+1SP / RangeAttack(cd=20/init=10, 50%法伤半径1.7+恐惧mcreep) / PowerAttack(3SP, 200%法伤+造国度/已在国度直接处决) / P1->P2(1s无敌重生+处决在场干员且再部署时间-80%) / P2 BAT+4.0s + 5连击70%法伤 + 每失20%HP施放M2AOE(150%法伤半径1.7)
 
 const act3MainID = "act3mainss"
 
@@ -34,7 +34,7 @@ func buildAct3MainMechSpec(st *Stage, raw map[string]json.RawMessage, difficulty
 	code := strings.ToLower(st.Code)
 	matched := strings.Contains(lid, "16-") || strings.Contains(lid, "main_16") || strings.Contains(lid, "hard_16") ||
 		strings.HasPrefix(code, "16-") || strings.HasPrefix(code, "h16-")
-	if !matched {
+	if !matched && !stageHasBoss(st, "enemy_1572_folchr") {
 		return nil
 	}
 	cfg := act3MainMechConfig{
@@ -92,7 +92,11 @@ func (cs *act3MainCtxState) isCellPolluted(cell [2]int, t float64) bool {
 }
 
 type act3MainEnemyState struct {
-	Kind string // "mirbst" | "folchr" | "mcreep" | "normal"
+	FearCasts                      int
+	SwitchAfter, FearTimer, FearCD float64
+	RouteBranch, FearBranch        string
+	Switched                       bool
+	Kind                           string // "mirbst" | "folchr" | "mcreep" | "normal"
 
 	// 污染隐匿追踪（避免覆盖敌人自身隐匿）
 	PolluteStealthApplied bool
@@ -182,12 +186,31 @@ func (act3MainBattleHook) OnEnemyInit(e *enemy) {
 		})
 	case strings.HasPrefix(id, "enemy_1572_folchr"):
 		e.spec.Unblockable = true
+		nums, strs := parseAct56TalentBBFromRaw(e.spec.RawSources)
+		fear, ok := parseAct56SkillsFromRaw(e.spec.RawSources)["SummonFearpj"]
+		if !ok {
+			fear.InitCooldown = 15
+			fear.Cooldown = 30
+		}
+		route, branch := strs["M1Passive.branch_id"], fear.Strs["branch_id"]
+		if route == "" {
+			route = "folchr_m2_route"
+		}
+		if branch == "" {
+			branch = "folchr_fearpj_route"
+		}
 		baseInt := e.spec.Interval
 		if baseInt <= 0 {
 			baseInt = 4.0
 		}
 		setEnemyActState(e, act3MainID, &act3MainEnemyState{
 			Kind:           "folchr",
+			SwitchAfter:    bossNum(nums, "M1Passive.interval", 0.99),
+			RebornRem:      bossNum(nums, "M1Passive.m1_revive_duration", 1),
+			RouteBranch:    route,
+			FearBranch:     branch,
+			FearTimer:      fear.InitCooldown,
+			FearCD:         fear.Cooldown,
 			Phase:          1,
 			BaseInterval:   baseInt,
 			RangeAtkCD:     20.0,
@@ -439,13 +462,29 @@ func (act3MainBattleHook) FilterEnemyDamage(e *enemy, amount float64, src *opera
 	if !ok || st.Kind != "folchr" {
 		return amount
 	}
-	// P1->P2 转阶段：1.8s 无敌重生 + 处决在场干员（再部署冷却 -80%）
+	// P1->P2 转阶段：1s 无敌重生 + 处决在场干员（再部署冷却 -80%）
 	if st.Phase == 1 {
 		st.Phase = 2
 		st.Reborning = true
-		st.RebornRem = 1.8
+		now := 0.0
+		if e.sim.time != nil {
+			now = *e.sim.time
+		}
+		e.sim.releaseBossWave(now)
+		if e.sim.enemies != nil {
+			for _, other := range *e.sim.enemies {
+				if other == nil || other == e || !other.alive() || other.leaked || other.offMap || strings.EqualFold(other.spec.LevelType, "BOSS") || strings.EqualFold(other.spec.LevelType, "LEADER") {
+					continue
+				}
+				other.hp = 0
+				other.rebornLeft = 0
+				other.rebornAt = -1
+				other.lastHitBy = nil
+				releaseEnemyBlock(other)
+			}
+		}
 		e.hp = 1
-		e.invincible = true
+		setBossImmunity(e, true)
 		releaseEnemyBlock(e)
 		if e.sim != nil && e.sim.ops != nil {
 			cs, hasCs := getCtxActState[act3MainCtxState](e.sim, act3MainID)
@@ -459,7 +498,8 @@ func (act3MainBattleHook) FilterEnemyDamage(e *enemy, amount float64, src *opera
 					}
 					u.spec.RedeployTime = cs.SavedRedeploy[u.spec.CharID] * 0.20
 				}
-				u.takeWithMeta(u.hp+999999, "TRUE", nil, 0)
+				u.hp = 0
+				u.finishDeath()
 			}
 		}
 		return 0
@@ -629,14 +669,34 @@ func (act3MainBattleHook) TickEnemies(ctx *simCtx, dt, t float64) {
 
 		case "folchr":
 			if st.Reborning {
+				st.SwitchAfter -= dt
+				if !st.Switched && st.SwitchAfter <= 1e-9 {
+					st.Switched = true
+					if routes := e.spec.BossBranches[st.RouteBranch]; len(routes) > 0 {
+						switchBossRoute(e, routes[0])
+						for y := 0; y < 8; y++ {
+							for x := 15; x < 30; x++ {
+								cs.BasePolluted[[2]int{x, y}] = true
+							}
+						}
+					}
+				}
 				st.RebornRem -= dt
-				if st.RebornRem <= 0 {
+				if st.RebornRem <= 1e-9 {
 					st.Reborning = false
-					e.invincible = false
+					setBossImmunity(e, false)
 					e.hp = e.spec.HP
 					e.spec.Interval = st.BaseInterval + 4.0
 				}
 				continue
+			}
+			if st.Phase == 2 {
+				st.FearTimer -= dt
+				if st.FearTimer <= 1e-9 {
+					ctx.summonBranchPhase(e, st.FearBranch, st.FearCasts, t)
+					st.FearCasts++
+					st.FearTimer += st.FearCD
+				}
 			}
 			if st.Phase == 1 {
 				st.RangeAtkRem -= dt

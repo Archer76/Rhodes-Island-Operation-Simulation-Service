@@ -807,7 +807,7 @@ func HasEffectiveCamouflage(op *operator, state *MechBlockCamoState) bool {
 //     anti-stealth; selAura / selCell / selMidpoint bypass camouflage.
 //  3. Logs SEL trace via TraceSelection when selection is blocked or forced.
 func CanEnemySelectOperator(e *enemy, op *operator, kind selectorKind, state *MechBlockCamoState, t float64) bool {
-	if op == nil || !op.alive() || op.dozeTimer > 0 {
+	if op == nil || !op.alive() || op.imprisoned() || op.dozeTimer > 0 {
 		return false
 	}
 	who := "enemy"

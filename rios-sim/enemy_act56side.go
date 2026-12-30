@@ -92,32 +92,36 @@ type act56EnemyState struct {
 	witchDozeDuration     float64
 
 	// 首领「邪恶巫婆」(enemy_1599_dctwch)
-	witchPhase              int // 1 or 2
-	witchRebornTimer        float64
-	witchRebornDuration     float64
-	witchInReborn           bool
-	witchSummonTimer        float64
-	witchSummonInterval     float64
-	witchSummonMaxCnt       int
-	witchSummonPerCast      int
-	witchSummonEnemyKey     string
-	witchSummonCount        int
-	witchAuraEnemyCD        map[*enemy]float64
-	witchAuraAllySPCD       map[*operator]float64
-	witchAuraEnemyAtk       float64
-	witchAuraBarrierRatio   float64
-	witchAuraEnemyBarrierCD float64
-	witchAuraAllySPLoss     float64
-	witchAuraAllySPCDDur    float64
-	witchAuraDRCap          float64
-	witchAbnormalTimer      float64
-	witchAbnormalDur        float64
-	witchControlImmune      float64
-	witchImmuneDur          float64
-	witchBlockTimer         float64
-	witchInAuraAtkBonus     float64 // 其他敌人吃到光环的攻击力加成
-	witchInAuraOuterDR      float64 // 其他敌人吃到光环的外部减伤
-	witchInAuraTimer        float64 // 光环刷新标记
+	witchFirstHide, witchCycleHide, witchDoom float64
+	witchDoomValue, witchRoute                int
+	witchBranch                               string
+	witchHidden                               bool
+	witchPhase                                int // 1 or 2
+	witchRebornTimer                          float64
+	witchRebornDuration                       float64
+	witchInReborn                             bool
+	witchSummonTimer                          float64
+	witchSummonInterval                       float64
+	witchSummonMaxCnt                         int
+	witchSummonPerCast                        int
+	witchSummonEnemyKey                       string
+	witchSummonCount                          int
+	witchAuraEnemyCD                          map[*enemy]float64
+	witchAuraAllySPCD                         map[*operator]float64
+	witchAuraEnemyAtk                         float64
+	witchAuraBarrierRatio                     float64
+	witchAuraEnemyBarrierCD                   float64
+	witchAuraAllySPLoss                       float64
+	witchAuraAllySPCDDur                      float64
+	witchAuraDRCap                            float64
+	witchAbnormalTimer                        float64
+	witchAbnormalDur                          float64
+	witchControlImmune                        float64
+	witchImmuneDur                            float64
+	witchBlockTimer                           float64
+	witchInAuraAtkBonus                       float64 // 其他敌人吃到光环的攻击力加成
+	witchInAuraOuterDR                        float64 // 其他敌人吃到光环的外部减伤
+	witchInAuraTimer                          float64 // 光环刷新标记
 }
 
 type act56SkillSpec struct {
@@ -524,7 +528,19 @@ func initAct56Enemy(e *enemy) {
 		}
 		applyAct56TalentBBAdds(e.spec.EnemyID, talentNums, talentAdds)
 		st.witchPhase = 1
-		st.witchRebornDuration = math.Max(0.1, talentNums["Reborn.disappear_duration"])
+		st.witchRebornDuration = bossNum(talentNums, "Reborn.duration", 1)
+		st.witchFirstHide = bossNum(talentNums, "Reborn.reborn_disappear_duration", 8)
+		st.witchCycleHide = talentNums["Reborn.disappear_duration"]
+		st.witchDoom = 300
+		if sk, ok := skills["Doom"]; ok {
+			st.witchDoom = sk.InitCooldown
+		}
+		st.witchDoomValue = int(bossNum(skills["Doom"].Nums, "value", -100))
+		st.witchBranch = talentStrs["Reborn.branch_id"]
+		if st.witchBranch == "" {
+			st.witchBranch = "dctwch_p2_route"
+		}
+		st.witchRoute = int(talentNums["Reborn.p2_branch_index"])
 		st.witchSummonInterval = math.Max(0.1, talentNums["SummonController.interval"])
 		st.witchSummonMaxCnt = int(math.Round(talentNums["SummonController.summon_max_cnt"]))
 		if st.witchSummonMaxCnt <= 0 {
@@ -601,8 +617,11 @@ func (e *enemy) act56MoveSpeedMul() float64 {
 		}
 		return 1.0 + float64(st.hurtStacks)*perStack
 	}
-	if st.kind == act56EnemyDctwch && st.witchPhase == 2 {
-		return 1.5
+	if st.kind == act56EnemyDctwch && st.witchInReborn {
+		return 0
+	}
+	if st.kind == act56EnemyDctwch && st.witchPhase == 2 && e.spec.MoveSpeed > 0 {
+		return 1 + 1/e.spec.MoveSpeed
 	}
 	return 1.0
 }
@@ -794,6 +813,43 @@ func (c *simCtx) spawnAct56EnemyAt(enemyID string, pos [2]float64, legs []LegSpe
 	return ne
 }
 
+// Intercept lethal damage before resolve can award a kill or end the stage.
+func startWitchRebirth(e *enemy) bool {
+	st := e.act56
+	if st.kind != act56EnemyDctwch || st.witchPhase != 1 || st.witchInReborn {
+		return false
+	}
+	st.witchInReborn = true
+	st.witchRebornTimer = st.witchRebornDuration
+	e.hp = 1
+	setBossImmunity(e, true)
+	e.spec.SkillAtkNoNormal = true
+	releaseEnemyBlock(e)
+	return true
+}
+
+func witchRouteEnd(e *enemy) bool {
+	st := e.act56
+	if st.kind != act56EnemyDctwch {
+		return false
+	}
+	if st.witchInReborn {
+		return true
+	}
+	if st.witchPhase != 2 {
+		return false
+	}
+	st.witchRoute++
+	st.witchInReborn = true
+	st.witchHidden = true
+	st.witchRebornTimer = st.witchCycleHide
+	e.offMap = true
+	setBossImmunity(e, true)
+	e.spec.SkillAtkNoNormal = true
+	releaseEnemyBlock(e)
+	return true
+}
+
 // tickAct56Enemies 每帧推进所有 act56side 敌人的技能、召唤、光环与Boss转阶段。
 func (c *simCtx) tickAct56Enemies(dt, t float64) {
 	if c == nil || c.enemies == nil || c.ops == nil {
@@ -802,7 +858,7 @@ func (c *simCtx) tickAct56Enemies(dt, t float64) {
 	enemies := *c.enemies
 	ops := *c.ops
 	for _, e := range enemies {
-		if e == nil || e.leaked || e.offMap {
+		if e == nil || e.leaked || (e.offMap && (e.act56 == nil || !e.act56.witchHidden)) {
 			continue
 		}
 		st := e.act56
@@ -813,32 +869,56 @@ func (c *simCtx) tickAct56Enemies(dt, t float64) {
 			st.witchInAuraTimer = math.Max(0, st.witchInAuraTimer-dt)
 		}
 
-		// 首领：一阶段击倒 -> 消失并进入二阶段
-		if st.kind == act56EnemyDctwch && e.hp <= 0 && st.witchPhase == 1 && !st.witchInReborn {
-			st.witchInReborn = true
-			st.witchRebornTimer = st.witchRebornDuration
-			if st.witchRebornTimer <= 0 {
-				st.witchRebornTimer = 3.0
+		if st.kind == act56EnemyDctwch {
+			if !e.alive() && startWitchRebirth(e) {
+				continue
 			}
-			e.invincible = true
-			e.blockedBy = nil
-			continue
-		}
-		if st.kind == act56EnemyDctwch && st.witchInReborn {
-			st.witchRebornTimer -= dt
-			if st.witchRebornTimer <= 0 {
-				st.witchInReborn = false
-				st.witchPhase = 2
-				e.invincible = false
-				e.hp = e.spec.HP
-				e.deathTime = -1
-				if c.verdict != nil {
-					c.verdict.Events = append(c.verdict.Events, Event{T: t, Kind: "reborn", Who: e.spec.Name})
+			if st.witchPhase == 2 && e.alive() {
+				st.witchDoom -= dt
+				if st.witchDoom <= 1e-9 {
+					c.addLife(st.witchDoomValue)
+					releaseEnemyBlock(e)
+					e.hp = 0
+					e.offMap = true
+					e.costAwarded = true
+					st.witchHidden = false
+					continue
 				}
 			}
-			continue
+			if st.witchInReborn {
+				st.witchRebornTimer -= dt
+				if st.witchRebornTimer > 1e-9 {
+					continue
+				}
+				if !st.witchHidden {
+					e.hp = e.spec.HP
+					st.witchHidden = true
+					e.offMap = true
+					st.witchRebornTimer += st.witchFirstHide
+					if st.witchRebornTimer > 1e-9 {
+						continue
+					}
+				}
+				st.witchInReborn = false
+				st.witchHidden = false
+				e.offMap = false
+				setBossImmunity(e, false)
+				e.spec.SkillAtkNoNormal = false
+				routes := e.spec.BossBranches[st.witchBranch]
+				if len(routes) > 0 {
+					switchBossRoute(e, routes[st.witchRoute%len(routes)])
+				} else {
+					switchBossRoute(e, e.spec)
+				}
+				if st.witchPhase == 1 {
+					st.witchPhase = 2
+					if c.verdict != nil {
+						c.verdict.Events = append(c.verdict.Events, Event{T: t, Kind: "reborn", Who: e.spec.Name})
+					}
+				}
+				continue
+			}
 		}
-
 		if !e.alive() {
 			continue
 		}

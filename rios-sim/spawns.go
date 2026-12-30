@@ -1046,6 +1046,19 @@ func computeSpawnsOf(level, path, difficulty string, p3rArmed bool, inputs *buil
 	cnt.Scanned["routes"] = len(plans)
 
 	events := st.Timeline()
+	gateWaves := false
+	snakeWave := -1
+	for _, ev := range events {
+		switch ev.Spawn.EnemyID {
+		case "enemy_1591_mutwin":
+			if actions := st.Branches["boss"]; len(actions) > 0 && actions[0].EnemyKey == "enemy_1593_musnake" {
+				snakeWave = ev.Spawn.WaveIndex + 1
+			}
+		case "enemy_1553_lrdead_2", "enemy_1572_folchr", "enemy_1595_agbmes":
+			gateWaves = true
+		}
+	}
+
 	cnt.Scanned["spawns"] = len(events)
 
 	ctx := &spawnCtx{st: st, defs: defs, lib: lib, locals: locals, muls: muls,
@@ -1109,6 +1122,14 @@ func computeSpawnsOf(level, path, difficulty string, p3rArmed bool, inputs *buil
 				spec["mark"] = mark
 				spec["hit_radius"] = 0.5
 			}
+		}
+		if gateWaves && sp.WaveIndex > 0 || snakeWave >= 0 && sp.WaveIndex >= snakeWave {
+			spec["boss_wave"] = sp.WaveIndex
+		}
+		if branches, err := ctx.bossBranches(sp.EnemyID); err != nil {
+			return out, err
+		} else if len(branches) > 0 {
+			spec["boss_branches"] = branches
 		}
 		if st.Code == "H11-4" && sp.WaveIndex == 1 {
 			spec["after_steam_wave"] = true

@@ -221,7 +221,7 @@ func skillTickMode(ops []*operator, dt, t float64, spec *Spec, cost *float64, ve
 		if op.spec.CharID == entelechiaCharID && op.entelechiaRuntime != nil && op.entelechiaRuntime.Slot == 1 {
 			want = false
 		}
-		if ready && want && op.dozeTimer <= 0 {
+		if ready && want && !op.imprisoned() && op.dozeTimer <= 0 {
 			activate(op, t, spec, cost, verdict, false)
 		}
 		op.skillReq = false
@@ -471,6 +471,9 @@ func (ctx *simCtx) requestSkill(u SkillUseSpec, t float64) bool {
 	matched := false
 	for _, op := range *ctx.ops {
 		if op == nil || !op.alive() {
+			continue
+		}
+		if op.imprisoned() {
 			continue
 		}
 		if u.Kind == "operator" && (op.deploymentRow == 0 || op.deploymentRow-1 != *u.DeployIndex || (op.spec.Name != u.Operator && op.spec.CharID != u.Operator)) {
