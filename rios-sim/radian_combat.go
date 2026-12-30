@@ -14,10 +14,10 @@ type RadianCombatState struct {
 	BarrierHp  float64 // 电弧本体护盾/屏障
 
 	// 技能运行时状态
-	SkillActive  bool
-	SkillTimer   float64 // 技能剩余持续时间
-	SkillSP      float64 // 当前 SP
-	SkillMaxSP   float64 // 技力消耗
+	SkillActive bool
+	SkillTimer  float64 // 技能剩余持续时间
+	SkillSP     float64 // 当前 SP
+	SkillMaxSP  float64 // 技力消耗
 }
 
 func newRadianCombatState(owner string, cfg radianRuntimeConfig, ownerAtk, ownerDef, ownerMaxHp, spCost, initSp float64) RadianCombatState {
@@ -27,13 +27,13 @@ func newRadianCombatState(owner string, cfg radianRuntimeConfig, ownerAtk, owner
 	effHp := ownerMaxHp * (1.0 + cfg.Talent2HpRatio)
 
 	return RadianCombatState{
-		Deployment:  newRadianDeploymentState(owner, cfg),
-		OwnerAtk:    effAtk,
-		OwnerDef:    effDef,
-		OwnerMaxHp:  effHp,
-		OwnerHp:     effHp,
-		SkillSP:     initSp,
-		SkillMaxSP:  spCost,
+		Deployment: newRadianDeploymentState(owner, cfg),
+		OwnerAtk:   effAtk,
+		OwnerDef:   effDef,
+		OwnerMaxHp: effHp,
+		OwnerHp:    effHp,
+		SkillSP:    initSp,
+		SkillMaxSP: spCost,
 	}
 }
 

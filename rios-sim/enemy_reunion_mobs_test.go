@@ -187,6 +187,7 @@ func TestReunionMobs_BombdAndIcedOneShotBombs(t *testing.T) {
 	// 1.5s 后暴鸰投弹（初动 1s），虚幻尚未投弹（初动 5s）
 	for i := 0; i < 3; i++ {
 		hook.TickEnemies(ctx, dt, float64(i)*dt)
+		tickEnemyShots(t, ctx, ops, enemies, dt, float64(i)*dt, ctx.verdict)
 	}
 	if mul := hook.EnemyMoveSpeedMul(bombd); mul != 2.0 {
 		t.Fatalf("expected Bombd move speed 2.0 after bomb, got %v", mul)
@@ -199,6 +200,7 @@ func TestReunionMobs_BombdAndIcedOneShotBombs(t *testing.T) {
 	// 再推进 4.0s（总 5.5s），虚幻触发 500 法伤 + 10s 寒冷
 	for i := 0; i < 8; i++ {
 		hook.TickEnemies(ctx, dt, 1.5+float64(i)*dt)
+		tickEnemyShots(t, ctx, ops, enemies, dt, 1.5+float64(i)*dt, ctx.verdict)
 	}
 	if math.Abs((5000.0-opMain.hp)-1200.0) > 1.0 {
 		t.Fatalf("expected total 1200 damage after Iced bomb, got %v", 5000-opMain.hp)

@@ -165,11 +165,11 @@ func (c *wisdelCombatState) Tick(dt float64) {
 }
 
 type WisdelDamageInstance struct {
-	TargetEnemy   *enemy
-	Damage        float64
-	IsAftershock  bool
-	IsBombAOE     bool
-	StunDuration  float64
+	TargetEnemy  *enemy
+	Damage       float64
+	IsAftershock bool
+	IsBombAOE    bool
+	StunDuration float64
 }
 
 func (c *wisdelCombatState) Attack(primaryTarget *enemy, nearbyGroundEnemies []*enemy, rngRoll float64) ([]WisdelDamageInstance, error) {

@@ -162,4 +162,3 @@ func TestStageLoadFromPackForTUI(t *testing.T) {
 	t.Logf("TUI protocol load test verified: CharacterLimit=%d, MaxLifePoint=%d",
 		respStage.Options.CharacterLimit, respStage.Options.MaxLifePoint)
 }
-

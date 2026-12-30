@@ -97,10 +97,10 @@ func buildSakikoSourceSpec(st *OperatorStats, slot, skillLevel int) (*SakikoSour
 	}
 	var skillData struct {
 		Levels []struct {
-			Name       string            `json:"name"`
-			RangeID    *string           `json:"rangeId"`
-			Duration   float64           `json:"duration"`
-			SPData     struct {
+			Name     string  `json:"name"`
+			RangeID  *string `json:"rangeId"`
+			Duration float64 `json:"duration"`
+			SPData   struct {
 				SPCost        int `json:"spCost"`
 				InitSP        int `json:"initSp"`
 				MaxChargeTime int `json:"maxChargeTime"`

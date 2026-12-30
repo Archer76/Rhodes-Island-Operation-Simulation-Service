@@ -191,7 +191,7 @@ func ResolveMechTokenRaw(tokenKey string, raw json.RawMessage, elite, level int)
 	}
 	interval := bat
 	if bat > 0 {
-		interval = bat * (100.0 / math.Max(aspdMin, aspd))
+		interval = bat * (100.0 / clampASPD(aspd))
 	}
 	blk, _ := toFloat(attrs["blockCnt"])
 	cost, _ := toFloat(attrs["cost"])
@@ -259,18 +259,18 @@ type MechSummonStatMods struct {
 // MechSummonBlackboard stores parsed token-related blackboard parameters along
 // with the exact list of keys consumed (for zero-approximation gap claiming).
 type MechSummonBlackboard struct {
-	MaxStock          int                `json:"max_stock,omitempty"`
-	InitialStock      int                `json:"initial_stock,omitempty"`
-	MaxOnField        int                `json:"max_on_field,omitempty"`
-	SkillStockAdd     int                `json:"skill_stock_add,omitempty"`
-	CostDelta         int                `json:"cost_delta,omitempty"`
-	HasCostOverride   bool               `json:"has_cost_override,omitempty"`
-	CostOverride      int                `json:"cost_override,omitempty"`
-	Lifespan          float64            `json:"lifespan,omitempty"`
-	RespawnTime       float64            `json:"respawn_time,omitempty"`
-	AutoReviveSec     float64            `json:"auto_revive_sec,omitempty"`
-	StatMods          MechSummonStatMods `json:"stat_mods,omitempty"`
-	ConsumedKeys      []string           `json:"consumed_keys,omitempty"`
+	MaxStock        int                `json:"max_stock,omitempty"`
+	InitialStock    int                `json:"initial_stock,omitempty"`
+	MaxOnField      int                `json:"max_on_field,omitempty"`
+	SkillStockAdd   int                `json:"skill_stock_add,omitempty"`
+	CostDelta       int                `json:"cost_delta,omitempty"`
+	HasCostOverride bool               `json:"has_cost_override,omitempty"`
+	CostOverride    int                `json:"cost_override,omitempty"`
+	Lifespan        float64            `json:"lifespan,omitempty"`
+	RespawnTime     float64            `json:"respawn_time,omitempty"`
+	AutoReviveSec   float64            `json:"auto_revive_sec,omitempty"`
+	StatMods        MechSummonStatMods `json:"stat_mods,omitempty"`
+	ConsumedKeys    []string           `json:"consumed_keys,omitempty"`
 }
 
 // ParseSummonBlackboard extracts recognized token blackboard parameters and records
@@ -350,27 +350,27 @@ func ParseSummonBlackboard(bb map[string]any) MechSummonBlackboard {
 
 // MechSummonConfig defines the complete runtime behavior of an operator's summon pool.
 type MechSummonConfig struct {
-	TokenKey           string             `json:"token_key"`
-	Elite              int                `json:"elite"`
-	Level              int                `json:"level"`
-	Resolved           *MechTokenResolved `json:"resolved,omitempty"` // optional pre-resolved record
-	InitialStock       int                `json:"initial_stock"`
-	MaxStock           int                `json:"max_stock"`
-	InfiniteStock      bool               `json:"infinite_stock,omitempty"`
-	MaxOnField         int                `json:"max_on_field"` // 0 = unlimited
-	DeploySlots        int                `json:"deploy_slots"` // 0 = does not occupy squad deploy limit
-	CostOverride       *int               `json:"cost_override,omitempty"`
-	CostDelta          int                `json:"cost_delta,omitempty"`
-	RespawnCooldown    float64            `json:"respawn_cooldown,omitempty"`
-	Lifespan           float64            `json:"lifespan,omitempty"`            // > 0: auto-despawn after N sec
-	AutoReviveSec      float64            `json:"auto_revive_sec,omitempty"`     // > 0: tactician-style revive on defeat
-	StockRegenInterval float64            `json:"stock_regen_interval,omitempty"`
-	RequiredPosition   string             `json:"required_position,omitempty"` // "MELEE", "RANGED", ""/"ALL"
-	RefundStockOnRecall bool              `json:"refund_stock_on_recall,omitempty"`
-	RefundCostRatio    float64            `json:"refund_cost_ratio,omitempty"`
-	DismissOnOwnerExit bool               `json:"dismiss_on_owner_exit"`
-	StatMods           MechSummonStatMods `json:"stat_mods,omitempty"`
-	ConsumedKeys       []string           `json:"consumed_keys,omitempty"`
+	TokenKey            string             `json:"token_key"`
+	Elite               int                `json:"elite"`
+	Level               int                `json:"level"`
+	Resolved            *MechTokenResolved `json:"resolved,omitempty"` // optional pre-resolved record
+	InitialStock        int                `json:"initial_stock"`
+	MaxStock            int                `json:"max_stock"`
+	InfiniteStock       bool               `json:"infinite_stock,omitempty"`
+	MaxOnField          int                `json:"max_on_field"` // 0 = unlimited
+	DeploySlots         int                `json:"deploy_slots"` // 0 = does not occupy squad deploy limit
+	CostOverride        *int               `json:"cost_override,omitempty"`
+	CostDelta           int                `json:"cost_delta,omitempty"`
+	RespawnCooldown     float64            `json:"respawn_cooldown,omitempty"`
+	Lifespan            float64            `json:"lifespan,omitempty"`        // > 0: auto-despawn after N sec
+	AutoReviveSec       float64            `json:"auto_revive_sec,omitempty"` // > 0: tactician-style revive on defeat
+	StockRegenInterval  float64            `json:"stock_regen_interval,omitempty"`
+	RequiredPosition    string             `json:"required_position,omitempty"` // "MELEE", "RANGED", ""/"ALL"
+	RefundStockOnRecall bool               `json:"refund_stock_on_recall,omitempty"`
+	RefundCostRatio     float64            `json:"refund_cost_ratio,omitempty"`
+	DismissOnOwnerExit  bool               `json:"dismiss_on_owner_exit"`
+	StatMods            MechSummonStatMods `json:"stat_mods,omitempty"`
+	ConsumedKeys        []string           `json:"consumed_keys,omitempty"`
 }
 
 // ConsumerReady reports whether this summon config has a concrete token source
@@ -567,9 +567,9 @@ func BuildTokenOperatorSpec(resolved MechTokenResolved, mods MechSummonStatMods,
 		if aspd <= 0 {
 			aspd = 100
 		}
-		interval = resolved.BaseAttackTime * (100.0 / math.Max(aspdMin, aspd+mods.ASPDDelta))
+		interval = resolved.BaseAttackTime * (100.0 / clampASPD(aspd+mods.ASPDDelta))
 	} else if interval > 0 && mods.ASPDDelta != 0 {
-		interval *= 100.0 / math.Max(aspdMin, 100.0+mods.ASPDDelta)
+		interval *= 100.0 / clampASPD(100.0+mods.ASPDDelta)
 	}
 	dmgType := resolved.DamageType
 	if dmgType == "" {
@@ -965,44 +965,44 @@ func (p *MechSummonPool) OnOwnerExit(t float64, verdict *Verdict) {
 // MechSubstituteSpec configures Dollkeeper <替身> substitution behavior
 // (e.g. 贝娜 char_369_bena, 双月 char_4124_iana, 归溟幽灵鲨 char_1023_ghost2).
 type MechSubstituteSpec struct {
-	Duration          float64  `json:"duration"`                      // default 20s from trait blackboard
-	BlockCnt          int      `json:"block_cnt"`                     // default 0 (替身阻挡数为0)
-	ATKPct            float64  `json:"atk_pct,omitempty"`             // additive ATK ratio while substitute
-	MaxHPPct          float64  `json:"max_hp_pct,omitempty"`          // additive MaxHP ratio while substitute
-	DEFPct            float64  `json:"def_pct,omitempty"`             // additive DEF ratio while substitute
-	RESDelta          float64  `json:"res_delta,omitempty"`           // additive RES while substitute
-	DamageType        string   `json:"damage_type,omitempty"`         // e.g. "MAGIC" for Bena talent
-	DamageResistance  float64  `json:"damage_resistance,omitempty"`   // phys+arts damage reduction (0..1)
-	SwitchOnSkill     bool     `json:"switch_on_skill,omitempty"`     // true if skill triggers <替身>
-	ConsumedKeys      []string `json:"consumed_keys,omitempty"`
+	Duration         float64  `json:"duration"`                    // default 20s from trait blackboard
+	BlockCnt         int      `json:"block_cnt"`                   // default 0 (替身阻挡数为0)
+	ATKPct           float64  `json:"atk_pct,omitempty"`           // additive ATK ratio while substitute
+	MaxHPPct         float64  `json:"max_hp_pct,omitempty"`        // additive MaxHP ratio while substitute
+	DEFPct           float64  `json:"def_pct,omitempty"`           // additive DEF ratio while substitute
+	RESDelta         float64  `json:"res_delta,omitempty"`         // additive RES while substitute
+	DamageType       string   `json:"damage_type,omitempty"`       // e.g. "MAGIC" for Bena talent
+	DamageResistance float64  `json:"damage_resistance,omitempty"` // phys+arts damage reduction (0..1)
+	SwitchOnSkill    bool     `json:"switch_on_skill,omitempty"`   // true if skill triggers <替身>
+	ConsumedKeys     []string `json:"consumed_keys,omitempty"`
 }
 
 // MechStanceSpec configures toggleable stance / form switching
 // (e.g. 山 S2 横扫架势 skchr_f12yin_2: 状态和初始状态间切换).
 type MechStanceSpec struct {
-	ATKPct                 float64  `json:"atk_pct,omitempty"`
-	DEFPct                 float64  `json:"def_pct,omitempty"`
-	MaxHPPct               float64  `json:"max_hp_pct,omitempty"`
-	ASPDDelta              float64  `json:"aspd_delta,omitempty"`
-	BlockCntDelta          int      `json:"block_cnt_delta,omitempty"`
-	HPRecoveryPerSecRatio  float64  `json:"hp_recovery_per_sec_ratio,omitempty"` // e.g. 0.07 for Mountain S2
-	AttacksAllBlocked      bool     `json:"attacks_all_blocked,omitempty"`
-	DamageType             string   `json:"damage_type,omitempty"`
-	RangeID                string   `json:"range_id,omitempty"`
-	ConsumedKeys           []string `json:"consumed_keys,omitempty"`
+	ATKPct                float64  `json:"atk_pct,omitempty"`
+	DEFPct                float64  `json:"def_pct,omitempty"`
+	MaxHPPct              float64  `json:"max_hp_pct,omitempty"`
+	ASPDDelta             float64  `json:"aspd_delta,omitempty"`
+	BlockCntDelta         int      `json:"block_cnt_delta,omitempty"`
+	HPRecoveryPerSecRatio float64  `json:"hp_recovery_per_sec_ratio,omitempty"` // e.g. 0.07 for Mountain S2
+	AttacksAllBlocked     bool     `json:"attacks_all_blocked,omitempty"`
+	DamageType            string   `json:"damage_type,omitempty"`
+	RangeID               string   `json:"range_id,omitempty"`
+	ConsumedKeys          []string `json:"consumed_keys,omitempty"`
 }
 
 // MechActivationVariantSpec configures second-and-subsequent activation variants
 // (e.g. 棘刺 S3 至高之术 skchr_thorns_3, 提丰 S2 冰原秩序 skchr_typhon_2).
 type MechActivationVariantSpec struct {
-	Threshold         int      `json:"threshold"`                    // default 2 (第二次及以后使用)
-	FirstDuration     float64  `json:"first_duration,omitempty"`     // finite duration on 1st use
-	VariantDuration   float64  `json:"variant_duration,omitempty"`   // < 0 means infinite
+	Threshold         int      `json:"threshold"`                  // default 2 (第二次及以后使用)
+	FirstDuration     float64  `json:"first_duration,omitempty"`   // finite duration on 1st use
+	VariantDuration   float64  `json:"variant_duration,omitempty"` // < 0 means infinite
 	InfiniteOnVariant bool     `json:"infinite_on_variant,omitempty"`
-	BaseATKPct        float64  `json:"base_atk_pct,omitempty"`       // 1st activation ATK bonus
-	VariantATKPct     float64  `json:"variant_atk_pct,omitempty"`    // 2nd+ activation ATK bonus (replaces Base)
-	BaseASPD          float64  `json:"base_aspd,omitempty"`          // 1st activation ASPD bonus
-	VariantASPD       float64  `json:"variant_aspd,omitempty"`       // 2nd+ activation ASPD bonus (replaces Base)
+	BaseATKPct        float64  `json:"base_atk_pct,omitempty"`    // 1st activation ATK bonus
+	VariantATKPct     float64  `json:"variant_atk_pct,omitempty"` // 2nd+ activation ATK bonus (replaces Base)
+	BaseASPD          float64  `json:"base_aspd,omitempty"`       // 1st activation ASPD bonus
+	VariantASPD       float64  `json:"variant_aspd,omitempty"`    // 2nd+ activation ASPD bonus (replaces Base)
 	BaseDEFPct        float64  `json:"base_def_pct,omitempty"`
 	VariantDEFPct     float64  `json:"variant_def_pct,omitempty"`
 	VariantAtkScale   float64  `json:"variant_atk_scale,omitempty"`
@@ -1525,7 +1525,7 @@ func (f *MechFormState) ModifyIncomingDamage(amount float64, dmgType string) flo
 		return amount
 	}
 	// Dollkeeper resistance applies to PHYSICAL and MAGIC damage, not TRUE/ELEMENTAL.
-	if dmgType == "" || dmgType == "PHYSICAL" || dmgType == "MAGIC" {
+	if isPhysOrArtsDamage(dmgType) {
 		if dr >= 1 {
 			return 0
 		}

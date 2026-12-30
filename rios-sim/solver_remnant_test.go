@@ -69,6 +69,7 @@ func TestGlobalFinisherSkillAndFacing(t *testing.T) {
 		t.Fatal("bonus survived skill swap")
 	}
 	base[1].Skill = 2
+	base[1].CharID = logosCharID
 	seed.v.RemnantPositions = []RemnantPosRecord{{Invincible: true}}
 	if c := buildRemnantFinisherCandidates(st, seed, base, nil, nil, 2)[1].state[0]; c.Position != [2]int{0, 2} || c.Direction != "Up" {
 		t.Fatal(c)

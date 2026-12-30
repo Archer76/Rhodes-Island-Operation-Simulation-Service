@@ -48,7 +48,7 @@ func TestInesTalentsSkillsAndModule(t *testing.T) {
 	}
 	e := &enemy{
 		spec: SpawnSpec{Name: "隐匿兵", HP: 10000, ATK: 600, DEF: 0},
-		hp: 10000, position: [2]float64{2, 1}, index: 1, deathTime: -1,
+		hp:   10000, position: [2]float64{2, 1}, index: 1, deathTime: -1,
 	}
 	// T2 反隐与减速
 	(inesHandler{}).Tick([]*operator{inesOp}, []*enemy{e}, 0.1, 0.1, &Spec{}, nil)

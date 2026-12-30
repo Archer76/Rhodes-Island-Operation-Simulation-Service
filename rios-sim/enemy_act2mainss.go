@@ -20,11 +20,12 @@ func init() {
 }
 
 type act2MainMechConfig struct {
-	Enabled      bool     `json:"enabled"`
-	StageCode    string   `json:"stage_code,omitempty"`
-	WeakNodes    [][2]int `json:"weak_nodes,omitempty"`
-	PrtsTimeout  float64  `json:"prts_timeout,omitempty"` // 默认 420s，测试可覆写
-	AsclShieldHP float64  `json:"ascl_shield_hp,omitempty"`
+	Enabled         bool     `json:"enabled"`
+	StageCode       string   `json:"stage_code,omitempty"`
+	WeakNodes       [][2]int `json:"weak_nodes,omitempty"`
+	DeployableCells [][2]int `json:"deployable_cells,omitempty"`
+	PrtsTimeout     float64  `json:"prts_timeout,omitempty"` // 默认 420s，测试可覆写
+	AsclShieldHP    float64  `json:"ascl_shield_hp,omitempty"`
 }
 
 func buildAct2MainMechSpec(st *Stage, raw map[string]json.RawMessage, difficulty string, out *MechOut) error {
@@ -43,23 +44,23 @@ func buildAct2MainMechSpec(st *Stage, raw map[string]json.RawMessage, difficulty
 		StageCode:   st.Code,
 		PrtsTimeout: 420.0,
 	}
-	if raw != nil && len(raw["predefines"]) > 0 {
-		var pre struct {
-			TokenInsts []struct {
-				Position struct {
-					Row int `json:"row"`
-					Col int `json:"col"`
-				} `json:"position"`
-				Inst struct {
-					CharacterKey string `json:"characterKey"`
-				} `json:"inst"`
-			} `json:"tokenInsts"`
+	for y := 0; y < st.Map.Height && y < len(st.Map.Tiles); y++ {
+		for x := 0; x < st.Map.Width && x < len(st.Map.Tiles[y]); x++ {
+			tile := st.Map.Tiles[y][x]
+			if tile.Buildable != "" && !strings.EqualFold(tile.Buildable, "NONE") {
+				cfg.DeployableCells = append(cfg.DeployableCells, [2]int{x, y})
+			}
 		}
-		if json.Unmarshal(raw["predefines"], &pre) == nil {
-			for _, tk := range pre.TokenInsts {
-				if tk.Inst.CharacterKey == "trap_227_mpweak" {
-					cfg.WeakNodes = append(cfg.WeakNodes, [2]int{tk.Position.Col, tk.Position.Row})
-				}
+	}
+	if raw != nil && len(raw["predefines"]) > 0 {
+		pre, err := parseChapterPredefines(raw["predefines"], st.Map.Height)
+		if err != nil {
+			return err
+		}
+
+		for _, tk := range pre.Tokens {
+			if tk.Key == "trap_227_mpweak" {
+				cfg.WeakNodes = append(cfg.WeakNodes, tk.Cell)
 			}
 		}
 	}
@@ -82,10 +83,11 @@ type act2MainWeakNode struct {
 }
 
 type act2MainCtxState struct {
-	Enabled      bool
-	PrtsTimeout  float64
-	AsclShieldHP float64
-	WeakNodes    []*act2MainWeakNode
+	Enabled         bool
+	PrtsTimeout     float64
+	AsclShieldHP    float64
+	WeakNodes       []*act2MainWeakNode
+	DeployableCells map[[2]int]bool
 	// 记录已通过 elemDefDown / elemResDown 施加给干员的弱化差值，以便精确还原
 	OpDefDebuff map[*operator]float64
 	OpResDebuff map[*operator]float64
@@ -103,22 +105,25 @@ type act2MainEnemyState struct {
 	PrtsNodeCD       float64
 
 	// mpprme
-	BaseInterval float64
-	Reborning    bool
-	RebornRem    float64
-	RebornCount  int
-	AtkStacks    int // +100 ATK per stack, max 5
-	FireBallCD   float64
-	FireBallRem  float64
-	FlyCD        float64
-	FlyRem       float64
-	Hovering     bool
-	HoverRem     float64
-	HoverStartHP float64
-	FlyRayCD     float64
-	FlyRayRem    float64
-	RayActiveRem float64
-	RayTickAccum float64
+	BaseInterval      float64
+	Reborning         bool
+	RebornRem         float64
+	RebornCount       int
+	AtkStacks         int // +100 ATK per stack, max 5
+	CardBoomRem       float64
+	CardBoomFlying    bool
+	CardBoomFlightRem float64
+	FireBallCD        float64
+	FireBallRem       float64
+	FlyCD             float64
+	FlyRem            float64
+	Hovering          bool
+	HoverRem          float64
+	HoverStartHP      float64
+	FlyRayCD          float64
+	FlyRayRem         float64
+	RayActiveRem      float64
+	RayTickAccum      float64
 
 	// mpascl
 	ShieldHP     float64
@@ -148,13 +153,18 @@ func (act2MainBattleHook) OnBattleStart(ctx *simCtx, spec *Spec) {
 	for _, c := range cfg.WeakNodes {
 		nodes = append(nodes, &act2MainWeakNode{Cell: c})
 	}
+	depCells := make(map[[2]int]bool, len(cfg.DeployableCells))
+	for _, c := range cfg.DeployableCells {
+		depCells[c] = true
+	}
 	setCtxActState(ctx, act2MainID, &act2MainCtxState{
-		Enabled:      true,
-		PrtsTimeout:  cfg.PrtsTimeout,
-		AsclShieldHP: cfg.AsclShieldHP,
-		WeakNodes:    nodes,
-		OpDefDebuff:  map[*operator]float64{},
-		OpResDebuff:  map[*operator]float64{},
+		Enabled:         true,
+		PrtsTimeout:     cfg.PrtsTimeout,
+		AsclShieldHP:    cfg.AsclShieldHP,
+		WeakNodes:       nodes,
+		DeployableCells: depCells,
+		OpDefDebuff:     map[*operator]float64{},
+		OpResDebuff:     map[*operator]float64{},
 	})
 }
 
@@ -169,13 +179,20 @@ func (act2MainBattleHook) OnEnemyInit(e *enemy) {
 	id := e.spec.EnemyID
 	switch {
 	case strings.HasPrefix(id, "enemy_1564_mpprts"):
+		e.sim.markBossOnHitCounter(e)
 		e.spec.Unblockable = true
+		// 巨型单位：受击判定区域为长 2.95 高 4.95 的长方形，游戏内向上偏移 2.0（MAA Y 向下口径为 -2.0）
+		e.hitboxHalfW = 2.95 / 2.0
+		e.hitboxHalfH = 4.95 / 2.0
+		e.hitboxOffsetY = -2.0
 		setEnemyActState(e, act2MainID, &act2MainEnemyState{
 			Kind:         "mpprts",
 			TimeoutLimit: cs.PrtsTimeout,
 			PrtsNodeCD:   25.0,
 		})
 	case strings.HasPrefix(id, "enemy_1565_mpprme"):
+		e.sim.markBossConditionalRebirth(e)
+		e.spec.DamageType = "MAGIC"
 		baseInt := e.spec.Interval
 		if baseInt <= 0 {
 			baseInt = 3.0
@@ -183,6 +200,7 @@ func (act2MainBattleHook) OnEnemyInit(e *enemy) {
 		setEnemyActState(e, act2MainID, &act2MainEnemyState{
 			Kind:         "mpprme",
 			BaseInterval: baseInt,
+			CardBoomRem:  5.0,
 			FireBallCD:   12.0,
 			FireBallRem:  12.0,
 			FlyCD:        35.0,
@@ -200,6 +218,23 @@ func (act2MainBattleHook) OnEnemyInit(e *enemy) {
 	default:
 		setEnemyActState(e, act2MainID, &act2MainEnemyState{Kind: "normal"})
 	}
+}
+
+func (act2MainBattleHook) InteractiveDeviceCells(spec *Spec) [][2]int {
+	if spec == nil || spec.MechConfig == nil {
+		return nil
+	}
+	raw, ok := spec.MechConfig[act2MainID]
+	if !ok {
+		return nil
+	}
+	var cfg act2MainMechConfig
+	if err := json.Unmarshal(raw, &cfg); err != nil || !cfg.Enabled || len(cfg.WeakNodes) == 0 {
+		return nil
+	}
+	out := make([][2]int, len(cfg.WeakNodes))
+	copy(out, cfg.WeakNodes)
+	return out
 }
 
 func (act2MainBattleHook) OnDeviceSkillUse(ctx *simCtx, cell [2]int, t float64) bool {
@@ -276,13 +311,20 @@ func (act2MainBattleHook) OnEnemyAttack(e *enemy, op *operator, ops []*operator,
 			return true
 		}
 		if st.Hovering {
-			// 浮空态：同时攻击至多 2 名目标
+			// 浮空态：同时攻击攻击半径内至多 2 名目标（重生前 3.5，重生后 4.5）
+			flyRadius := 3.5
+			if st.RebornCount > 0 {
+				flyRadius = 4.5
+			}
 			targets := []*operator{op}
 			for _, cand := range ops {
 				if len(targets) >= 2 {
 					break
 				}
 				if cand == nil || !cand.alive() || cand == op {
+					continue
+				}
+				if math.Hypot(cand.cell[0]-e.position[0], cand.cell[1]-e.position[1]) > flyRadius {
 					continue
 				}
 				targets = append(targets, cand)
@@ -328,8 +370,13 @@ func act2MainEndMpprmeReborn(me *enemy, mest *act2MainEnemyState) {
 	}
 	mest.FlyCD = 50.0
 	mest.FlyRem = 50.0
+	mest.CardBoomRem = 5.0
+	mest.CardBoomFlying = false
+	mest.CardBoomFlightRem = 0
 	me.invincible = false
 	me.hp = me.spec.HP
+	me.sim.markBossConditionalRebirth(me)
+	me.sim.recordBossRebirth(me)
 }
 
 func (act2MainBattleHook) FilterEnemyDamageTyped(e *enemy, amount float64, dmgType string, src *operator) float64 {
@@ -344,21 +391,6 @@ func (act2MainBattleHook) FilterEnemyDamageTyped(e *enemy, amount float64, dmgTy
 	case "mpprme":
 		if st.Reborning {
 			return 0
-		}
-		if amount >= e.hp {
-			// PRTS 存活时进入至多 50s 重生
-			if prts, _ := act2MainFindEnemy(e.sim, "mpprts"); prts != nil {
-				st.Reborning = true
-				st.RebornRem = 50.0
-				st.Hovering = false
-				st.HoverRem = 0
-				e.spec.IsFlying = false
-				e.spec.Interval = st.BaseInterval
-				e.hp = 1
-				e.invincible = true
-				releaseEnemyBlock(e)
-				return 0
-			}
 		}
 	case "mpascl":
 		if !st.ShieldBroken {
@@ -378,6 +410,31 @@ func (act2MainBattleHook) FilterEnemyDamageTyped(e *enemy, amount float64, dmgTy
 	return amount
 }
 
+func (act2MainBattleHook) FilterEnemyDamage(e *enemy, amount float64, src *operator) float64 {
+	if e == nil || amount <= 0 || amount < e.hp {
+		return amount
+	}
+	st, ok := getEnemyActState[act2MainEnemyState](e, act2MainID)
+	if !ok || st.Kind != "mpprme" {
+		return amount
+	}
+
+	// PRTS 存活时进入至多 50s 重生
+	if prts, _ := act2MainFindEnemy(e.sim, "mpprts"); prts != nil {
+		st.Reborning = true
+		st.RebornRem = 50.0
+		st.Hovering = false
+		st.HoverRem = 0
+		e.spec.IsFlying = false
+		e.spec.Interval = st.BaseInterval
+		e.hp = 1
+		e.invincible = true
+		releaseEnemyBlock(e)
+		return 0
+	}
+	return amount
+}
+
 func (act2MainBattleHook) OnEnemyDamagedTyped(e *enemy, dealt float64, dmgType string, src *operator, t float64) {
 	if e == nil || dealt <= 0 {
 		return
@@ -393,10 +450,11 @@ func (act2MainBattleHook) OnEnemyDamagedTyped(e *enemy, dealt float64, dmgType s
 			st.PrtsSP += 1.0
 		}
 	case "mpprme":
-		// 浮空态损失 30% 最大生命提前坠地
+		// 浮空态损失 30% 最大生命提前坠地（同时终止链式反应光线）
 		if st.Hovering && e.spec.HP > 0 && st.HoverStartHP-e.hp >= e.spec.HP*0.30 {
 			st.Hovering = false
 			st.HoverRem = 0
+			st.RayActiveRem = 0
 			e.spec.IsFlying = false
 			e.spec.Interval = st.BaseInterval
 		}
@@ -418,6 +476,7 @@ func (act2MainBattleHook) OnEnemyDeath(e *enemy, ctx *simCtx, life *int, t float
 	if me, mest := act2MainFindEnemy(ctx, "mpprme"); me != nil && mest != nil {
 		mest.Reborning = false
 		me.invincible = false
+		ctx.freezeBossProgressBeforeExecution(me, false)
 		ctx.DamageEnemyTrue(me, me.hp+1, t)
 	}
 }
@@ -504,6 +563,7 @@ func (act2MainBattleHook) TickEnemies(ctx *simCtx, dt, t float64) {
 			if st.TimeoutLimit > 0 && st.AliveTime >= st.TimeoutLimit && !st.TimeoutTriggered {
 				st.TimeoutTriggered = true
 				e.invincible = false
+				ctx.freezeBossProgressBeforeExecution(e, true)
 				ctx.DamageEnemyTrue(e, e.hp+1, t)
 				continue
 			}
@@ -523,15 +583,24 @@ func (act2MainBattleHook) TickEnemies(ctx *simCtx, dt, t float64) {
 			} else {
 				e.invincible = false
 			}
-			// 定期激活地图上的弱化节点（PRTS 20s 模式）
+			// 仅在场上无存活侵入式调用(mpprhd)时由 PRTS 兜底远程激活弱化节点，避免与 mpprhd.Click 双重激活
 			if len(cs.WeakNodes) > 0 {
-				st.PrtsNodeCD -= dt
-				if st.PrtsNodeCD <= 0 {
-					st.PrtsNodeCD = 35.0
-					for _, n := range cs.WeakNodes {
-						if n.PlayerRem <= 0 {
-							n.PrtsRem = 20.0
-							break
+				hasMpprhd := false
+				for _, cand := range *ctx.enemies {
+					if cand != nil && cand.alive() && !cand.leaked && !cand.offMap && isAct2MainMobMpprhd(cand.spec.EnemyID) {
+						hasMpprhd = true
+						break
+					}
+				}
+				if !hasMpprhd {
+					st.PrtsNodeCD -= dt
+					if st.PrtsNodeCD <= 0 {
+						st.PrtsNodeCD = 35.0
+						for _, n := range cs.WeakNodes {
+							if n.PlayerRem <= 0 {
+								n.PrtsRem = 20.0
+								break
+							}
 						}
 					}
 				}
@@ -544,6 +613,22 @@ func (act2MainBattleHook) TickEnemies(ctx *simCtx, dt, t float64) {
 					act2MainEndMpprmeReborn(e, st)
 				}
 				continue
+			}
+			// CardBoom (限制写入: init=5, cd=999, duration=20): 源石封印待部署区费用最高>最右侧的 4 名干员 20s
+			if st.CardBoomFlying {
+				st.CardBoomFlightRem -= dt
+				if st.CardBoomFlightRem <= 1e-9 {
+					st.CardBoomFlying = false
+					st.CardBoomFlightRem = 0
+					sealAct2MainCards(ctx, 4, act2MainCardBoomDurationSec)
+				}
+			} else {
+				st.CardBoomRem -= dt
+				if st.CardBoomRem <= 1e-9 {
+					st.CardBoomRem = 999.0
+					st.CardBoomFlying = true
+					st.CardBoomFlightRem = act2MainCardBoomFlightSec
+				}
 			}
 			// Hover 倒计时
 			if st.Hovering {
@@ -572,77 +657,122 @@ func (act2MainBattleHook) TickEnemies(ctx *simCtx, dt, t float64) {
 					}
 				}
 			}
-			// FireBall (cd=12/init=12): 半径 1.5 法术溅射，240% 随距离衰减至 100%
+			// FireBall (cd=12/init=12): 光球每飞行 0.25s，影响半径 -0.075(至 0.45)，伤害倍率 -10%(至 100%)，最多衰减 14 次
 			st.FireBallRem -= dt
 			if st.FireBallRem <= 0 {
 				st.FireBallRem = st.FireBallCD
 				var center *operator
-				bestD := math.MaxFloat64
 				if ctx.ops != nil {
-					for _, op := range *ctx.ops {
-						if op == nil || !op.alive() {
-							continue
-						}
-						d := math.Hypot(op.cell[0]-e.position[0], op.cell[1]-e.position[1])
-						if d < bestD {
-							bestD = d
-							center = op
-						}
-					}
+					center = nearestChapterTarget(e, *ctx.ops, math.Inf(1), t)
 				}
 				if center != nil {
 					dest := center.cell
 					atkVal := e.atk()
-					deliver := func(_ float64, _ *Verdict) {
+					castT := t
+					deliver := func(hitT float64, _ *Verdict) {
 						if ctx.ops == nil {
 							return
 						}
+						flight := hitT - castT
+						if flight < 0 {
+							flight = 0
+						}
+						steps := int(flight / 0.25)
+						if steps > 14 {
+							steps = 14
+						}
+						radius := math.Max(0.45, 1.5-0.075*float64(steps))
+						scale := math.Max(1.0, 2.4-0.1*float64(steps))
 						for _, op := range *ctx.ops {
 							if op == nil || !op.alive() {
 								continue
 							}
-							d := math.Hypot(op.cell[0]-dest[0], op.cell[1]-dest[1])
-							if d <= 1.5 {
-								scale := 2.4 - 1.4*(d/1.5)
-								if scale < 1.0 {
-									scale = 1.0
-								}
+							if math.Hypot(op.cell[0]-dest[0], op.cell[1]-dest[1]) <= radius+1e-9 {
 								dmg := resolveDamage(atkVal*scale, "MAGIC", 1.0, op.defense(), op.res(), op.dodgeVs("MAGIC"))
 								op.takeWithMeta(dmg, "MAGIC", nil, 0)
 							}
 						}
 					}
-					if !logosTrySpawnHomingSkillProjectile(*ctx.ops, e, center, dest, true, "FireBall", "projectile_enemy_mpprme_ball", 2.0, e.spec.Name+"→FireBall", t, ctx.verdict, deliver) {
+					if !spawnEnemySkillProjectile(ctx, e, center, dest, true, "FireBall", "projectile_enemy_mpprme_ball", e.spec.Name+"→FireBall", t, deliver) {
 						deliver(t, ctx.verdict)
 					}
 				}
 			}
-			// StartFlyRay (cd=30/init=10, 重生后): 20s 光束每秒 50% ATK 法伤
+			// StartFlyRay (cd=30/init=10, 重生后): 场上存在未被我方激活的弱化节点时触发，
+			// 向各未激活弱化节点发射 20s 光线，仅对光线路径上的我方单位每秒造成 50% ATK 法伤，
+			// 且近地悬浮期间损失 >= 30% 最大生命会提前坠落并中断光线。
 			if st.RebornCount > 0 {
 				if st.RayActiveRem > 0 {
 					st.RayActiveRem -= dt
+					if st.RayActiveRem <= 0 {
+						st.RayActiveRem = 0
+					}
 					st.RayTickAccum += dt
 					for st.RayTickAccum >= 1.0 {
 						st.RayTickAccum -= 1.0
-						if ctx.ops != nil {
+						if ctx.ops != nil && len(cs.WeakNodes) > 0 {
 							for _, op := range *ctx.ops {
 								if op == nil || !op.alive() {
 									continue
 								}
-								dmg := resolveDamage(e.atk()*0.50, "MAGIC", 1.0, op.defense(), op.res(), op.dodgeVs("MAGIC"))
-								op.takeWithMeta(dmg, "MAGIC", nil, 0)
+								hit := false
+								for _, n := range cs.WeakNodes {
+									if n.PlayerRem > 0 {
+										continue
+									}
+									if act2MainPointToSegmentDist(op.cell[0], op.cell[1], e.position[0], e.position[1], float64(n.Cell[0]), float64(n.Cell[1])) <= 0.6 {
+										hit = true
+										break
+									}
+								}
+								if hit {
+									// 法术生命流失：受法抗影响，无视闪避
+									dmg := resolveDamage(e.atk()*0.50, "MAGIC", 1.0, op.defense(), op.res(), 0)
+									op.takeWithMeta(dmg, "MAGIC", nil, 0)
+								}
 							}
 						}
 					}
 				} else {
 					st.FlyRayRem -= dt
 					if st.FlyRayRem <= 0 {
-						st.FlyRayRem = st.FlyRayCD
-						st.RayActiveRem = 20.0
-						st.RayTickAccum = 0
+						hasUnclaimedNode := false
+						for _, n := range cs.WeakNodes {
+							if n.PlayerRem <= 0 {
+								hasUnclaimedNode = true
+								break
+							}
+						}
+						if hasUnclaimedNode {
+							st.FlyRayRem = st.FlyRayCD
+							st.RayActiveRem = 20.0
+							st.RayTickAccum = 0
+							if !st.Hovering {
+								st.Hovering = true
+								st.HoverRem = 25.0
+								st.HoverStartHP = e.hp
+								e.spec.IsFlying = true
+								releaseEnemyBlock(e)
+							}
+						}
 					}
 				}
 			}
 		}
 	}
+}
+
+func act2MainPointToSegmentDist(px, py, ax, ay, bx, by float64) float64 {
+	dx, dy := bx-ax, by-ay
+	lenSq := dx*dx + dy*dy
+	if lenSq <= 1e-9 {
+		return math.Hypot(px-ax, py-ay)
+	}
+	t := ((px-ax)*dx + (py-ay)*dy) / lenSq
+	if t < 0 {
+		t = 0
+	} else if t > 1 {
+		t = 1
+	}
+	return math.Hypot(px-(ax+t*dx), py-(ay+t*dy))
 }

@@ -362,7 +362,7 @@ func TestWisdelProductionS3AmmoIntervalAndExplosionMainLoop(t *testing.T) {
 		t.Fatalf("decode E2 S3 config: %v", err)
 	}
 
-	wantATK := opSpec.ATK * (1.0 + cfg.S3Atk) // *(1 + 1.8) = 2.8x
+	wantATK := opSpec.ATK * (1.0 + cfg.S3Atk)                    // *(1 + 1.8) = 2.8x
 	wantInterval := (2.1 + cfg.S3BaseAttackTime) * 100.0 / 107.0 // Mod3 +7 ASPD
 	op := &operator{
 		spec:        opSpec,
@@ -455,14 +455,14 @@ func TestWisdelMainLoopCamouflageWardSynergyAndRetreatCleanup(t *testing.T) {
 	}
 	op := &operator{
 		spec: OperatorSpec{
-			CharID:   wisdelCharID,
-			Name:     "维什戴尔",
-			Cell:     [2]int{3, 2},
-			MaxHP:    1800,
-			ATK:      800,
-			Range:    [][2]int{{4, 2}, {5, 2}},
-			Skill:    &SkillSpec{SPType: spAuto, SPCost: 10, InitSP: 0, Increment: 1, MaxCharge: 1},
-			RNGSeed:  42,
+			CharID:  wisdelCharID,
+			Name:    "维什戴尔",
+			Cell:    [2]int{3, 2},
+			MaxHP:   1800,
+			ATK:     800,
+			Range:   [][2]int{{4, 2}, {5, 2}},
+			Skill:   &SkillSpec{SPType: spAuto, SPCost: 10, InitSP: 0, Increment: 1, MaxCharge: 1},
+			RNGSeed: 42,
 		},
 		hp:          1800,
 		cell:        [2]float64{3, 2},

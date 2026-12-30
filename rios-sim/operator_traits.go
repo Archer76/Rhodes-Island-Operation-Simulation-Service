@@ -464,12 +464,15 @@ func strOr(a, b any) string {
 // 它们各自只有一个判据词，**必须与 Python 逐字一致**——差一个字就会静默变成
 // 另一种攻击类型 / 不治疗 / 丢了弱点伤害。
 
-// TextDerived 是三项由文本推出的字段。
+const ringHealerSubProfession = "ringhealer"
+
+// TextDerived includes structured branch traits that vary in their wording.
 type TextDerived struct {
 	//: `"MAGIC" if "法术伤害" in trait else "PHYSICAL"`（特性正文）。
 	DamageType string `json:"damage_type_text"`
 	//: 特性正文含「恢复友方单位生命」= 这个人的平A 是治疗。
-	Heals bool `json:"heals"`
+	Heals       bool `json:"heals"`
+	HealTargets int  `json:"heal_targets,omitempty"`
 	//: 特性正文含「技能可以治疗友方单位」= 这个人**技能开启期间**的平A 是治疗
 	//: （守护者那一族：斑点 `char_284_spot`）。
 	//:
@@ -565,6 +568,74 @@ func isRetreatRefundDescription(desc string) bool {
 // 而那个症状（斑点一整场打不出一次治疗）看起来像「治疗没接」。
 const healsOnSkillTrait = "技能可以治疗友方单位"
 
+func (traits *TextDerived) applyMedicBranch(sub string) {
+	if sub == ringHealerSubProfession {
+		traits.Heals = true
+		traits.HealTargets = 3
+	}
+}
+
+// moduleTalentBBFloat scans normal combat module parts' addOrOverrideTalentDataBundle
+// candidates matching (elite, level, potential) and returns the last matched value for key.
+func moduleTalentBBFloat(parts []json.RawMessage, elite, level, potential int, key string) (float64, bool) {
+	if len(parts) == 0 || key == "" {
+		return 0, false
+	}
+	havePot := potential - 1
+	if havePot < 0 {
+		havePot = 0
+	}
+	var out float64
+	found := false
+	for _, pRaw := range parts {
+		var part struct {
+			ValidInGameTag string `json:"validInGameTag"`
+			IsToken        bool   `json:"isToken"`
+			Bundle         struct {
+				Candidates []struct {
+					UnlockCondition struct {
+						Phase any  `json:"phase"`
+						Level *int `json:"level"`
+					} `json:"unlockCondition"`
+					RequiredPotentialRank *int              `json:"requiredPotentialRank"`
+					Blackboard            []json.RawMessage `json:"blackboard"`
+				} `json:"candidates"`
+			} `json:"addOrOverrideTalentDataBundle"`
+		}
+		if err := json.Unmarshal(pRaw, &part); err != nil {
+			continue
+		}
+		if part.ValidInGameTag != "" || part.IsToken {
+			continue
+		}
+		for _, cand := range part.Bundle.Candidates {
+			if phaseOf(cand.UnlockCondition.Phase) > elite {
+				continue
+			}
+			if cand.UnlockCondition.Level != nil && *cand.UnlockCondition.Level > level {
+				continue
+			}
+			if cand.RequiredPotentialRank != nil && *cand.RequiredPotentialRank > havePot {
+				continue
+			}
+			for _, bRaw := range cand.Blackboard {
+				var b struct {
+					Key   string   `json:"key"`
+					Value *float64 `json:"value"`
+				}
+				if err := json.Unmarshal(bRaw, &b); err != nil {
+					continue
+				}
+				if b.Key == key && b.Value != nil {
+					out = *b.Value
+					found = true
+				}
+			}
+		}
+	}
+	return out, found
+}
+
 // textDerived 复刻 `verify.py:305-308` 与 `:329-331`。
 //
 // ⚠ `weakness_damage` 的判据文本 `tal_text` 是**所有候选**的描述拼接，
@@ -651,4 +722,9 @@ func pairsToDict(raws []json.RawMessage) map[string]float64 {
 		}
 	}
 	return out
+}
+
+// Shared exclusion in normal target selection, including active skills.
+func allowsFlyingTarget(charID string) bool {
+	return charID != clemntID && charID != wisdelCharID && charID != catap2CharID
 }

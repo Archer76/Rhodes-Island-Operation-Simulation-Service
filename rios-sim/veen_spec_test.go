@@ -286,8 +286,7 @@ func TestVeenS3Chain(t *testing.T) {
 		t.Fatal("last volley")
 	}
 	o.skillActive = true
-	useSkill(ops, [2]int{2, 2})
-	veenStopRequested(ops)
+	(&simCtx{ops: &ops}).requestSkill(SkillUseSpec{Cell: [2]int{2, 2}}, 0)
 	if o.skillActive || o.skillReq {
 		t.Fatal("manual stop")
 	}

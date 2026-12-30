@@ -438,7 +438,7 @@ func (whitw2Handler) ModifyInterval(o *operator, cur float64) float64 {
 	if !ok || !rt.Config.HasModuleX || !rt.FirstSkillActivated || rt.Config.T2ModXASPD <= 0 {
 		return cur
 	}
-	return cur * 100.0 / math.Max(aspdMin, 100.0+rt.Config.T2ModXASPD)
+	return cur * 100.0 / clampASPD(100.0+rt.Config.T2ModXASPD)
 }
 
 // T1 阶段 2：命中敌人附加 2s 沉默。
@@ -578,7 +578,7 @@ func (whitw2Handler) Tick(ops []*operator, enemies []*enemy, dt, t float64, spec
 			intvl = 1.3
 		}
 		if rt.Config.HasModuleX && rt.FirstSkillActivated && rt.Config.T2ModXASPD > 0 {
-			intvl = intvl * 100.0 / math.Max(aspdMin, 100.0+rt.Config.T2ModXASPD)
+			intvl = intvl * 100.0 / clampASPD(100.0+rt.Config.T2ModXASPD)
 		}
 		rt.DroneAttackAccum += dt
 		for rt.DroneAttackAccum+1e-9 >= intvl {

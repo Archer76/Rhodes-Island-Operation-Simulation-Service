@@ -49,6 +49,18 @@ func entelechiaFriendlyHealRestriction(st *OperatorStats) (*FriendlyHealRestrict
 	}
 	return r, nil
 }
+
+// Check the roster-level restriction before generating rescue candidates.
+// Temporary restrictions are evaluated on the live operator at the death frame.
+func (st *OperatorStats) acceptsFriendlyHealing() bool {
+	restriction, err := entelechiaFriendlyHealRestriction(st)
+	if err != nil {
+		return false
+	}
+	probe := operator{spec: OperatorSpec{CharID: st.CharID, FriendlyHealRestriction: restriction}}
+	return probe.acceptsFriendlyHealing()
+}
+
 func (o *operator) acceptsFriendlyHealing() bool {
 	if o == nil || o.unhealable {
 		return false

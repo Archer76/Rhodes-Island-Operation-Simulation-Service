@@ -60,8 +60,8 @@ func TestStatusKernels_FragileAndMagicFragileInSim(t *testing.T) {
 		dmgType string
 		want    float64
 	}{
-		{"PHYSICAL", 120},       // 100 * 1.20
-		{"TRUE", 120},           // 100 * 1.20
+		{"PHYSICAL", 120},          // 100 * 1.20
+		{"TRUE", 120},              // 100 * 1.20
 		{"MAGIC", 100 * 1.5 * 1.2}, // 100 * 1.50 * 1.20 = 180
 	} {
 		beforeHP := e2.hp

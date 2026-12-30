@@ -36,7 +36,7 @@ func buildAct4MainMechSpec(st *Stage, raw map[string]json.RawMessage, difficulty
 	code := strings.ToLower(st.Code)
 	matched := strings.Contains(lid, "17-") || strings.Contains(lid, "main_17") || strings.Contains(lid, "hard_17") ||
 		strings.HasPrefix(code, "17-") || strings.HasPrefix(code, "h17-")
-	if !matched {
+	if !matched && !stageHasBoss(st, "enemy_1591_mutwin", "enemy_1593_musnake") {
 		return nil
 	}
 	cfg := act4MainMechConfig{
@@ -47,22 +47,13 @@ func buildAct4MainMechSpec(st *Stage, raw map[string]json.RawMessage, difficulty
 		FirewallDR:   0.9,
 	}
 	if raw != nil && len(raw["predefines"]) > 0 {
-		var pre struct {
-			TokenInsts []struct {
-				Position struct {
-					Row int `json:"row"`
-					Col int `json:"col"`
-				} `json:"position"`
-				Inst struct {
-					CharacterKey string `json:"characterKey"`
-				} `json:"inst"`
-			} `json:"tokenInsts"`
+		pre, err := parseChapterPredefines(raw["predefines"], st.Map.Height)
+		if err != nil {
+			return err
 		}
-		if json.Unmarshal(raw["predefines"], &pre) == nil {
-			for _, tk := range pre.TokenInsts {
-				if tk.Inst.CharacterKey == "trap_329_rift" {
-					cfg.RiftCells = append(cfg.RiftCells, [2]int{tk.Position.Col, tk.Position.Row})
-				}
+		for _, tk := range pre.Tokens {
+			if tk.Key == "trap_329_rift" {
+				cfg.RiftCells = append(cfg.RiftCells, tk.Cell)
 			}
 		}
 	}
@@ -122,15 +113,19 @@ type act4MainEnemyState struct {
 	InFakeDeath    bool
 
 	// 终始 (musnake)
-	AliveTime        float64
-	TimeoutLimit     float64
-	TimeoutPenalty   int
-	TimeoutTriggered bool
-	StepKillNext     float64 // 0.8, 0.6, 0.4, 0.2
-	StepKillActive   bool
-	StepKillRem      float64
-	InjuredCount     int
-	HealCount        int
+	AliveTime                              float64
+	TimeoutLimit                           float64
+	TimeoutPenalty                         int
+	TimeoutTriggered                       bool
+	StepKillNext                           float64 // 0.8, 0.6, 0.4, 0.2
+	StepKillActive                         bool
+	StepRatio, InjuredRatio                float64
+	PhaseClicks, NormalClicks, FinalClicks int
+	NormalRem, FinalDelay                  float64
+	FinalWait                              bool
+	StepKillRem                            float64
+	InjuredCount                           int
+	HealCount                              int
 
 	// 泄漏源 (murad)
 	MuradRevealed    bool
@@ -206,13 +201,19 @@ func (act4MainBattleHook) OnEnemyInit(e *enemy) {
 			VertRem:     20.0,
 		})
 	case strings.HasPrefix(id, "enemy_1593_musnake"):
+		nums, _ := parseAct56TalentBBFromRaw(e.spec.RawSources)
+		step := bossNum(nums, "StepKill.hp_ratio", 0.2)
+		injured := parseAct56SkillsFromRaw(e.spec.RawSources)["Injured"]
 		e.spec.Unblockable = true
 		setEnemyActState(e, act4MainID, &act4MainEnemyState{
 			Kind:           "musnake",
+			StepRatio:      step,
+			InjuredRatio:   bossNum(injured.Nums, "hp_ratio", 0.05),
+			NormalRem:      5,
 			HasFirewall:    true,
 			TimeoutLimit:   cs.SnakeTimeout,
 			TimeoutPenalty: 50,
-			StepKillNext:   0.8,
+			StepKillNext:   1 - step,
 			HorizCD:        25.0,
 			HorizRem:       15.0,
 		})
@@ -292,8 +293,8 @@ func (act4MainBattleHook) FilterEnemyDamageTyped(e *enemy, amount float64, dmgTy
 	}
 
 	// 防火墙：物法伤害 90% 减伤（真实伤害穿透；开启缺口时减伤归零）
-	if st.HasFirewall && !strings.EqualFold(dmgType, "TRUE") {
-		breached := st.FirewallBreachRem > 0 || (hasCs && cs.FirewallBreachRem > 0)
+	if st.HasFirewall && isPhysOrArtsDamage(strings.ToUpper(dmgType)) {
+		breached := st.FirewallBreachRem > 0 || (st.Kind != "musnake" && hasCs && cs.FirewallBreachRem > 0)
 		if !breached {
 			dr := 0.9
 			if hasCs && cs.FirewallDR > 0 {
@@ -303,8 +304,30 @@ func (act4MainBattleHook) FilterEnemyDamageTyped(e *enemy, amount float64, dmgTy
 		}
 	}
 
+	return amount
+}
+
+func (act4MainBattleHook) FilterEnemyDamage(e *enemy, amount float64, src *operator) float64 {
+	if e == nil || amount <= 0 || amount < e.hp {
+		return amount
+	}
+	st, ok := getEnemyActState[act4MainEnemyState](e, act4MainID)
+	if !ok {
+		return amount
+	}
+	if st.Kind == "musnake" && !st.TimeoutTriggered {
+		if !st.FinalWait && !st.StepKillActive {
+			st.FinalWait = true
+			st.FinalDelay = 0.5
+			st.FinalClicks = 0
+			e.hp = 1
+			setBossImmunity(e, true)
+			e.spec.SkillAtkNoNormal = true
+		}
+		return 0
+	}
 	// AMa-10异构体 双子假死判定
-	if st.Kind == "mutwin" && amount >= e.hp && e.sim != nil && e.sim.enemies != nil {
+	if st.Kind == "mutwin" && e.sim != nil && e.sim.enemies != nil {
 		var other *enemy
 		var otherSt *act4MainEnemyState
 		for _, cand := range *e.sim.enemies {
@@ -338,7 +361,6 @@ func (act4MainBattleHook) FilterEnemyDamageTyped(e *enemy, amount float64, dmgTy
 			return 0
 		}
 	}
-
 	return amount
 }
 
@@ -350,10 +372,13 @@ func (act4MainBattleHook) OnEnemyDamagedTyped(e *enemy, dealt float64, dmgType s
 	if !ok || st.Kind != "musnake" {
 		return
 	}
-	if e.spec.HP > 0 && !st.StepKillActive && st.StepKillNext > 0.05 {
+	if e.spec.HP > 0 && !st.FinalWait && !st.StepKillActive && st.StepKillNext > 0.05 {
 		ratio := e.hp / e.spec.HP
 		if ratio <= st.StepKillNext {
-			st.StepKillNext -= 0.2
+			st.StepKillNext = 1 - (math.Floor((1-ratio)/st.StepRatio+1e-9)+1)*st.StepRatio
+			st.PhaseClicks = 0
+			setBossImmunity(e, true)
+			e.spec.SkillAtkNoNormal = true
 			st.StepKillActive = true
 			st.StepKillRem = 10.0
 		}
@@ -369,6 +394,10 @@ func (act4MainBattleHook) OnEnemyDeath(e *enemy, ctx *simCtx, life *int, t float
 		return
 	}
 	cs, hasCs := getCtxActState[act4MainCtxState](ctx, act4MainID)
+	if st.Kind == "mutwin" && len(e.spec.BossBranches["boss"]) > 0 {
+		ctx.releaseBossWave(t)
+		ctx.summonBranch(e, "boss", t)
+	}
 	if st.Kind == "musnake" && st.TimeoutTriggered && life != nil {
 		*life -= st.TimeoutPenalty
 	}
@@ -391,6 +420,11 @@ func act4MainOpenFirewallBreach(ctx *simCtx, cs *act4MainCtxState, dur float64) 
 			continue
 		}
 		if st, ok := getEnemyActState[act4MainEnemyState](e, act4MainID); ok && st.HasFirewall {
+			if st.Kind == "musnake" {
+				st.NormalRem = dur
+				st.NormalClicks = 0
+				continue
+			}
 			st.FirewallBreachRem = math.Max(st.FirewallBreachRem, dur)
 		}
 	}
@@ -407,47 +441,31 @@ func act4MainAddOpDot(cs *act4MainCtxState, op *operator, dps, dur float64) {
 	})
 }
 
-func act4MainFireLineAttack(ctx *simCtx, cs *act4MainCtxState, e *enemy, horizontal bool, physScale, stunDur, trueDPS, dotDur float64) {
+func act4MainFireLineAttack(ctx *simCtx, cs *act4MainCtxState, e *enemy, horizontal bool, physScale, stunDur, trueDPS, dotDur float64) bool {
 	if ctx == nil || ctx.ops == nil || e == nil {
-		return
+		return false
 	}
-	ec := [2]int{int(math.RoundToEven(e.position[0])), int(math.RoundToEven(e.position[1]))}
-	var targets []*operator
+	// Information Flood selects one direction in a three-lane band. Each
+	// lane then collides independently, ignoring targetability (enemy_skill).
+	axis := 1
+	if horizontal {
+		axis = 0
+	}
+	origin := cellOf(e.position)
+	var target *operator
 	for _, op := range *ctx.ops {
-		if op == nil || !op.alive() {
+		if op == nil || !CanEnemySelectOperator(e, op, selAbility, op.blockCamo, ctx.Now()) {
 			continue
 		}
-		oc := [2]int{int(math.RoundToEven(op.cell[0])), int(math.RoundToEven(op.cell[1]))}
-		if (horizontal && oc[1] == ec[1]) || (!horizontal && oc[0] == ec[0]) {
-			targets = append(targets, op)
+		if math.Abs(op.cell[1-axis]-float64(origin[1-axis])) > 1 {
+			continue
+		}
+		if target == nil || higherEnemyPriority(op, target) {
+			target = op
 		}
 	}
-	// 若同排/同列无干员，退化为取最近在场干员所在行/列
-	if len(targets) == 0 {
-		var nearest *operator
-		bestD := math.MaxFloat64
-		for _, op := range *ctx.ops {
-			if op == nil || !op.alive() {
-				continue
-			}
-			d := math.Hypot(op.cell[0]-e.position[0], op.cell[1]-e.position[1])
-			if d < bestD {
-				bestD = d
-				nearest = op
-			}
-		}
-		if nearest != nil {
-			nc := [2]int{int(math.RoundToEven(nearest.cell[0])), int(math.RoundToEven(nearest.cell[1]))}
-			for _, op := range *ctx.ops {
-				if op == nil || !op.alive() {
-					continue
-				}
-				oc := [2]int{int(math.RoundToEven(op.cell[0])), int(math.RoundToEven(op.cell[1]))}
-				if (horizontal && oc[1] == nc[1]) || (!horizontal && oc[0] == nc[0]) {
-					targets = append(targets, op)
-				}
-			}
-		}
+	if target == nil {
+		return false
 	}
 	applyLineHit := func(op *operator, atkVal float64) {
 		if op == nil || !op.alive() {
@@ -469,11 +487,9 @@ func act4MainFireLineAttack(ctx *simCtx, cs *act4MainCtxState, e *enemy, horizon
 	atkVal := e.atk()
 	hint := "VerticalLine"
 	fallbackKey := "projectile_enemy_muama_line_v"
-	dirs := [][2]float64{{0, 1}, {0, -1}}
 	if horizontal {
 		hint = "HorizontalLineAttack"
 		fallbackKey = "projectile_enemy_muama_line_h"
-		dirs = [][2]float64{{1, 0}, {-1, 0}}
 	}
 	if strings.Contains(e.spec.EnemyID, "mutwin") {
 		if horizontal {
@@ -483,23 +499,17 @@ func act4MainFireLineAttack(ctx *simCtx, cs *act4MainCtxState, e *enemy, horizon
 		}
 	}
 	ps, _ := resolveEnemyAbilityProjectile(e.spec.EnemyID, hint, fallbackKey)
-	if _, s3Cells, moveScale := findActiveLogosS3(*ctx.ops); len(s3Cells) > 0 && moveScale > 0 {
-		maxDist := 24.0
-		spawnedAny := false
-		for _, dir := range dirs {
-			if logosTrySpawnPiercingLinearProjectileSpec(*ctx.ops, ps, e.position, dir, maxDist, 10.0, e.spec.Name+"→"+hint, ctx.Now(), ctx.verdict, func(op *operator, _ float64, _ *Verdict) {
-				applyLineHit(op, atkVal)
-			}) {
-				spawnedAny = true
-			}
-		}
-		if spawnedAny {
-			return
-		}
+	dir := [2]float64{}
+	dir[axis] = math.Copysign(1, target.cell[axis]-e.position[axis])
+	for offset := -1; offset <= 1; offset++ {
+		pos := e.position
+		pos[1-axis] = float64(origin[1-axis] + offset)
+		p := enemyShot(ps, pos, hint, ctx.Now())
+		p.Mode, p.Dir = ProjMoveLinear, dir
+		p.OnHitOp = func(_ *BattleProjectile, op *operator, _ float64, _ *Verdict) { applyLineHit(op, atkVal) }
+		ctx.enemyProjectiles.Spawn(p)
 	}
-	for _, op := range targets {
-		applyLineHit(op, atkVal)
-	}
+	return true
 }
 
 func (act4MainBattleHook) TickEnemies(ctx *simCtx, dt, t float64) {
@@ -563,15 +573,13 @@ func (act4MainBattleHook) TickEnemies(ctx *simCtx, dt, t float64) {
 			}
 			// HorizontalLineAttack (100% ATK phys + 8s Stun + 120 True/s 8s)
 			st.HorizRem -= dt
-			if st.HorizRem <= 0 {
+			if st.HorizRem <= 0 && act4MainFireLineAttack(ctx, cs, e, true, 1.0, 8.0, 120.0, 8.0) {
 				st.HorizRem = st.HorizCD
-				act4MainFireLineAttack(ctx, cs, e, true, 1.0, 8.0, 120.0, 8.0)
 			}
 			// VerticalLine (100% ATK phys + 10s Stun + 120 True/s 10s)
 			st.VertRem -= dt
-			if st.VertRem <= 0 {
+			if st.VertRem <= 0 && act4MainFireLineAttack(ctx, cs, e, false, 1.0, 10.0, 120.0, 10.0) {
 				st.VertRem = st.VertCD
-				act4MainFireLineAttack(ctx, cs, e, false, 1.0, 10.0, 120.0, 10.0)
 			}
 
 		case "mutwin":
@@ -591,41 +599,39 @@ func (act4MainBattleHook) TickEnemies(ctx *simCtx, dt, t float64) {
 				continue
 			}
 			st.HorizRem -= dt
-			if st.HorizRem <= 0 {
+			if st.HorizRem <= 0 && act4MainFireLineAttack(ctx, cs, e, true, 1.0, 5.0, 200.0, 5.0) {
 				st.HorizRem = st.HorizCD
-				act4MainFireLineAttack(ctx, cs, e, true, 1.0, 5.0, 200.0, 5.0)
 			}
 			st.VertRem -= dt
-			if st.VertRem <= 0 {
+			if st.VertRem <= 0 && act4MainFireLineAttack(ctx, cs, e, false, 1.0, 5.0, 200.0, 5.0) {
 				st.VertRem = st.VertCD
-				act4MainFireLineAttack(ctx, cs, e, false, 1.0, 5.0, 200.0, 5.0)
 			}
 
 		case "musnake":
 			st.AliveTime += dt
 			if st.TimeoutLimit > 0 && st.AliveTime >= st.TimeoutLimit && !st.TimeoutTriggered {
 				st.TimeoutTriggered = true
-				e.invincible = false
+				setBossImmunity(e, false)
 				ctx.DamageEnemyTrue(e, e.hp+1, t)
 				continue
 			}
-			// StepKill 10s 破盾判定窗口
+			if st.NormalRem > 0 {
+				st.NormalRem -= dt
+			}
+			if st.FinalWait {
+				st.FinalDelay = math.Max(0, st.FinalDelay-dt)
+				continue
+			}
 			if st.StepKillActive {
-				breached := st.FirewallBreachRem > 0 || cs.FirewallBreachRem > 0
-				if breached {
+				st.StepKillRem -= dt
+				if st.StepKillRem <= 1e-9 {
 					st.StepKillActive = false
-					st.StepKillRem = 0
-					st.InjuredCount++
-					ctx.DamageEnemyTrue(e, e.spec.HP*0.05, t)
-					e.applyDowned(7.0)
-				} else {
-					st.StepKillRem -= dt
-					if st.StepKillRem <= 0 {
-						st.StepKillActive = false
-						st.HealCount++
-						e.hp = math.Min(e.spec.HP, e.hp+e.spec.HP*0.20)
-					}
+					setBossImmunity(e, false)
+					e.spec.SkillAtkNoNormal = false
+					st.HealCount++
+					e.hp = math.Min(e.spec.HP, e.hp+e.spec.HP*st.StepRatio)
 				}
+				continue
 			}
 			// GlobalLineAttack (cd=25/init=15, 10s Stun + 300 True/s 10s)
 			if !e.isDowned() {
@@ -762,4 +768,72 @@ func interpLegPoint(pts [][2]float64, u float64) [2]float64 {
 		acc += seg
 	}
 	return pts[len(pts)-1]
+}
+
+// Device actions address the boss tile. Only the uppermost active window
+// accepts the click, and clicks never carry over to a different window.
+func (act4MainBattleHook) InteractiveDeviceCells(spec *Spec) [][2]int {
+	var cells [][2]int
+	if spec != nil {
+		for _, sp := range spec.Spawns {
+			if sp.EnemyID == "enemy_1593_musnake" {
+				cells = append(cells, bossCell(bossStart(sp, [2]float64{})))
+			}
+			for _, child := range sp.BossBranches["boss"] {
+				if child.EnemyID == "enemy_1593_musnake" {
+					cells = append(cells, bossCell(bossStart(child, [2]float64{})))
+				}
+			}
+		}
+	}
+	return cells
+}
+
+func (act4MainBattleHook) OnDeviceSkillUse(ctx *simCtx, cell [2]int, t float64) bool {
+	if ctx.enemies == nil {
+		return false
+	}
+	for _, e := range *ctx.enemies {
+		st, ok := getEnemyActState[act4MainEnemyState](e, act4MainID)
+		if !ok || st.Kind != "musnake" || !e.alive() || e.offMap || e.leaked || bossCell(e.position) != cell {
+			continue
+		}
+		switch {
+		case st.FinalWait:
+			if st.FinalDelay > 1e-9 {
+				return false
+			}
+			st.FinalClicks++
+			if st.FinalClicks == 15 {
+				setBossImmunity(e, false)
+				e.hp = 0
+				releaseEnemyBlock(e)
+				ctx.skipBossWave = true
+				ctx.skippedWave = e.spec.BossWave
+				ctx.releaseBossWave(t)
+			}
+		case st.StepKillActive:
+			st.PhaseClicks++
+			if st.PhaseClicks == 10 {
+				st.StepKillActive = false
+				st.InjuredCount++
+				setBossImmunity(e, false)
+				e.spec.SkillAtkNoNormal = false
+				ctx.DamageEnemyTrue(e, e.spec.HP*st.InjuredRatio, t)
+				if !st.FinalWait {
+					e.applyDowned(7)
+				}
+			}
+		case st.NormalRem > 0:
+			st.NormalClicks++
+			if st.NormalClicks == 10 {
+				st.NormalRem = 0
+				st.FirewallBreachRem = math.Inf(1)
+			}
+		default:
+			return false
+		}
+		return true
+	}
+	return false
 }

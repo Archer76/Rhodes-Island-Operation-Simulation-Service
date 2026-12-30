@@ -10,6 +10,7 @@ import (
 // Published stage/raw/roster/library data are read-only; builders own outputs.
 // Separate stage paths preserve the historical gate loader's difficulty rules.
 type buildInputs struct {
+	weighted                bool
 	level, path, difficulty string
 	stageOnce               sync.Once
 	stage                   *Stage
@@ -37,6 +38,7 @@ type buildInputs struct {
 }
 
 type opOutCacheKey struct {
+	planIdx    int
 	charID     string
 	operator   string
 	elite      int

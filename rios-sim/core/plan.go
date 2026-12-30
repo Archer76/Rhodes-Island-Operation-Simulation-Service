@@ -88,9 +88,11 @@ type RetreatOrder struct {
 
 // SkillOrder 是一条开技能。
 type SkillOrder struct {
-	Operator string  `json:"operator"`
-	Time     float64 `json:"time"`
-	Slot     int     `json:"slot"`
+	// Occurrence is one-based among this operator's plan entries. Zero selects by planned time.
+	Occurrence int     `json:"occurrence,omitempty"`
+	Operator   string  `json:"operator"`
+	Time       float64 `json:"time"`
+	Slot       int     `json:"slot"`
 }
 
 // EntityDeployOrder deploys an entity belonging to a planned operator.
@@ -108,6 +110,12 @@ type SkillStopOrder struct {
 	Time     float64 `json:"time"`
 }
 
+// DeviceSkillOrder requests activating a stage device skill at a map cell.
+type DeviceSkillOrder struct {
+	Cell [2]int  `json:"cell"`
+	Time float64 `json:"time"`
+}
+
 // PlayPlan 是一份完整的打法。
 //
 // ⚠ 不叫 `Plan`：本包里 `Spec` 一族已经在用「规格」这个词，而「计划」是它的
@@ -117,6 +125,7 @@ type PlayPlan struct {
 	Deploys       []DeployOrder       `json:"deploys"`
 	Retreats      []RetreatOrder      `json:"retreats"`
 	Skills        []SkillOrder        `json:"skills"`
+	DeviceSkills  []DeviceSkillOrder  `json:"device_skills,omitempty"`
 	Title         string              `json:"title"`
 	Notes         string              `json:"notes"`
 	EntityDeploys []EntityDeployOrder `json:"entity_deploys,omitempty"`
@@ -433,8 +442,13 @@ func ParsePlanShape(obj map[string]json.RawMessage) (PlayPlan, error) {
 			if err != nil {
 				return plan, fmt.Errorf("第 %d 条开技能的 %v", i+1, err)
 			}
-			plan.Skills = append(plan.Skills,
-				SkillOrder{Operator: op, Time: *t, Slot: slot})
+			var occurrence int
+			if raw, ok := r["occurrence"]; ok {
+				if err := json.Unmarshal(raw, &occurrence); err != nil || occurrence < 1 {
+					return plan, fmt.Errorf("skills[%d].occurrence must be a positive integer", i)
+				}
+			}
+			plan.Skills = append(plan.Skills, SkillOrder{Operator: op, Time: *t, Slot: slot, Occurrence: occurrence})
 		}
 	}
 
@@ -557,6 +571,25 @@ func (p *PlayPlan) parseEntityActions(obj map[string]json.RawMessage) error {
 		}
 		p.SkillStops = append(p.SkillStops, SkillStopOrder{Operator: operator, Time: time})
 	}
+	devSkills, err := strictActionRows(obj, "device_skills")
+	if err != nil {
+		return err
+	}
+	for i, row := range devSkills {
+		rawCell, ok := row["cell"]
+		if !ok {
+			rawCell = row["position"]
+		}
+		cell, err := strictEntityPosition(rawCell)
+		if err != nil {
+			return fmt.Errorf("device_skills[%d]: %w", i, err)
+		}
+		time, err := strictActionTime(row)
+		if err != nil {
+			return fmt.Errorf("device_skills[%d]: %w", i, err)
+		}
+		p.DeviceSkills = append(p.DeviceSkills, DeviceSkillOrder{Cell: cell, Time: time})
+	}
 	return nil
 }
 
@@ -619,29 +652,53 @@ func (p PlayPlan) ValidateShape() error {
 	if len(p.Deploys) == 0 {
 		return fmt.Errorf("打法里一个部署都没有")
 	}
-	seen := map[string]bool{}
-	//: 同一格判重用坐标做键——原版就是这么判的（元组相等）。
-	occupied := map[[2]int]string{}
-	for _, d := range p.Deploys {
-		seen[d.Operator] = true
-		if who, dup := occupied[d.Position]; dup {
-			return fmt.Errorf("两个干员挤在同一格 %v：%s 与 %s",
-				d.Position, who, d.Operator)
+	seen := map[string]int{}
+	retreated := map[string]bool{}
+	for _, r := range p.Retreats {
+		if !validActionTime(r.Time) {
+			return fmt.Errorf("invalid retreat time for %q", r.Operator)
 		}
-		occupied[d.Position] = d.Operator
+		retreated[r.Operator] = true
+	}
+	//: 同一格静态重叠仅拦截「两条均无显式 time 且前任无撤退」的明显静态错写；
+	//: 带显式 time 或前任有撤退的跨时间同格复用放行至模拟器运行期占格校验。
+	occupied := map[[2]int]DeployOrder{}
+	for _, d := range p.Deploys {
+		if d.Time != nil && !validActionTime(*d.Time) {
+			return fmt.Errorf("invalid deployment time for %q", d.Operator)
+		}
+		seen[d.Operator]++
+		if prev, dup := occupied[d.Position]; dup {
+			if d.Time == nil && prev.Time == nil && !retreated[prev.Operator] {
+				return fmt.Errorf("两个干员挤在同一格 %v：%s 与 %s",
+					d.Position, prev.Operator, d.Operator)
+			}
+		}
+		occupied[d.Position] = d
 	}
 	for _, r := range p.Retreats {
 		if _, ok := seen[r.Operator]; !ok {
 			return fmt.Errorf("撤退了没部署过的干员：%s", r.Operator)
 		}
 	}
-	for _, s := range p.Skills {
+	for i, s := range p.Skills {
+		if !validActionTime(s.Time) {
+			return fmt.Errorf("skills[%d].time must be finite and nonnegative", i)
+		}
+		if s.Occurrence < 0 || s.Occurrence > seen[s.Operator] {
+			return fmt.Errorf("skills[%d].occurrence does not match a deployment of %q", i, s.Operator)
+		}
 		if _, ok := seen[s.Operator]; !ok {
 			return fmt.Errorf("给没部署的干员开技能：%s", s.Operator)
 		}
 	}
+	for i, ds := range p.DeviceSkills {
+		if !validActionTime(ds.Time) {
+			return fmt.Errorf("device_skills[%d].time must be finite and nonnegative", i)
+		}
+	}
 	for i, d := range p.EntityDeploys {
-		if strings.TrimSpace(d.Owner) == "" || !seen[d.Owner] {
+		if strings.TrimSpace(d.Owner) == "" || seen[d.Owner] == 0 {
 			return fmt.Errorf("entity_deploys[%d].owner must match a planned operator: %q", i, d.Owner)
 		}
 		if !validActionTime(d.Time) {
@@ -649,7 +706,7 @@ func (p PlayPlan) ValidateShape() error {
 		}
 	}
 	for i, s := range p.SkillStops {
-		if strings.TrimSpace(s.Operator) == "" || !seen[s.Operator] {
+		if strings.TrimSpace(s.Operator) == "" || seen[s.Operator] == 0 {
 			return fmt.Errorf("skill_stops[%d].operator must match a planned operator: %q", i, s.Operator)
 		}
 		if !validActionTime(s.Time) {

@@ -31,7 +31,7 @@ func (o *operator) consumeEntelechiaDOTPulse(t float64, target *enemy, v *Verdic
 	raw := bbValue(p.Blackboard, "magic_value", 0)
 	resBefore := target.res()
 	dmg := resolveDamage(raw, "MAGIC", 1, target.def(), resBefore, 0)
-	got := target.take(dmg, o)
+	got := target.takeTyped(dmg, "MAGIC", o, false)
 	killed := got > 0 && !target.alive() && !target.pendingReborn()
 	if killed {
 		target.deathTime = t

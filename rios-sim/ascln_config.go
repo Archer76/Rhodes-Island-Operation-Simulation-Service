@@ -23,8 +23,8 @@ type AsclnRuntimeConfig struct {
 	T2Cnt            int     `json:"t2_cnt"`
 
 	// 模组特性改写
-	TraitDodgeProb  float64 `json:"trait_dodge_prob"`  // Y 模组提升至 0.65 (基础 0.50)
-	TraitMoveSpeed  float64 `json:"trait_move_speed"`  // X 模组特性范围内移速 -0.20
+	TraitDodgeProb float64 `json:"trait_dodge_prob"` // Y 模组提升至 0.65 (基础 0.50)
+	TraitMoveSpeed float64 `json:"trait_move_speed"` // X 模组特性范围内移速 -0.20
 
 	// 技能槽与通用属性
 	Slot            int      `json:"slot"`
@@ -49,12 +49,12 @@ type AsclnRuntimeConfig struct {
 	S2RangeRadius float64 `json:"s2_range_radius"`
 
 	// 技能 3「降临」
-	S3Atk                 float64 `json:"s3_atk"`
-	S3BaseAttackTime      float64 `json:"s3_base_attack_time"`
-	S3TauntLevel          float64 `json:"s3_taunt_level"`
-	S3DamageHitratePhys   float64 `json:"s3_damage_hitrate_physical"`
-	S3DamageHitrateMag    float64 `json:"s3_damage_hitrate_magical"`
-	S3AttackHpRatio       float64 `json:"s3_attack_hp_ratio"`
+	S3Atk               float64 `json:"s3_atk"`
+	S3BaseAttackTime    float64 `json:"s3_base_attack_time"`
+	S3TauntLevel        float64 `json:"s3_taunt_level"`
+	S3DamageHitratePhys float64 `json:"s3_damage_hitrate_physical"`
+	S3DamageHitrateMag  float64 `json:"s3_damage_hitrate_magical"`
+	S3AttackHpRatio     float64 `json:"s3_attack_hp_ratio"`
 
 	// 确定性随机数 Seed
 	RNGSeed uint64 `json:"rng_seed"`
@@ -71,14 +71,14 @@ func decodeAsclnRuntimeConfig(s *AsclnSourceSpec) (*AsclnRuntimeConfig, error) {
 	}
 
 	cfg := &AsclnRuntimeConfig{
-		Slot:            s.Slot,
-		SkillLevel:      s.SkillLevel,
-		T1MaxStackCnt:   3,
-		T1Interval:      1.0,
-		TraitDodgeProb:  0.50, // 伏击客基础特性 50% 双闪
-		RNGSeed:         s.RNGSeed,
-		ConsumedKeys:    make([]string, 0),
-		UnusedKeys:      make([]string, 0),
+		Slot:           s.Slot,
+		SkillLevel:     s.SkillLevel,
+		T1MaxStackCnt:  3,
+		T1Interval:     1.0,
+		TraitDodgeProb: 0.50, // 伏击客基础特性 50% 双闪
+		RNGSeed:        s.RNGSeed,
+		ConsumedKeys:   make([]string, 0),
+		UnusedKeys:     make([]string, 0),
 	}
 	if cfg.RNGSeed == 0 {
 		cfg.RNGSeed = defaultProbRNGSeed

@@ -105,9 +105,9 @@ type Yato2Runtime struct {
 	AloneBonus bool
 
 	// T1 modY ramp & first-retreat 0s respawn
-	T1ArtsStacks        int
-	OrigRedeployTime    float64
-	FirstRetreatUsed    bool
+	T1ArtsStacks     int
+	OrigRedeployTime float64
+	FirstRetreatUsed bool
 
 	// T2 post-skill 10s ATK window
 	T2PostSkillRem float64

@@ -84,11 +84,11 @@ func TestSolverV4_DeathDrivenHealerTargetingCoversDyingOp(t *testing.T) {
 
 func TestSolverV4_SurvivalDiverseBeamProtectsLowDeathAndHealerSlot(t *testing.T) {
 	roles := map[string]opRoleInfo{
-		"桃金娘": {Profession: "PIONEER", IsVanguard: true},
-		"夜莺":  {Profession: "MEDIC", IsSupport: true},
-		"棘刺":  {Profession: "GUARD"},
+		"桃金娘":  {Profession: "PIONEER", IsVanguard: true},
+		"夜莺":   {Profession: "MEDIC", IsSupport: true},
+		"棘刺":   {Profession: "GUARD"},
 		"维什戴尔": {Profession: "SNIPER"},
-		"逻各斯": {Profession: "CASTER"},
+		"逻各斯":  {Profession: "CASTER"},
 	}
 	mk := func(ops []string, kills, deaths int) scoredState {
 		st := make([]CandidateRow, 0, len(ops))

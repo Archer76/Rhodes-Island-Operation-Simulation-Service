@@ -1126,7 +1126,7 @@ func TestTockaRemainingGapsGate(t *testing.T) {
 	spec.ModuleCandidates = append(spec.ModuleCandidates, json.RawMessage(`{"blackboard":[{"key":"future_mod_key","value":3}]}`))
 	gaps = tockaRemainingGapsFromSpec(spec, "冻河", 0)
 	wantIDs := map[string]bool{
-		"tocka.unknown_key.skill.3.future_unknown_skill_key":  false,
+		"tocka.unknown_key.skill.3.future_unknown_skill_key":   false,
 		"tocka.unknown_key.talent.0.future_unknown_talent_key": false,
 		"tocka.unknown_key.module.cand.0.future_mod_key":       false,
 	}

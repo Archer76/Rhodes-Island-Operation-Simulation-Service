@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"math"
+	"strings"
 )
 
 // ProjectileFaction distinguishes enemy projectiles (which interact with
@@ -53,6 +54,9 @@ type BattleProjectile struct {
 	ColliderRadius float64
 	LifeTime       float64
 	Elapsed        float64
+	launchedAt     float64
+	enteredS3      bool
+	barrage        *barragePath
 	MaxDist        float64
 	Traveled       float64
 
@@ -81,10 +85,11 @@ type BattleProjectile struct {
 	OrbitAngularSpeed float64 // rad/s
 
 	// Homing targets (ProjMoveHoming).
-	TargetOp    *operator
-	TargetEnemy *enemy
-	DestPos     [2]float64
-	UseDestPos  bool
+	TargetOp        *operator
+	targetDeploySeq int
+	TargetEnemy     *enemy
+	DestPos         [2]float64
+	UseDestPos      bool
 
 	// Per-target deduplication sets.
 	HitEnemies map[int]bool
@@ -105,10 +110,72 @@ type BattleProjectile struct {
 type ProjectileEngine struct {
 	Projectiles []*BattleProjectile
 	nextID      int
+	ticking     bool
 }
 
 func newProjectileEngine() *ProjectileEngine {
 	return &ProjectileEngine{}
+}
+
+// Only moving shots use the flight queue. Interception flags never determine
+// whether a shot travels (e.g. a non-clearable parabolic shell still flies).
+func enemyShot(ps *ProjectileSpec, pos [2]float64, label string, t float64) *BattleProjectile {
+	if ps == nil || ps.Speed <= 0 || ps.MovementClass == MovementStationary || ps.MovementClass == MovementAttachToTarget {
+		return nil
+	}
+	return &BattleProjectile{
+		Faction: ProjectileFactionEnemy, Mode: ProjMoveHoming, Pos: pos, Label: label, launchedAt: t,
+		ProjectileKey: ps.Key, MovementClass: ps.MovementClass, Speed: ps.Speed,
+		ColliderRadius: ps.ColliderRadius, LifeTime: ps.LifeTime,
+		NotSlowable: !ps.EffectiveSlowable(), NotClearable: !ps.EffectiveClearable(),
+	}
+}
+
+func spawnEnemySkillProjectile(ctx *simCtx, e *enemy, target *operator, dest [2]float64, fixed bool, hint, key, label string, t float64, deliver func(float64, *Verdict)) bool {
+	ps, _ := resolveEnemyAbilityProjectile(e.spec.EnemyID, hint, key)
+	p := enemyShot(ps, e.position, label, t)
+	if p == nil {
+		return false
+	}
+	p.TargetOp, p.DestPos, p.UseDestPos = target, dest, fixed
+	p.OnArrive = func(_ *BattleProjectile, hitT float64, v *Verdict) { deliver(hitT, v) }
+	ctx.enemyProjectiles.Spawn(p)
+	return true
+}
+
+// Snapshot attack parameters at launch. Resolve defenses and hit hooks against
+// the original target and the current battlefield at impact.
+func spawnEnemyAttack(e *enemy, target *operator, ops []*operator, atk float64, times int, t float64) bool {
+	if e.sim == nil || e.spec.ApplyWay != "RANGED" {
+		return false
+	}
+	if e.blockedBy != nil {
+		// Hybrid units switch to a melee Combat action when blocked.
+		profile, ok := lookupEnemyAttackProfile(e.spec.EnemyID)
+		if !ok {
+			return false
+		}
+		for _, a := range profile.Abilities {
+			if strings.HasSuffix(a.Path, "/Combat") && a.Class == "MeleeAttack" {
+				return false
+			}
+		}
+	}
+	ps, _ := resolveEnemyNormalProjectile(e.spec.EnemyID, e.spec.ApplyWay)
+	p := enemyShot(ps, e.position, e.spec.Name, t)
+	if p == nil {
+		return false
+	}
+	if atk < 0 {
+		atk = computeEnemyAttackATK(e, ops)
+	}
+	kind, bonus := e.spec.DamageType, e.rebornChargeBonus()
+	p.TargetOp = target
+	p.OnArrive = func(_ *BattleProjectile, hitT float64, v *Verdict) {
+		resolveEnemyAttackHits(e, target, *e.sim.ops, *e.sim.enemies, atk, times, kind, bonus, hitT, v)
+	}
+	e.sim.enemyProjectiles.Spawn(p)
+	return true
 }
 
 // Spawn registers a projectile into the engine and initializes its Origin and
@@ -119,6 +186,9 @@ func (pe *ProjectileEngine) Spawn(p *BattleProjectile) *BattleProjectile {
 	}
 	pe.nextID++
 	p.ID = pe.nextID
+	if p.TargetOp != nil {
+		p.targetDeploySeq = p.TargetOp.deploySeq
+	}
 	if p.Origin == ([2]float64{}) {
 		p.Origin = p.Pos
 	}
@@ -143,20 +213,30 @@ func (pe *ProjectileEngine) ClearEnemyProjectilesInCells(cells [][2]int) int {
 	if pe == nil || len(pe.Projectiles) == 0 || len(cells) == 0 {
 		return 0
 	}
-	kept := pe.Projectiles[:0]
 	cleared := 0
-	for _, p := range pe.Projectiles {
-		if p == nil {
-			continue
-		}
-		if p.Faction == ProjectileFactionEnemy && !p.NotClearable && inCells(cells, cellOf(p.Pos)) {
+	for i, p := range pe.Projectiles {
+		if p != nil && p.Faction == ProjectileFactionEnemy && !p.NotClearable && inCells(cells, cellOf(p.Pos)) {
+			pe.Projectiles[i] = nil
 			cleared++
-			continue
 		}
-		kept = append(kept, p)
 	}
-	pe.Projectiles = kept
+	// A hit can kill Logos and clear other shots from inside their Tick.
+	// Keep indices stable until all callbacks have returned.
+	if !pe.ticking && cleared > 0 {
+		pe.compact()
+	}
 	return cleared
+}
+
+func (pe *ProjectileEngine) compact() {
+	kept := pe.Projectiles[:0]
+	for _, p := range pe.Projectiles {
+		if p != nil {
+			kept = append(kept, p)
+		}
+	}
+	clear(pe.Projectiles[len(kept):])
+	pe.Projectiles = kept
 }
 
 // Tick advances all projectiles in the engine by dt seconds.
@@ -180,19 +260,28 @@ func (pe *ProjectileEngine) Tick(
 	_, s3Cells, moveScale := findActiveLogosS3(ops)
 	s3Active := len(s3Cells) > 0 && moveScale > 0
 
-	kept := pe.Projectiles[:0]
-	for _, p := range pe.Projectiles {
-		if p == nil {
+	pe.ticking = true
+	for i, p := range pe.Projectiles {
+		if p == nil || (p.Faction == ProjectileFactionEnemy && t <= p.launchedAt) {
 			continue
 		}
 		p.Elapsed += dt
-		if p.LifeTime > 0 && p.Elapsed >= p.LifeTime && p.Mode != ProjMoveHoming {
+		if p.LifeTime > 0 && p.Elapsed > p.LifeTime+1e-9 {
+			pe.Projectiles[i] = nil
 			continue
 		}
 
+		if p.barrage != nil {
+			p.barrage.observe(cellOf(p.Pos))
+		}
 		speedMul := 1.0
 		if p.Faction == ProjectileFactionEnemy && s3Active && !p.NotSlowable && inCells(s3Cells, cellOf(p.Pos)) {
 			speedMul = moveScale
+			// Retain the interception witness, now at first field contact.
+			if !p.enteredS3 && verdict != nil {
+				p.enteredS3 = true
+				verdict.Events = append(verdict.Events, Event{T: t, Kind: "logos_s3_projectile_spawn", Who: p.Label})
+			}
 		}
 
 		alive := true
@@ -206,11 +295,12 @@ func (pe *ProjectileEngine) Tick(
 		case ProjMoveOrbit:
 			alive = pe.tickOrbit(p, dt, t, speedMul, ops, enemies, verdict)
 		}
-		if alive {
-			kept = append(kept, p)
+		if !alive || (p.LifeTime > 0 && p.Elapsed >= p.LifeTime-1e-9) {
+			pe.Projectiles[i] = nil
 		}
 	}
-	pe.Projectiles = kept
+	pe.ticking = false
+	pe.compact()
 	return nil
 }
 
@@ -219,7 +309,7 @@ func (pe *ProjectileEngine) tickHoming(p *BattleProjectile, dt, t, speedMul floa
 	if p.UseDestPos {
 		dest = p.DestPos
 	} else if p.Faction == ProjectileFactionEnemy {
-		if p.TargetOp == nil || !p.TargetOp.alive() {
+		if p.TargetOp == nil || !p.TargetOp.alive() || p.TargetOp.deploySeq != p.targetDeploySeq {
 			return false
 		}
 		dest = p.TargetOp.cell
@@ -238,7 +328,7 @@ func (pe *ProjectileEngine) tickHoming(p *BattleProjectile, dt, t, speedMul floa
 	dx := dest[0] - p.Pos[0]
 	dy := dest[1] - p.Pos[1]
 	dist := math.Hypot(dx, dy)
-	if dist <= step || dist <= 1e-6 || (p.LifeTime > 0 && p.Elapsed >= p.LifeTime) {
+	if dist <= step+1e-9 {
 		p.Pos = dest
 		if p.OnArrive != nil {
 			p.OnArrive(p, t, verdict)
@@ -358,7 +448,7 @@ func (pe *ProjectileEngine) tickLinear(
 		}
 	}
 	for _, e := range enemies {
-		if e == nil || !e.civilian || !e.alive() || e.leaked || e.offMap {
+		if p.OnHitCiv == nil || e == nil || !e.civilian || !e.alive() || e.leaked || e.offMap {
 			continue
 		}
 		dx := e.position[0] - p.Pos[0]

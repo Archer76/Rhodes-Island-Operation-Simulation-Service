@@ -13,13 +13,13 @@ type RadianSimTickResult struct {
 }
 
 type RadianDamageEvent struct {
-	SourceID        string  // "radian" 或 token key
-	TargetID        string  // 敌人 ID
-	Damage          float64 // 伤害量
-	IsMagic         bool    // 是否法术伤害
-	ApplySluggish   float64 // 施加停顿持续时间 (0.0 表示无)
-	ApplyFragile    float64 // 施加法术脆弱持续时间 (0.0 表示无)
-	FragileScale    float64 // 脆弱倍率加成 (1.1 ~ 1.35)
+	SourceID      string  // "radian" 或 token key
+	TargetID      string  // 敌人 ID
+	Damage        float64 // 伤害量
+	IsMagic       bool    // 是否法术伤害
+	ApplySluggish float64 // 施加停顿持续时间 (0.0 表示无)
+	ApplyFragile  float64 // 施加法术脆弱持续时间 (0.0 表示无)
+	FragileScale  float64 // 脆弱倍率加成 (1.1 ~ 1.35)
 }
 
 // TickRadian 执行电弧及其召唤物的一个逻辑帧更新 (dt 通常为 1.0/30.0 秒)
@@ -226,7 +226,7 @@ func radianSimTick(ops []*operator, enemies []*enemy, dt, t float64, spec *Spec,
 			if baseAtkTime <= 0 {
 				baseAtkTime = 1.0
 			}
-			tok.AttackTimer = math.Max(opsMinInterval, baseAtkTime*100.0/math.Max(aspdMin, aspd))
+			tok.AttackTimer = math.Max(opsMinInterval, baseAtkTime*100.0/clampASPD(aspd))
 
 			dmgType := "PHYSICAL"
 			if isMagic {
@@ -239,7 +239,7 @@ func radianSimTick(ops []*operator, enemies []*enemy, dt, t float64, spec *Spec,
 					dmg = tgt.magicFragile.Apply(dmg)
 				}
 			}
-			dealt := tgt.take(dmg, op)
+			dealt := tgt.takeTyped(dmg, dmgType, op, false)
 			if dealt > 0 {
 				if verdict != nil {
 					verdict.DamageDealt += dealt

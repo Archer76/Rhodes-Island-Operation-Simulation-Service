@@ -25,15 +25,15 @@ type act52BeamSource struct {
 }
 
 type act52MechConfig struct {
-	Enabled         bool              `json:"enabled"`
-	MapW            int               `json:"map_w"`
-	MapH            int               `json:"map_h"`
-	AlchemyCells    [][2]int          `json:"alchemy_cells,omitempty"`
-	Emitters        []act52BeamSource `json:"emitters,omitempty"`
-	Synthesizers    [][2]int          `json:"synthesizers,omitempty"`
-	KlljsCDMul      float64           `json:"klljs_cd_mul,omitempty"`
-	StackAddEX6     int               `json:"stack_add_ex6,omitempty"`
-	BossLevel       int               `json:"boss_level,omitempty"` // 0=YW-8, 1=EX-8, 2=EX-8 4*
+	Enabled      bool              `json:"enabled"`
+	MapW         int               `json:"map_w"`
+	MapH         int               `json:"map_h"`
+	AlchemyCells [][2]int          `json:"alchemy_cells,omitempty"`
+	Emitters     []act52BeamSource `json:"emitters,omitempty"`
+	Synthesizers [][2]int          `json:"synthesizers,omitempty"`
+	KlljsCDMul   float64           `json:"klljs_cd_mul,omitempty"`
+	StackAddEX6  int               `json:"stack_add_ex6,omitempty"`
+	BossLevel    int               `json:"boss_level,omitempty"` // 0=YW-8, 1=EX-8, 2=EX-8 4*
 }
 
 func buildAct52MechSpec(st *Stage, raw map[string]json.RawMessage, difficulty string, out *MechOut) error {
@@ -68,29 +68,19 @@ func buildAct52MechSpec(st *Stage, raw map[string]json.RawMessage, difficulty st
 		}
 	}
 	if raw != nil && len(raw["predefines"]) > 0 {
-		var pre struct {
-			TokenInsts []struct {
-				Position struct {
-					Row int `json:"row"`
-					Col int `json:"col"`
-				} `json:"position"`
-				Direction any `json:"direction"`
-				Inst      struct {
-					CharacterKey string `json:"characterKey"`
-				} `json:"inst"`
-			} `json:"tokenInsts"`
+		pre, err := parseChapterPredefines(raw["predefines"], st.Map.Height)
+		if err != nil {
+			return err
 		}
-		if json.Unmarshal(raw["predefines"], &pre) == nil {
-			for _, tk := range pre.TokenInsts {
-				cell := [2]int{tk.Position.Col, tk.Position.Row}
-				switch tk.Inst.CharacterKey {
-				case "trap_338_almytw":
-					cfg.Emitters = append(cfg.Emitters, act52BeamSource{
-						Cell: cell, Dir: act52NormalizeDir(tk.Direction),
-					})
-				case "trap_331_spksum":
-					cfg.Synthesizers = append(cfg.Synthesizers, cell)
-				}
+		for _, tk := range pre.Tokens {
+			cell := tk.Cell
+			switch tk.Key {
+			case "trap_338_almytw":
+				cfg.Emitters = append(cfg.Emitters, act52BeamSource{
+					Cell: cell, Dir: act52NormalizeDir(tk.Direction),
+				})
+			case "trap_331_spksum":
+				cfg.Synthesizers = append(cfg.Synthesizers, cell)
 			}
 		}
 	}
@@ -604,6 +594,14 @@ func (act52BattleHook) OnOperatorExit(op *operator, reason string, ctx *simCtx, 
 			}
 		}
 	}
+}
+
+func (act52BattleHook) InteractiveDeviceCells(spec *Spec) [][2]int {
+	var cfg act52MechConfig
+	if spec == nil || json.Unmarshal(spec.MechConfig[act52ID], &cfg) != nil || !cfg.Enabled {
+		return nil
+	}
+	return cfg.Synthesizers
 }
 
 func (act52BattleHook) OnDeviceSkillUse(ctx *simCtx, cell [2]int, t float64) bool {

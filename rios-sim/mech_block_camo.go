@@ -807,7 +807,7 @@ func HasEffectiveCamouflage(op *operator, state *MechBlockCamoState) bool {
 //     anti-stealth; selAura / selCell / selMidpoint bypass camouflage.
 //  3. Logs SEL trace via TraceSelection when selection is blocked or forced.
 func CanEnemySelectOperator(e *enemy, op *operator, kind selectorKind, state *MechBlockCamoState, t float64) bool {
-	if op == nil || !op.alive() || op.dozeTimer > 0 {
+	if op == nil || !op.alive() || op.imprisoned() || op.dozeTimer > 0 {
 		return false
 	}
 	who := "enemy"
@@ -855,7 +855,7 @@ func SelectEnemyTargetWithCamouflage(e *enemy, ops []*operator, ranged bool, kin
 		dy := e.position[1] - op.cell[1]
 		if math.Hypot(dx, dy) <= e.spec.AttackRange {
 			tl := op.tauntLevel() + op.trenchTauntDelta
-			if picked == nil || tl >= bestTaunt {
+			if picked == nil || tl > bestTaunt || (tl == bestTaunt && op.deploySeq >= picked.deploySeq) {
 				picked = op
 				bestTaunt = tl
 			}
@@ -1426,7 +1426,7 @@ func ApplyConditionalInterval(op *operator, curInterval float64, mods PanelModif
 	if validAttackTiming(tSpec) {
 		return timingInterval(tSpec, op.freeAttackSpeed()+op.hpAttackSpeed()+mods.ASPDFlat)
 	}
-	return math.Max(opsMinInterval, curInterval*100.0/math.Max(aspdMin, 100.0+mods.ASPDFlat))
+	return math.Max(opsMinInterval, curInterval*100.0/clampASPD(100.0+mods.ASPDFlat))
 }
 
 // ApplyConditionalRespawnTime applies conditional respawn time delta (floored at 0).

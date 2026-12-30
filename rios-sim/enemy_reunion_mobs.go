@@ -156,7 +156,7 @@ func reunionPickRangedTarget(e *enemy, ops []*operator, radius float64, skipStun
 		}
 		if math.Hypot(e.position[0]-op.cell[0], e.position[1]-op.cell[1]) <= radius {
 			tl := op.tauntLevel() + op.trenchTauntDelta
-			if picked == nil || tl >= bestTaunt {
+			if picked == nil || tl > bestTaunt || (tl == bestTaunt && op.deploySeq >= picked.deploySeq) {
 				picked = op
 				bestTaunt = tl
 			}
@@ -436,7 +436,7 @@ func (reunionMobsBattleHook) TickEnemies(ctx *simCtx, dt, t float64) {
 				fallbackKey = "projectile_bombd_2"
 			}
 			deliver := func(hitT float64, v *Verdict) {
-				for _, op := range ops {
+				for _, op := range *ctx.ops {
 					if op == nil || !op.alive() {
 						continue
 					}
@@ -457,7 +457,7 @@ func (reunionMobsBattleHook) TickEnemies(ctx *simCtx, dt, t float64) {
 					}
 				}
 			}
-			if !logosTrySpawnHomingSkillProjectile(ops, e, mainTarget, dest, true, "Boomb", fallbackKey, 5.0, e.spec.Name+"→bomb", t, ctx.verdict, deliver) {
+			if !spawnEnemySkillProjectile(ctx, e, mainTarget, dest, true, "Boomb", fallbackKey, e.spec.Name+"→bomb", t, deliver) {
 				deliver(t, ctx.verdict)
 			}
 			continue
@@ -488,7 +488,7 @@ func (reunionMobsBattleHook) TickEnemies(ctx *simCtx, dt, t float64) {
 			dest := mainTarget.cell
 			atkVal := e.atk()
 			deliver := func(hitT float64, v *Verdict) {
-				for _, op := range ops {
+				for _, op := range *ctx.ops {
 					if op == nil || !op.alive() {
 						continue
 					}
@@ -512,7 +512,7 @@ func (reunionMobsBattleHook) TickEnemies(ctx *simCtx, dt, t float64) {
 					}
 				}
 			}
-			if !logosTrySpawnHomingSkillProjectile(ops, e, mainTarget, dest, true, "Bomb", "projectile_iced", 5.0, e.spec.Name+"→icebomb", t, ctx.verdict, deliver) {
+			if !spawnEnemySkillProjectile(ctx, e, mainTarget, dest, true, "Bomb", "projectile_iced", e.spec.Name+"→icebomb", t, deliver) {
 				deliver(t, ctx.verdict)
 			}
 		}

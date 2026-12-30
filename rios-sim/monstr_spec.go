@@ -93,8 +93,8 @@ type MonstrRuntime struct {
 	AllyT2Timers    map[*operator]float64
 	AppliedAllyAspd map[*operator]float64
 
-	S1Armed       bool
-	S3FatalSaved  bool
+	S1Armed      bool
+	S3FatalSaved bool
 }
 
 func parseMonstrConfig(src *PluginSourceSpec) (MonstrConfig, error) {
@@ -364,7 +364,7 @@ func (monstrHandler) ModifyInterval(o *operator, cur float64) float64 {
 	if aspd <= 0 {
 		return cur
 	}
-	return cur * 100.0 / math.Max(aspdMin, 100.0+aspd)
+	return cur * 100.0 / clampASPD(100.0+aspd)
 }
 
 // S3：基础攻击间隔 -1.5s。

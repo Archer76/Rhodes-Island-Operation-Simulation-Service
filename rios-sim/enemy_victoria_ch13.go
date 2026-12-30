@@ -2,6 +2,7 @@ package main
 
 import (
 	"math"
+	"strings"
 )
 
 // enemy_victoria_ch13.go 实现主线第 13 章（恶兆湍流 / The Whirlpool That Is Passion）
@@ -32,7 +33,7 @@ import (
 //   8. enemy_1368_spilot           (指挥官厄尔苏拉)
 //      — 技能「凝髓隙环」(Charge, init=10s, cd=20s, 持续施法 10s，可被沉默打断)：
 //        存在未升级唤血祭坛时，施法期间令自身半径 1.7 内我方单位攻速 -80，施法完成时令最近未升级祭坛升级；
-//        被击倒时标记一座活跃唤血祭坛进入 20s 重生，结束后于祭坛处满血回归；若标记祭坛被毁则转移至另一座活跃祭坛并重置 20s。
+//        被击倒时随机标记一座活跃唤血祭坛，20s 后按祭坛预设路径重新召唤；若标记祭坛被毁则转移至另一座活跃祭坛并重置 20s。
 //   9. enemy_1369_bmbcar1          (反巫术变位炸弹 - 主体)
 //      — 中立单位、不可阻挡、不普攻；登场时绑定/召唤 1 个副体 (enemy_1370_bmbcar2)，退场时强制击杀副体；
 //        SP 上限 10，移速按 (SP × 10)% 缩放，SP=0 时自缚；受伤害时 -1 SP；
@@ -108,7 +109,7 @@ func isVictoriaCh13Spilot(id string) bool {
 }
 
 func isVictoriaCh13Bmbcar1(id string) bool {
-	return id == victoriaCh13Bmbcar1
+	return strings.HasPrefix(id, "enemy_1369_bmbcar")
 }
 
 func isVictoriaCh13Bmbcar2(id string) bool {
@@ -143,6 +144,7 @@ type victoriaCh13PendingBomb struct {
 }
 
 type victoriaCh13PendingSpawn struct {
+	Due     float64
 	Delay   float64
 	EnemyID string
 	Parent  *enemy
@@ -183,15 +185,17 @@ type victoriaCh13EnemyState struct {
 	SpilotRebornAltar  *victoriaCh13Altar
 
 	// 9-10. 反巫术变位炸弹主体 (1369) & 副体 (1370)
-	BmbSP         float64
-	BmbNoHitTime  float64
-	BmbSub        *enemy
-	BmbMain       *enemy
-	BmbExploded   bool
-	BmbControlled bool // 一旦经由 Ch.13 精确 SP/副体受击接管则为 true
+	BmbSP                        float64
+	BmbNoHitTime                 float64
+	BmbSub                       *enemy
+	BmbMain                      *enemy
+	BmbExploded                  bool
+	Payload                      *victoriaOutsetState
+	BmbSpeedSP, BmbSampleElapsed float64
 }
 
 type victoriaCh13CtxState struct {
+	AltarRNG      *probRNG
 	Enemies       map[*enemy]*victoriaCh13EnemyState
 	OpEffects     map[*operator]*victoriaCh13OpEffect
 	Altars        []*victoriaCh13Altar
@@ -291,6 +295,52 @@ func victoriaCh13HasAliveAltar(cs *victoriaCh13CtxState) bool {
 	return false
 }
 
+func (cs *victoriaCh13CtxState) randomAltar(ctx *simCtx) *victoriaCh13Altar {
+	var candidates []*victoriaCh13Altar
+	for _, a := range cs.Altars {
+		if a != nil && a.Alive {
+			candidates = append(candidates, a)
+		}
+	}
+	if len(candidates) == 0 {
+		return nil
+	}
+	// Seeds live on OperatorSpec in this wire format. Keep the chapter
+	// stream independent so altar selection never advances operator RNG.
+	if cs.AltarRNG == nil {
+		seed := defaultProbRNGSeed
+		if ctx.spec != nil {
+			for _, op := range ctx.spec.Operators {
+				if op.RNGSeed != 0 {
+					seed = op.RNGSeed
+					break
+				}
+			}
+		}
+		cs.AltarRNG = newProbRNG(seed)
+	}
+	return candidates[cs.AltarRNG.pick(len(candidates))]
+}
+
+func respawnSpilot(ctx *simCtx, e *enemy, a *victoriaCh13Altar, t float64) {
+	sp := e.spec
+	sp.Time = t
+	pos := [2]float64{float64(a.Cell[0]), float64(a.Cell[1])}
+	sp.Legs = victoriaCh12BuildRemainingLegs(e, pos)
+	if len(sp.Legs) > 0 && sp.Legs[0].Kind == "static" {
+		sp.Legs = nil
+	}
+	if main, ok := getCtxActState[victoriaCtxState](ctx, mainVictoriaID); ok {
+		for _, d := range main.Cfg.DeviceSpawns {
+			if d.Cell == a.Cell && d.Unit.EnemyID == victoriaCh13Spilot {
+				sp.Legs = d.Unit.Legs
+				break
+			}
+		}
+	}
+	ctx.spawnBossUnit(sp, pos)
+}
+
 func victoriaCh13PickAliveAltar(cs *victoriaCh13CtxState, origin [2]float64, onlyUnupgraded bool) *victoriaCh13Altar {
 	if cs == nil {
 		return nil
@@ -351,8 +401,8 @@ func victoriaCh13ApplyOpDamage(ctx *simCtx, op *operator, raw float64, dmgType s
 	switch dmgType {
 	case "TRUE":
 		dmg = raw
-	case "ARTS":
-		dmg = resolveDamage(raw, "ARTS", 1.0, op.defense(), op.res(), op.dodgeVs("ARTS"))
+	case "ARTS", "MAGIC":
+		dmg = resolveDamage(raw, dmgType, 1.0, op.defense(), op.res(), op.dodgeVs(dmgType))
 	default:
 		dmg = resolveDamage(raw, "PHYSICAL", 1.0, op.defense(), op.res(), op.dodgeVs("PHYSICAL"))
 	}
@@ -411,62 +461,8 @@ func victoriaCh13SpawnEnemy(ctx *simCtx, enemyID string, parent *enemy, pos [2]f
 			LifeCost:         1,
 			VampireHealScale: 2.2,
 		}
-	case victoriaCh13Dzoms:
-		sp = SpawnSpec{
-			EnemyID:    victoriaCh13Dzoms,
-			Name:       "大君之触",
-			HP:         1500,
-			ATK:        280,
-			DEF:        100,
-			RES:        10,
-			MoveSpeed:  1.0,
-			Interval:   2.5,
-			DamageType: "PHYSICAL",
-			Weight:     0,
-			LifeCost:   1,
-		}
-	case victoriaCh13Dzoms2:
-		sp = SpawnSpec{
-			EnemyID:    victoriaCh13Dzoms2,
-			Name:       "仁慈之触",
-			HP:         1500,
-			ATK:        380,
-			DEF:        100,
-			RES:        10,
-			MoveSpeed:  1.0,
-			Interval:   2.5,
-			DamageType: "PHYSICAL",
-			Weight:     0,
-			LifeCost:   1,
-		}
-	case victoriaCh13Dzomg:
-		sp = SpawnSpec{
-			EnemyID:    victoriaCh13Dzomg,
-			Name:       "大君之赐",
-			HP:         3000,
-			ATK:        680,
-			DEF:        200,
-			RES:        20,
-			MoveSpeed:  0.7,
-			Interval:   4.0,
-			DamageType: "PHYSICAL",
-			Weight:     3,
-			LifeCost:   1,
-		}
-	case victoriaCh13Dzomg2:
-		sp = SpawnSpec{
-			EnemyID:    victoriaCh13Dzomg2,
-			Name:       "慷慨之赐",
-			HP:         3000,
-			ATK:        800,
-			DEF:        200,
-			RES:        20,
-			MoveSpeed:  0.7,
-			Interval:   4.0,
-			DamageType: "PHYSICAL",
-			Weight:     3,
-			LifeCost:   1,
-		}
+	case victoriaCh13Dzoms, victoriaCh13Dzoms2, victoriaCh13Dzomg, victoriaCh13Dzomg2:
+		sp = buildVictoriaCh10RebornSpec(enemyID, nil)
 	case victoriaCh13Bmbcar2:
 		sp = SpawnSpec{
 			EnemyID:     victoriaCh13Bmbcar2,
@@ -611,6 +607,9 @@ func victoriaCh13TriggerBmbcarExplosion(ctx *simCtx, cs *victoriaCh13CtxState, b
 			}
 			if victoriaDist(pos, other.position) <= radius+1e-9 {
 				if ost, ok := getEnemyActState[victoriaEnemyState](other, mainVictoriaID); ok && ost.Kind == "blord" && ost.IsP2 {
+					if bmb.alive() && triggerAltar == nil && victoriaDist(pos, other.position) <= 0.5+1e-9 {
+						startBloodFountain2(ost, st.Payload)
+					}
 					ost.HpAuraDisabledRem = disableDur
 					if ctx.verdict != nil {
 						ctx.verdict.Events = append(ctx.verdict.Events, Event{
@@ -771,14 +770,6 @@ func (victoriaCh13BattleHook) OnEnemyInit(e *enemy) {
 	}
 }
 
-func victoriaCh13MainVictoriaActive(ctx *simCtx) bool {
-	if ctx == nil {
-		return false
-	}
-	csVic, ok := getCtxActState[victoriaCtxState](ctx, mainVictoriaID)
-	return ok && csVic != nil && csVic.Cfg.Enabled
-}
-
 func (victoriaCh13BattleHook) CustomEnemyMove(e *enemy, dt float64) bool {
 	if e == nil || e.sim == nil {
 		return false
@@ -802,10 +793,6 @@ func (victoriaCh13BattleHook) CustomEnemyMove(e *enemy, dt float64) bool {
 		if victoriaCh13IsBoundBySpnshd(e.sim, e.position) {
 			return true
 		}
-		// 若主线维多利亚钩子已启用且尚未由副体受击接管 SP，保留其自推进兼容路径
-		if victoriaCh13MainVictoriaActive(e.sim) && !st.BmbControlled {
-			return false
-		}
 		return st.BmbSP <= 0
 
 	case isVictoriaCh13Bmbcar2(id):
@@ -826,11 +813,11 @@ func (victoriaCh13BattleHook) EnemyMoveSpeedMul(e *enemy) float64 {
 	if isVictoriaCh13Bmbcar1(e.spec.EnemyID) {
 		cs := ensureVictoriaCh13Ctx(e.sim)
 		st := getOrInitVictoriaCh13State(cs, e)
-		if victoriaCh13MainVictoriaActive(e.sim) && !st.BmbControlled {
-			return 1.0
-		}
 		// Passive.multiplier = 0.1 -> 移速缩放为 (当前SP × 10)%
-		return math.Max(0, math.Min(1.0, st.BmbSP*0.1))
+		if st.BmbSP <= 0 {
+			return 0
+		}
+		return math.Max(0, math.Min(1.0, st.BmbSpeedSP*0.1))
 	}
 	return 1.0
 }
@@ -980,7 +967,7 @@ func (victoriaCh13BattleHook) OnEnemyAttack(e *enemy, op *operator, ops []*opera
 				})
 			}
 		}
-		if !logosTrySpawnHomingSkillProjectile(ops, e, op, dest, true, "OtherAttack", "projectile_enemy_dthrow", 8.0, srcName+"→bomb", t, verdict, deliver) {
+		if !spawnEnemySkillProjectile(e.sim, e, op, dest, true, "OtherAttack", "projectile_enemy_dthrow", srcName+"→bomb", t, deliver) {
 			deliver(t, verdict)
 		}
 		return true
@@ -1032,7 +1019,7 @@ func (victoriaCh13BattleHook) FilterEnemyDamage(e *enemy, amount float64, src *o
 		st := getOrInitVictoriaCh13State(cs, e)
 		if src != nil && st.BmbMain != nil && st.BmbMain.alive() {
 			mainSt := getOrInitVictoriaCh13State(cs, st.BmbMain)
-			mainSt.BmbControlled = true
+
 			mainSt.BmbSP = math.Min(10.0, mainSt.BmbSP+1.0)
 			mainSt.BmbNoHitTime = 0
 		}
@@ -1068,16 +1055,17 @@ func (victoriaCh13BattleHook) FilterEnemyDamage(e *enemy, amount float64, src *o
 			return 0
 		}
 		if amount >= e.hp {
-			if targetAltar := victoriaCh13PickAliveAltar(cs, e.position, false); targetAltar != nil {
+			if targetAltar := cs.randomAltar(e.sim); targetAltar != nil {
 				st.SpilotReborning = true
 				st.SpilotRebornRem = 20.0
 				st.SpilotRebornAltar = targetAltar
 				st.SpilotCharging = false
 				st.SpilotChargeRem = 0
 				st.SpilotChargeTarget = nil
+				// Keep an off-map countdown until the branch spawns, even if no other enemies remain.
 				e.hp = 1
 				e.invincible = true
-				e.spec.Unblockable = true
+				e.offMap = true
 				releaseEnemyBlock(e)
 				t := 0.0
 				if e.sim.time != nil {
@@ -1194,6 +1182,9 @@ func (victoriaCh13BattleHook) OnEnemyDeath(e *enemy, ctx *simCtx, life *int, t f
 
 	case isVictoriaCh13Bmbcar1(id):
 		st := getOrInitVictoriaCh13State(cs, e)
+		if main, ok := getCtxActState[victoriaCtxState](ctx, mainVictoriaID); ok && main.Cfg.Enabled && !st.BmbExploded {
+			victoriaCh13TriggerBmbcarExplosion(ctx, cs, e, st, nil, t)
+		}
 		if st.BmbSub != nil && st.BmbSub.alive() {
 			st.BmbSub.invincible = false
 			st.BmbSub.spec.LifeCost = 0
@@ -1260,7 +1251,7 @@ func (victoriaCh13BattleHook) TickEnemies(ctx *simCtx, dt, t float64) {
 		remaining := cs.PendingSpawns[:0]
 		for _, ps := range cs.PendingSpawns {
 			ps.Delay -= dt
-			if ps.Delay <= 0 {
+			if (ps.Due > 0 && t >= ps.Due-1e-9) || (ps.Due == 0 && ps.Delay <= 1e-9) {
 				victoriaCh13SpawnEnemy(ctx, ps.EnemyID, ps.Parent, ps.Pos, t)
 			} else {
 				remaining = append(remaining, ps)
@@ -1289,7 +1280,7 @@ func (victoriaCh13BattleHook) TickEnemies(ctx *simCtx, dt, t float64) {
 
 	// ---- 5. 各敌人个体周期逻辑 ----
 	for _, e := range snapshot {
-		if e == nil || !e.alive() || e.leaked || e.offMap {
+		if e == nil || !e.alive() || e.leaked || (e.offMap && !(isVictoriaCh13Spilot(e.spec.EnemyID) && cs.Enemies[e] != nil && cs.Enemies[e].SpilotReborning)) {
 			continue
 		}
 		id := e.spec.EnemyID
@@ -1377,7 +1368,7 @@ func (victoriaCh13BattleHook) TickEnemies(ctx *simCtx, dt, t float64) {
 			if st.SpilotReborning {
 				// 检查被标记的祭坛是否仍存活；若被毁则转移至另一座活跃祭坛并重置 20s
 				if st.SpilotRebornAltar == nil || !st.SpilotRebornAltar.Alive {
-					nextAltar := victoriaCh13PickAliveAltar(cs, e.position, false)
+					nextAltar := cs.randomAltar(ctx)
 					if nextAltar == nil {
 						// 场上已无活跃祭坛，立即彻底死亡
 						st.SpilotReborning = false
@@ -1392,18 +1383,14 @@ func (victoriaCh13BattleHook) TickEnemies(ctx *simCtx, dt, t float64) {
 							T: t, Kind: "spilot_reborn_transfer", Who: e.spec.Name,
 						})
 					}
+					continue
 				}
 				st.SpilotRebornRem -= dt
-				if st.SpilotRebornRem <= 0 {
+				if st.SpilotRebornRem <= 1e-9 {
 					st.SpilotReborning = false
+					e.hp = 0
 					e.invincible = false
-					e.spec.Unblockable = false
-					if e.spec.HP > 0 {
-						e.hp = e.spec.HP
-					}
-					if st.SpilotRebornAltar != nil {
-						e.position = [2]float64{float64(st.SpilotRebornAltar.Cell[0]), float64(st.SpilotRebornAltar.Cell[1])}
-					}
+					respawnSpilot(ctx, e, st.SpilotRebornAltar, t)
 					st.SpilotRebornAltar = nil
 					if ctx.verdict != nil {
 						ctx.verdict.Events = append(ctx.verdict.Events, Event{
@@ -1479,6 +1466,11 @@ func (victoriaCh13BattleHook) TickEnemies(ctx *simCtx, dt, t float64) {
 				st.BmbSP = math.Max(0, st.BmbSP-1.0*dt)
 			}
 
+			st.BmbSampleElapsed += dt
+			if st.BmbSampleElapsed >= 0.1-1e-9 {
+				st.BmbSampleElapsed = math.Max(0, st.BmbSampleElapsed-0.1*math.Floor((st.BmbSampleElapsed+1e-9)/0.1))
+				st.BmbSpeedSP = st.BmbSP
+			}
 			// 检测引爆条件：抵达祭坛 r=1.0 或杜卡雷 P2 r=0.5
 			var hitAltar *victoriaCh13Altar
 			for _, a := range cs.Altars {

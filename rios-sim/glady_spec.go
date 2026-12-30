@@ -444,7 +444,7 @@ func (gladyHandler) MaxTarget(o *operator) (int, bool) {
 // 模组 X 二级前的减伤仅适用于海怪。普通攻击保留攻击者来源，不能把环境污染当成海怪攻击。
 func (gladyHandler) ModifyAllyDamageFromEnemy(owner, target *operator, e *enemy, dmgType string, dmg float64) float64 {
 	rt, ok := getOperatorState[GladyRuntime](owner)
-	if !ok || rt.Config.AllEnemies || !isAbyssalHunter(target) || e == nil || (dmgType != "PHYSICAL" && dmgType != "MAGIC") {
+	if !ok || rt.Config.AllEnemies || !isAbyssalHunter(target) || e == nil || !isTypedPhysOrArtsDamage(dmgType) {
 		return dmg
 	}
 	for i := len(e.spec.RawSources) - 1; i >= 0; i-- {
@@ -476,7 +476,7 @@ func (gladyHandler) ModifyIncomingDamageTyped(op *operator, amount float64, dmgT
 	if !ok || !rt.Config.AllEnemies || rt.Config.T1DmgRes <= 0 {
 		return amount
 	}
-	if dmgType == "PHYSICAL" || dmgType == "MAGIC" {
+	if isTypedPhysOrArtsDamage(dmgType) {
 		return amount * math.Max(0, 1.0-rt.Config.T1DmgRes)
 	}
 	return amount

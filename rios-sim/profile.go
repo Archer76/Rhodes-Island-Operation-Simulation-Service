@@ -64,9 +64,9 @@ func MaxHPAfterBonus(baseMaxHP, curMaxHP, pct float64) float64 {
 // **总攻速**（基础 100 ＋ 天赋 ＋ 模组特性，由 `operator/attack_speed.py` 取数），
 // 技能自己的攻速加成叠在它上面，所以两个 buff 是分开的两个入参。
 //
-// 下限 `aspdMin` 不夹的话，减速叠满会把间隔拉到无穷大、加速叠满又会打出
+// 攻速范围 不夹的话，减速叠满会把间隔拉到无穷大、加速叠满又会打出
 // 游戏里打不出的频率（见 `sim.go:47-50` 与 2026-09-16 的裁定）。
 func AttackInterval(baseInterval, baseAttackSpeed, intervalBuff, speedBuff float64) float64 {
-	spd := math.Max(aspdMin, baseAttackSpeed+speedBuff)
+	spd := clampASPD(baseAttackSpeed + speedBuff)
 	return math.Max(minInterval, (baseInterval+intervalBuff)*100.0/spd)
 }

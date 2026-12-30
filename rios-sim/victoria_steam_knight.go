@@ -97,7 +97,7 @@ func (k *steamKnightRuntime) ascend(e *enemy, st *victoriaEnemyState, t float64)
 	steamEvent(e.sim, t, "stmkgt_herobomb_ascend", e.spec.Name)
 }
 
-func (k *steamKnightRuntime) lock(ctx *simCtx, phase int, t float64) {
+func (k *steamKnightRuntime) lock(ctx *simCtx, e *enemy, phase int, t float64) {
 	if ctx.ops == nil {
 		return
 	}
@@ -108,11 +108,17 @@ func (k *steamKnightRuntime) lock(ctx *simCtx, phase int, t float64) {
 			continue
 		}
 		occupied[mrOpCell(op)] = true
-		if op.dozeTimer <= 0 {
+		if CanEnemySelectOperator(e, op, selAbility, op.blockCamo, t) {
 			targets = append(targets, op)
 		}
 	}
-	sort.SliceStable(targets, func(i, j int) bool { return targets[i].maxHP() > targets[j].maxHP() })
+	sort.SliceStable(targets, func(i, j int) bool {
+		a, b := targets[i], targets[j]
+		if a.maxHP() != b.maxHP() {
+			return a.maxHP() > b.maxHP()
+		}
+		return higherEnemyPriority(a, b)
+	})
 	for _, op := range targets[:min(phase, len(targets))] {
 		k.strikes = append(k.strikes, steamStrike{center: op.cell, next: k.aimEnd + 0.5})
 		steamEvent(ctx, t, "stmkgt_herobomb_lock", op.spec.Name)
@@ -150,13 +156,13 @@ func (k *steamKnightRuntime) tickBomb(ctx *simCtx, e *enemy, st *victoriaEnemySt
 	}
 	if k.strikes == nil {
 		k.strikes = []steamStrike{}
-		k.lock(ctx, st.Phase, t)
+		k.lock(ctx, e, st.Phase, t)
 	}
 	for i := range k.strikes {
 		s := &k.strikes[i]
 		for s.hits < 8 && s.next <= math.Min(t, k.landAt)+1e-9 {
 			s.next += 0.5
-			op := victoriaCh11PickHighestHPRatioIn3x3(ctx, s.center)
+			op := victoriaCh11PickHighestHPRatioIn3x3(ctx, e, s.center, t)
 			if op == nil {
 				continue
 			}

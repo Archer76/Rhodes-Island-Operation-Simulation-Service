@@ -61,11 +61,11 @@ type CaledoConfig struct {
 	S1AtkScale      float64
 	S1EpDamageRatio float64
 
-	S2AtkPct            float64
-	S2MaxHPPct          float64
-	S2DamageResistance  float64
-	S2SelfEpRatio       float64
-	S2AttackEpRatio     float64
+	S2AtkPct           float64
+	S2MaxHPPct         float64
+	S2DamageResistance float64
+	S2SelfEpRatio      float64
+	S2AttackEpRatio    float64
 }
 
 type CaledoRuntime struct {
@@ -227,7 +227,7 @@ func (caledoHandler) ModifyIncomingDamageTyped(op *operator, amount float64, dmg
 	if !ok || !op.skillActive || rt.Config.Slot != 2 || amount <= 0 {
 		return amount
 	}
-	if dmgType != "PHYSICAL" && dmgType != "MAGIC" {
+	if !isTypedPhysOrArtsDamage(dmgType) {
 		return amount
 	}
 	// PRTS 备注 2：先受到该伤害 15% 的狂躁损伤（阻挡且有模组时 ×1.15），再令本次伤害降低 30%

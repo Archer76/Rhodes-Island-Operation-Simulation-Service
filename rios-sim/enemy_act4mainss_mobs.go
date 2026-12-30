@@ -805,14 +805,19 @@ func (act4MainMobsBattleHook) OnEnemyAttack(e *enemy, op *operator, ops []*opera
 			return true
 		}
 		raw := e.atk()
-		for _, cand := range ops {
-			if cand == nil || !cand.alive() {
-				continue
+		deliver := func(float64, *Verdict) {
+			for _, cand := range *e.sim.ops {
+				if cand == nil || !cand.alive() {
+					continue
+				}
+				if cand == op || math.Hypot(cand.cell[0]-op.cell[0], cand.cell[1]-op.cell[1]) <= act4MainMuwizSplashRadius+1e-9 {
+					dmg := resolveDamage(raw, "MAGIC", 1.0, cand.defense(), cand.res(), cand.dodgeVs("MAGIC"))
+					cand.takeWithMeta(dmg, "MAGIC", nil, 0)
+				}
 			}
-			if cand == op || math.Hypot(cand.cell[0]-op.cell[0], cand.cell[1]-op.cell[1]) <= act4MainMuwizSplashRadius+1e-9 {
-				dmg := resolveDamage(raw, "MAGIC", 1.0, cand.defense(), cand.res(), cand.dodgeVs("MAGIC"))
-				cand.takeWithMeta(dmg, "MAGIC", nil, 0)
-			}
+		}
+		if !spawnEnemySkillProjectile(e.sim, e, op, [2]float64{}, false, "", "projectile_enemy_muwiz", e.spec.Name, t, deliver) {
+			deliver(t, verdict)
 		}
 		return true
 	}
@@ -829,7 +834,7 @@ func (act4MainMobsBattleHook) FilterEnemyDamageTyped(e *enemy, amount float64, d
 		return amount
 	}
 	// 【战争护盾】：仅作用于物理/法术伤害（真伤直接穿透不破盾）
-	if strings.EqualFold(dmgType, "PHYSICAL") || strings.EqualFold(dmgType, "MAGIC") {
+	if isPhysOrArtsDamage(strings.ToUpper(dmgType)) {
 		if amount < act4MainMuwizShieldMaxDmg {
 			return 0
 		}
@@ -1289,15 +1294,13 @@ func (act4MainMobsBattleHook) TickEnemies(ctx *simCtx, dt, t float64) {
 					if rng <= 0 {
 						rng = act4MainMuwizRange
 					}
+					// LockDamage ignores blocking and applies normal priority in range.
 					var bestOp *operator
-					bestDist := math.MaxFloat64
 					for _, op := range *ctx.ops {
-						if op == nil || !op.alive() {
+						if op == nil || !CanEnemySelectOperator(nil, op, selAbility, op.blockCamo, t) {
 							continue
 						}
-						d := math.Hypot(op.cell[0]-e.position[0], op.cell[1]-e.position[1])
-						if d <= rng+1e-9 && d < bestDist-1e-9 {
-							bestDist = d
+						if math.Hypot(op.cell[0]-e.position[0], op.cell[1]-e.position[1]) <= rng && (bestOp == nil || higherEnemyPriority(op, bestOp)) {
 							bestOp = op
 						}
 					}

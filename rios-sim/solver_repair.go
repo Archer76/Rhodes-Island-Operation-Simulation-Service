@@ -11,14 +11,19 @@ import (
 // Search the actual path in travel order. Even a flag bearer can hold briefly
 // before skill activation. Only a full replay decides whether it holds long enough.
 func openingGap(sd scoredState, roles map[string]opRoleInfo, idx *leakRouteIndex) []CandidateRow {
-	if idx == nil || sd.v == nil || !sd.v.Won || sd.v.Leaks != 1 || len(sd.v.LeakPaths) != 1 || len(sd.state) < 2 {
+	if idx == nil || sd.v == nil || sd.v.Leaks < 1 || len(sd.v.LeakPaths) == 0 || len(sd.state) < 2 {
 		return nil
 	}
 	path := sd.v.LeakPaths[0]
-	if path.IsFlying || len(path.Visits) < 2 || idx.costIncreaseTime <= 0 {
+	for _, other := range sd.v.LeakPaths[1:] {
+		if other.Time < path.Time {
+			path = other
+		}
+	}
+	if path.IsFlying || len(path.Visits) < 2 {
 		return nil
 	}
-	deployed := extractVerdictFacts(sd.v).deployTime
+	deployed := extractVerdictFacts(sd.v).firstDeployTime
 	first, ok := deployed[sd.state[0].Operator]
 	if !ok || first >= path.Time {
 		return nil
@@ -36,6 +41,11 @@ func openingGap(sd scoredState, roles map[string]opRoleInfo, idx *leakRouteIndex
 	spare := 0.0
 	if cost := roles[sd.state[0].Operator].DeployCost; first == 0 && cost > 0 {
 		spare = max(0, idx.initialCost-float64(cost))
+	}
+	step := idx.costIncreaseTime
+	if len(sd.v.stints) > 0 {
+		spare = idx.availableDP(sd.v, first)
+		step = sd.v.dpStep
 	}
 	type choice struct {
 		row   CandidateRow
@@ -63,13 +73,10 @@ func openingGap(sd scoredState, roles map[string]opRoleInfo, idx *leakRouteIndex
 		} else if occupied[c.Position] {
 			continue
 		}
-		if idx.initialMaxCost > 0 && float64(r.DeployCost) > idx.initialMaxCost {
+		if len(sd.v.stints) == 0 && idx.initialMaxCost > 0 && float64(r.DeployCost) > idx.initialMaxCost {
 			continue
 		}
-		eta := first + max(0, float64(r.DeployCost)-spare)*idx.costIncreaseTime
-		if eta >= path.Time {
-			continue
-		}
+		eta := first + max(0, float64(r.DeployCost)-spare)*step
 		for i, u := range path.Visits {
 			if u.Cell != c.Position {
 				continue
@@ -78,11 +85,12 @@ func openingGap(sd scoredState, roles map[string]opRoleInfo, idx *leakRouteIndex
 			if i+1 < len(path.Visits) {
 				end = path.Visits[i+1].At
 			}
-			// Base costs omit potential reductions. Allow one cell of slack.
-			if end+(end-u.At) < eta {
-				continue
+			// Rank plausible arrivals first, retain uncertain ones for replay.
+			delta := end - eta
+			if delta < 0 {
+				delta = path.Time - delta
 			}
-			candidates = append(candidates, choice{c, end - eta})
+			candidates = append(candidates, choice{c, delta})
 			break
 		}
 	}
@@ -93,10 +101,14 @@ func openingGap(sd scoredState, roles map[string]opRoleInfo, idx *leakRouteIndex
 		}
 		return a.delta < b.delta
 	})
+	limit := 6
+	if sd.v.Won && sd.v.Leaks == 1 {
+		limit = 12
+	}
 	var out []CandidateRow
 	for _, a := range candidates {
 		out = append(out, a.row)
-		if len(out) == 12 {
+		if len(out) == limit {
 			break
 		}
 	}
@@ -160,11 +172,11 @@ func waveRepairs(st *Stage, sd scoredState, roles map[string]opRoleInfo, idx *le
 		if !r.WaveClear && r.Profession != "TANK" {
 			continue
 		}
-		if at, ok := facts.deployTime[c.Operator]; ok && at < leak-8 {
+		if at, ok := facts.firstDeployTime[c.Operator]; ok && at < leak-8 {
 			continue
 		}
 		for j := i - 1; j >= prefix; j-- {
-			at, ok := facts.deployTime[sd.state[j].Operator]
+			at, ok := facts.firstDeployTime[sd.state[j].Operator]
 			if !ok || at > leak {
 				continue
 			}
@@ -182,7 +194,7 @@ func waveRepairs(st *Stage, sd scoredState, roles map[string]opRoleInfo, idx *le
 		if !roles[c.Operator].WaveClear {
 			continue
 		}
-		at, ok := facts.deployTime[c.Operator]
+		at, ok := facts.firstDeployTime[c.Operator]
 		if !ok {
 			continue
 		}
@@ -249,7 +261,7 @@ func waveBenchSurvivalRepairs(
 	var dropSlots []int
 	for i, c := range sd.state {
 		if dt, died := facts.deathTime[c.Operator]; died {
-			if depT, ok := facts.deployTime[c.Operator]; ok && dt-depT <= 15.0 && !roles[c.Operator].WaveClear && roles[c.Operator].Profession != "MEDIC" {
+			if depT, ok := facts.lastDeployTime[c.Operator]; ok && dt-depT <= 15.0 && !roles[c.Operator].WaveClear && roles[c.Operator].Profession != "MEDIC" {
 				dropSlots = append(dropSlots, i)
 			}
 		}
@@ -376,7 +388,7 @@ func hiddenCrossings(st *Stage, sd scoredState, roles map[string]opRoleInfo, ski
 	}
 	for i, c := range sd.state {
 		r := roles[c.Operator]
-		at, ok := facts.deployTime[c.Operator]
+		at, ok := facts.firstDeployTime[c.Operator]
 		if !ok || !r.IsMelee || r.NoGroundBlockOnSkill || r.Block <= 0 {
 			continue
 		}
@@ -413,12 +425,12 @@ func hiddenCrossings(st *Stage, sd scoredState, roles map[string]opRoleInfo, ski
 		for _, e := range idx.entries {
 			c := e.cand
 			r := roles[c.Operator]
-			if c.Position != u.Cell || used[c.Operator] || !r.IsMelee || !r.IsVanguard || r.Block <= 0 || r.DeployCost <= 0 || (idx.initialMaxCost > 0 && float64(r.DeployCost) > idx.initialMaxCost) {
+			if c.Position != u.Cell || used[c.Operator] || !r.IsMelee || !r.IsVanguard || r.Block <= 0 || r.DeployCost <= 0 {
 				continue
 			}
 			// One DP tick allows for cost reductions from potential.
 			for i := len(sd.state); i > 0; i-- {
-				at, ok := facts.deployTime[sd.state[i-1].Operator]
+				at, ok := facts.firstDeployTime[sd.state[i-1].Operator]
 				if !ok || at+float64(r.DeployCost-1)*idx.costIncreaseTime > u.At {
 					continue
 				}

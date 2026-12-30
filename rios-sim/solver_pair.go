@@ -13,10 +13,29 @@ func singleLeakProgress(v *Verdict) float64 {
 		return 0
 	}
 	p := v.LeakPaths[0]
+	if p.BossID != "" {
+		return 0
+	}
 	if !(p.MaxHP > 0 && p.HP > 0 && p.HP < p.MaxHP) {
 		return 0
 	}
 	return 1 - p.HP/p.MaxHP
+}
+
+// A completed health bar always outweighs partial work on the previous bar.
+func bossLeakChip(v *Verdict) float64 {
+	if v.Leaks != 1 || len(v.CivilianLosses) != 0 || len(v.LeakPaths) != 1 {
+		return 0
+	}
+	p := v.LeakPaths[0]
+	if p.BossID == "" || p.BossPhase < 1 {
+		return 0
+	}
+	work := float64(p.BossPhase - 1)
+	if p.MaxHP > 0 && p.HP > 0 && p.HP < p.MaxHP {
+		work += 1 - p.HP/p.MaxHP
+	}
+	return work
 }
 
 // Repair a leak by covering an existing or newly inserted blocker. Use

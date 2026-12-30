@@ -32,17 +32,20 @@ func approx(a, b float64) bool {
 // TestWalkVisitsHandComputed 是手算用例：三点折线，速度 1 格/秒。
 //
 //	pts = (0,0) → (3,0) → (3,4)，t0 = 0
-//	第 0 格：seg=hypot(3,0)=3 ⇒ half=1.5 ⇒ (0,0) 占 [0, 1.5]
-//	第 1 格：cum=3, tv=3   ⇒ half=1.5 ⇒ (3,0) 占 [1.5, 4.5]
-//	第 2 格：cum=7, tv=7   ⇒ half=2.0 ⇒ (3,4) 占 [5.0, 9.0]
+//	起点与终点各占半秒，转角合并两段各半秒。
 //	末时刻：t0 + cum/speed = 7.0
 func TestWalkVisitsHandComputed(t *testing.T) {
 	pts := [][2]float64{{0, 0}, {3, 0}, {3, 4}}
 	vs, end := walkVisits(pts, 0, 1, "甲", "enemy_x", 2)
 	want := []Visit{
-		{Cell: [2]int{0, 0}, Enter: 0, Exit: 1.5},
-		{Cell: [2]int{3, 0}, Enter: 1.5, Exit: 4.5},
-		{Cell: [2]int{3, 4}, Enter: 5.0, Exit: 9.0},
+		{Cell: [2]int{0, 0}, Enter: 0, Exit: 0.5},
+		{Cell: [2]int{1, 0}, Enter: 0.5, Exit: 1.5},
+		{Cell: [2]int{2, 0}, Enter: 1.5, Exit: 2.5},
+		{Cell: [2]int{3, 0}, Enter: 2.5, Exit: 3.5},
+		{Cell: [2]int{3, 1}, Enter: 3.5, Exit: 4.5},
+		{Cell: [2]int{3, 2}, Enter: 4.5, Exit: 5.5},
+		{Cell: [2]int{3, 3}, Enter: 5.5, Exit: 6.5},
+		{Cell: [2]int{3, 4}, Enter: 6.5, Exit: 7},
 	}
 	if len(vs) != len(want) {
 		t.Fatalf("visit 条数 = %d，手算 %d", len(vs), len(want))

@@ -129,7 +129,7 @@ func (e *enemy) resolveBurstDamage(amount float64, dmgType string) float64 {
 		return resolveElementDamage(amount, e.spec.EpResistance)
 	case "TRUE":
 		return amount
-	case "MAGIC", "PHYSICAL":
+	case "MAGIC", "ARTS", "PHYSICAL":
 		return resolveDamage(amount, dmgType, 1.0, e.def(), e.res(), 0)
 	default:
 		return resolveElementDamage(amount, e.spec.EpResistance)

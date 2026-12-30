@@ -19,11 +19,11 @@ func init() {
 }
 
 type act21MechConfig struct {
-	Enabled         bool     `json:"enabled"`
-	HasGravity      bool     `json:"has_gravity"`
-	GravityBtns     [][2]int `json:"gravity_btns,omitempty"`
-	BlockAdd        int      `json:"block_add,omitempty"` // BD-6 4* char_blockcnt_add=-1
-	GunshoCDMul     float64  `json:"gunsho_cd_mul,omitempty"`
+	Enabled     bool     `json:"enabled"`
+	HasGravity  bool     `json:"has_gravity"`
+	GravityBtns [][2]int `json:"gravity_btns,omitempty"`
+	BlockAdd    int      `json:"block_add,omitempty"` // BD-6 4* char_blockcnt_add=-1
+	GunshoCDMul float64  `json:"gunsho_cd_mul,omitempty"`
 }
 
 func buildAct21MechSpec(st *Stage, raw map[string]json.RawMessage, difficulty string, out *MechOut) error {
@@ -82,8 +82,8 @@ type act21CtxState struct {
 	GunshoCDMul     float64
 	RistarDeadBoost float64
 
-	OpExposedUntil  map[*operator]float64
-	OpBlockDebuff   map[*operator]struct {
+	OpExposedUntil map[*operator]float64
+	OpBlockDebuff  map[*operator]struct {
 		Until float64
 		Zero  bool
 	}
@@ -299,7 +299,9 @@ func (act21BattleHook) EnemyDamageScaleToTarget(e *enemy, op *operator) float64 
 	return 1.0
 }
 
-func (act21BattleHook) FilterEnemyDamage(e *enemy, amount float64, src *operator) float64 {
+func (act21BattleHook) OnEnemyDamagedTyped(*enemy, float64, string, *operator, float64) {}
+
+func (act21BattleHook) FilterEnemyDamageTyped(e *enemy, amount float64, dmgType string, src *operator) float64 {
 	if amount <= 0 {
 		return amount
 	}
@@ -310,7 +312,7 @@ func (act21BattleHook) FilterEnemyDamage(e *enemy, amount float64, src *operator
 	if st.BossReborn {
 		return 0
 	}
-	if st.ShieldLeft > 0 {
+	if st.ShieldLeft > 0 && isPhysOrArtsDamage(dmgType) {
 		st.ShieldLeft--
 		return 0
 	}
@@ -326,7 +328,7 @@ func (act21BattleHook) FilterEnemyDamage(e *enemy, amount float64, src *operator
 			}
 		}
 	case "enemy_1253_lysytc":
-		if e.blockedBy == nil {
+		if e.blockedBy == nil && isPhysOrArtsDamage(dmgType) {
 			amount *= 0.5
 		}
 	case "enemy_1329_cbshld", "enemy_1334_ristar":
@@ -361,14 +363,25 @@ func (act21BattleHook) FilterEnemyDamage(e *enemy, amount float64, src *operator
 				amount *= 0.5
 			}
 		}
-		if st.BossPhase == 1 && amount >= e.hp {
-			st.BossPhase = 2
-			st.BossReborn = true
-			st.RebornRem = 10.0
-			e.hp = 1
-			e.invincible = true
-			return 0
-		}
+	}
+	return amount
+}
+
+func (act21BattleHook) FilterEnemyDamage(e *enemy, amount float64, src *operator) float64 {
+	if e == nil || amount <= 0 || amount < e.hp {
+		return amount
+	}
+	st, ok := getEnemyActState[act21EnemyState](e, act21ID)
+	if !ok || st.BaseKind != "enemy_1531_bbrain" {
+		return amount
+	}
+	if st.BossPhase == 1 {
+		st.BossPhase = 2
+		st.BossReborn = true
+		st.RebornRem = 10.0
+		e.hp = 1
+		e.invincible = true
+		return 0
 	}
 	return amount
 }

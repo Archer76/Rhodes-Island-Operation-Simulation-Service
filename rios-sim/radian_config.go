@@ -283,14 +283,14 @@ func decodeRadianRuntimeConfig(s *RadianSourceSpec) (radianRuntimeConfig, error)
 			cfg.S3SupplyCnt = int(v)
 		}
 		allowedSkillKeys = map[string]bool{
-			"atk":                         true,
-			"cnt":                         true,
-			"sluggish":                    true,
-			"attack@sluggish":             true,
-			"weak[magic][limit]":          true,
-			"attack@weak[magic][limit]":   true,
-			"damage_scale":                true,
-			"attack@damage_scale":         true,
+			"atk":                       true,
+			"cnt":                       true,
+			"sluggish":                  true,
+			"attack@sluggish":           true,
+			"weak[magic][limit]":        true,
+			"attack@weak[magic][limit]": true,
+			"damage_scale":              true,
+			"attack@damage_scale":       true,
 		}
 	}
 	radianCollectUnusedKeys(skillBB, allowedSkillKeys, unusedSeen, &cfg.UnusedKeys)

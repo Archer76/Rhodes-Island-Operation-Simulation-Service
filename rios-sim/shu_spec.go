@@ -61,7 +61,7 @@ type ShuSourceSpec struct {
 	// TraitOverride 是模组对**职业特性**的覆写原文（X：治疗生命低于
 	// 50% 的友方时治疗量提升 15%；Y：受到的伤害减少 15%）。它住
 	// `parts[].overrideTraitDataBundle`，与 talent 改写不是同一个包。
-	TraitOverride json.RawMessage            `json:"trait_override,omitempty"`
+	TraitOverride json.RawMessage `json:"trait_override,omitempty"`
 	// SkillRangeAbsCells 是部署时刻按朝向旋转并平移后的技能绝对格坐标（由 attachShuSkillRange 预计算）。
 	SkillRangeAbsCells [][2]int                   `json:"skill_range_abs_cells,omitempty"`
 	Evidence           map[string]json.RawMessage `json:"evidence"`
@@ -220,9 +220,9 @@ func buildShuSourceSpec(st *OperatorStats, slot, skillLevel int) (*ShuSourceSpec
 			bestRankByIndex := map[int]int{}
 			for _, cand := range part.Talent.Candidates {
 				var c struct {
-					TalentIndex           int  `json:"talentIndex"`
-					IsHideTalent          bool `json:"isHideTalent"`
-					UnlockCondition       struct {
+					TalentIndex     int  `json:"talentIndex"`
+					IsHideTalent    bool `json:"isHideTalent"`
+					UnlockCondition struct {
 						Phase any `json:"phase"`
 						Level int `json:"level"`
 					} `json:"unlockCondition"`

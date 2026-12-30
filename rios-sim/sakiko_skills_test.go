@@ -290,7 +290,7 @@ func TestSakikoSkill3ExpandedRangeDualTargetingAndFeverDeathPrevention(t *testin
 		t.Fatalf("S3 expected expanded targetRange: base=%d s3=%d", baseRangeLen, s3RangeLen)
 	}
 
-	highResEnemy := &enemy{index: 10, spec: SpawnSpec{Name: "高法抗靶", DEF: 100, RES: 80}, hp: 5000, position: [2]float64{3.0, 4.0}} // (3,4) 仅在 3-21 扩大范围内
+	highResEnemy := &enemy{index: 10, spec: SpawnSpec{Name: "高法抗靶", DEF: 100, RES: 80}, hp: 5000, position: [2]float64{3.0, 4.0}}  // (3,4) 仅在 3-21 扩大范围内
 	highDefEnemy := &enemy{index: 20, spec: SpawnSpec{Name: "高防御靶", DEF: 1500, RES: 10}, hp: 5000, position: [2]float64{3.0, 0.0}} // (3,0) 仅在 3-21 扩大范围内
 	vUnit := &Verdict{}
 	sakikoExecuteAttack(op, []*enemy{highResEnemy}, []*enemy{highResEnemy, highDefEnemy}, 1.0, vUnit)

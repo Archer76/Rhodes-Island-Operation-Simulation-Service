@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -58,7 +60,7 @@ func hasDeployedMedic(s scoredState, roles map[string]opRoleInfo) bool {
 
 func selectDiverseBeamV5WithOpener(uniq []scoredState, beam int, roles map[string]opRoleInfo, leakIdx *leakRouteIndex, opener OpenerPolicy) []scoredState {
 	selected := selectSurvivalDiverseBeam(uniq, beam, roles)
-	if len(selected) == 0 || len(uniq) <= len(selected) || beam < 3 {
+	if len(selected) == 0 || len(uniq) <= len(selected) || beam < 2 || (beam == 2 && opener != OpenerDoubleVanguard) {
 		return selected
 	}
 	inSelected := make(map[string]bool, len(selected))
@@ -138,13 +140,15 @@ func selectDiverseBeamV5WithOpener(uniq []scoredState, beam int, roles map[strin
 			minLeaks = s.v.Leaks
 		}
 		ft, _ := firstLeakInfo(s.v)
-		if s.v.Leaks == 0 {
+		if s.v.Leaks == 0 && len(s.v.CivilianLosses) == 0 {
 			ft = s.v.Elapsed + 999.0
 		}
 		if ft > bestFirstLeak {
 			bestFirstLeak = ft
 		}
 	}
+	usedAntiLeakSlot := -1
+	usedSurvSlot := -1
 	if allCollapsed && beam >= 4 {
 		// 2a) 首漏推迟 / 少漏防漏槽：优先保护减少漏怪数或把首漏时间显著推后的分支
 		antiLeakSlot := beam - 1
@@ -159,7 +163,7 @@ func selectDiverseBeamV5WithOpener(uniq []scoredState, beam int, roles map[strin
 				continue
 			}
 			ft, _ := firstLeakInfo(cand.v)
-			if cand.v.Leaks == 0 {
+			if cand.v.Leaks == 0 && len(cand.v.CivilianLosses) == 0 {
 				ft = cand.v.Elapsed + 999.0
 			}
 			fewerLeaks := cand.v.Leaks < minLeaks
@@ -174,7 +178,6 @@ func selectDiverseBeamV5WithOpener(uniq []scoredState, beam int, roles map[strin
 				bestLeakIdx = i
 			}
 		}
-		usedAntiLeakSlot := -1
 		if bestLeakIdx >= 0 && starsOf(selected[antiLeakSlot].v) < 3 {
 			selected[antiLeakSlot] = uniq[bestLeakIdx]
 			inSelected[stateOrderAwareDedupeKey(uniq[bestLeakIdx].state)] = true
@@ -225,11 +228,73 @@ func selectDiverseBeamV5WithOpener(uniq []scoredState, beam int, roles map[strin
 				}
 				if bestIdx >= 0 {
 					selected[survSlot] = uniq[bestIdx]
+					usedSurvSlot = survSlot
 				}
 			}
 		}
 	}
 
+	// Reserve one slot for an early DP opener without displacing the top state,
+	// vanguard opener slot, or collapsed-stage anti-leak/survival diversity slots.
+	if opener == OpenerDoubleVanguard && depth >= 2 && depth <= 6 {
+		isDP := func(c CandidateRow) bool {
+			r := roles[c.Operator]
+			return r.IsFlagBearer || r.IsVanguard && r.DeployCost <= 12
+		}
+		hasDPOpener := func(s scoredState) bool {
+			return slices.ContainsFunc(s.state[:min(3, len(s.state))], isDP)
+		}
+		reserve := func(matches func(scoredState) bool, protected int) int {
+			if slices.ContainsFunc(selected, matches) {
+				return -1
+			}
+			slot := len(selected) - 1
+			for ; slot >= 1; slot-- {
+				if slot == vanguardSlot || slot == usedAntiLeakSlot || slot == usedSurvSlot || slot == protected {
+					continue
+				}
+				if selected[slot].v == nil || starsOf(selected[slot].v) < 3 {
+					break
+				}
+			}
+			if slot < 1 {
+				return -1
+			}
+			for _, cand := range uniq {
+				if !matches(cand) || allCollapsed && (cand.v == nil || cand.v.Leaks > minLeaks || cand.v.Elapsed < bestElapsed-10.0) {
+					continue
+				}
+				key := stateOrderAwareDedupeKey(cand.state)
+				if slices.ContainsFunc(selected, func(kept scoredState) bool {
+					return stateOrderAwareDedupeKey(kept.state) == key
+				}) {
+					continue
+				}
+				selected[slot] = cand
+				return slot
+			}
+			return -1
+		}
+		dpOpenerSlot := reserve(hasDPOpener, -1)
+		if beam >= 4 {
+			// A cheap vanguard can fill either role, but cannot fill both alone.
+			reserve(func(s scoredState) bool {
+				early := s.state[:min(3, len(s.state))]
+				for _, dp := range early {
+					if !isDP(dp) {
+						continue
+					}
+					for _, c := range early {
+						r := roles[c.Operator]
+						if c.Operator != dp.Operator && !r.IsFlagBearer && (r.IsVanguard || r.IsMelee && r.Block > 0 && !r.NoGroundBlockOnSkill && r.DeployCost <= 16) {
+							return true
+						}
+					}
+				}
+				return false
+			}, dpOpenerSlot)
+		}
+	}
 	return selected
 }
 
@@ -264,6 +329,7 @@ type leakEnemyRoute struct {
 
 // opLeakCoverEntry 记录一名干员在某合法部署格×朝向上的真实攻击/技能覆盖格集合。
 type opLeakCoverEntry struct {
+	air        airModes
 	cand       CandidateRow
 	coverSet   map[[2]int]bool
 	isMelee    bool
@@ -274,6 +340,7 @@ type opLeakCoverEntry struct {
 
 // leakRouteIndex 聚合全关出怪路径、客观敌人威胁度与全干员覆盖池，用于突破静态全局 dwell Top-3 的视野盲区。
 type leakRouteIndex struct {
+	support          string
 	byName           map[string][]leakEnemyRoute
 	byID             map[string][]leakEnemyRoute
 	threatByName     map[string]float64
@@ -284,6 +351,32 @@ type leakRouteIndex struct {
 	costIncreaseTime float64
 }
 
+// Forecast only for ranking. Squad talents, runes, refunds and live
+// expenditure are included in observed balances. A changed order can earn
+// different DP, so the simulation remains authoritative for affordability.
+func (idx *leakRouteIndex) availableDP(v *Verdict, at float64) float64 {
+	balance, step, capDP := idx.initialCost, idx.costIncreaseTime, idx.initialMaxCost
+	since := 0.0
+	if v != nil && len(v.stints) > 0 {
+		balance, step, capDP = v.initialDP, v.dpStep, v.dpCap
+		for _, a := range v.stints {
+			if a.start <= at && a.start >= since {
+				since, balance = a.start, a.balance
+			}
+			if a.end < at && a.end >= since {
+				since, balance = a.end, a.exitBalance
+			}
+		}
+	}
+	if step > 0 {
+		balance += math.Floor(at/step) - math.Floor(since/step)
+	}
+	if capDP > 0 {
+		balance = min(capDP, balance)
+	}
+	return balance
+}
+
 func stageInitialCostCap(st *Stage) float64 {
 	if st == nil {
 		return 99
@@ -291,10 +384,6 @@ func stageInitialCostCap(st *Stage) float64 {
 	mc := st.Options.MaxCost
 	if mc <= 0 {
 		mc = 99
-	}
-	lid := strings.ToLower(st.LevelID)
-	if (strings.Contains(lid, "main_12") || strings.Contains(lid, "hard_12")) && mc > 35 {
-		mc = 20
 	}
 	return mc
 }
@@ -448,13 +537,11 @@ func buildLeakRouteIndex(
 	if err != nil {
 		return nil
 	}
-	rangeTbl, err := LoadRangeTable()
-	if err != nil {
-		return nil
+	if q.loadouts == nil {
+		q.loadouts = searchLoadouts(q, roster)
 	}
-	skillTable, _ := LoadSkillTable()
-
 	idx := &leakRouteIndex{
+		support:          strings.TrimSpace(q.Support),
 		byName:           make(map[string][]leakEnemyRoute, 32),
 		byID:             make(map[string][]leakEnemyRoute, 32),
 		threatByName:     make(map[string]float64, 32),
@@ -576,98 +663,28 @@ func buildLeakRouteIndex(
 		if melee {
 			spotList = meleeSpots
 		}
-		code, err := operatorRangeCode(cid, entry.Elite)
-		if err != nil {
-			continue
-		}
-		rawRange, ok := rangeTbl[code]
-		if !ok {
-			continue
-		}
-		coversSelf, _ := operatorCoversSelfCell(cid)
-		baseRel := withSelfCell(rawRange, coversSelf)
-
-		slot := 1
-		if sc, ok := sampleByOp[name]; ok && sc.Skill > 0 {
-			slot = sc.Skill
-		} else if len(meta.Skills) >= 2 && entry.Elite >= 1 {
-			slot = len(meta.Skills)
-		}
-		if q.Skills != nil {
-			if locked, ok := q.Skills[name]; ok && locked[0] > 0 {
-				slot = locked[0]
-			}
-		}
-		eCopy := entry
-		skillLevel, mastery := skillTrainingForSlot(meta, slot, &eCopy)
-
-		var skillRel []Cell
-		if slot >= 1 && slot <= len(meta.Skills) {
-			sid := meta.Skills[slot-1].SkillID
-			if rawSk, ok := skillTable[sid]; ok && len(rawSk) > 0 {
-				var brief skillTableBrief
-				if json.Unmarshal(rawSk, &brief) == nil && len(brief.Levels) > 0 {
-					rid := brief.Levels[len(brief.Levels)-1].RangeID
-					if rid != "" {
-						if r, ok := rangeTbl[rid]; ok {
-							skillRel = r
-						}
-					}
-				}
-			}
-		}
-
-		deployCost := meta.maxDeployCost()
+		deployCost, _ := rosterEconomics(entry)
 		if r, ok := roles[name]; ok && r.DeployCost > 0 {
 			deployCost = r.DeployCost
 		}
 		isVan := meta.Profession == "PIONEER"
 
-		for _, sp := range spotList {
-			pos := [2]int{sp[0], sp[1]}
-			for _, dir := range dirs {
-				fp, ferr := Footprint(baseRel, dir, pos[0], pos[1])
-				if ferr != nil {
-					continue
-				}
-				cover := make(map[[2]int]bool, len(fp)+len(skillRel))
-				cells := make([][2]int, 0, len(fp))
-				for _, c := range fp {
-					p := [2]int{c[0], c[1]}
-					if !cover[p] {
+		for _, loadout := range q.loadouts[name] {
+			ranges := resolvedRanges(loadout, roster)
+			air := airEligibility(entry, loadout.Skill)
+			for _, sp := range spotList {
+				for _, dir := range dirs {
+					c := loadout
+					c.Position, c.Direction = sp, dir
+					c.baseCells = absoluteCells(ranges.basic, c)
+					c.activeCells = absoluteCells(ranges.active, c)
+					c.Cells = c.activeCells
+					cover := map[[2]int]bool{}
+					for _, p := range c.Cells {
 						cover[p] = true
-						cells = append(cells, p)
 					}
+					idx.entries = append(idx.entries, opLeakCoverEntry{cand: c, coverSet: cover, isMelee: melee, isVanguard: isVan, deployCost: deployCost, air: air})
 				}
-				if len(skillRel) > 0 {
-					if sfp, err := Footprint(skillRel, dir, pos[0], pos[1]); err == nil {
-						for _, c := range sfp {
-							p := [2]int{c[0], c[1]}
-							if !cover[p] {
-								cover[p] = true
-								cells = append(cells, p)
-							}
-						}
-					}
-				}
-				// Keep off-route tiles for runtime paths of summons and rerouted enemies.
-				idx.entries = append(idx.entries, opLeakCoverEntry{
-					cand: CandidateRow{
-						Operator:   name,
-						CharID:     cid,
-						Position:   pos,
-						Direction:  dir,
-						Skill:      slot,
-						Mastery:    mastery,
-						SkillLevel: skillLevel,
-						Cells:      cells,
-					},
-					coverSet:   cover,
-					isMelee:    melee,
-					isMedic:    false,
-					isVanguard: isVan,
-					deployCost: deployCost,
-				})
 			}
 		}
 	}
@@ -863,22 +880,7 @@ func (idx *leakRouteIndex) findInterceptCandidates(
 		maxTotal = 4
 	}
 
-	hasVanguard := false
-	for _, c := range seed.state {
-		if roles[c.Operator].IsVanguard {
-			hasVanguard = true
-			break
-		}
-	}
-	costStep := idx.costIncreaseTime
-	if costStep <= 0 {
-		costStep = 1.0
-	}
-	costBudget := idx.initialCost + leakTime/costStep
-	if hasVanguard {
-		costBudget += 10.0
-	}
-
+	costBudget := idx.availableDP(seed.v, leakTime)
 	type scoredIntercept struct {
 		cand        CandidateRow
 		directBlock bool
@@ -905,15 +907,37 @@ func (idx *leakRouteIndex) findInterceptCandidates(
 			continue
 		}
 		// 执旗手/巡空者/傀儡师/伏击客等在技能/特性期间失去地面阻挡，不作为地面直接阻挡拦截位
+		if isFlying && !e.air.basic && !e.air.active {
+			continue
+		}
 		rOp := roles[e.cand.Operator]
 		directBlock := !isFlying && e.isMelee && !rOp.IsFlagBearer && !rOp.NoGroundBlockOnSkill && routeCells[e.cand.Position] > 0
 		coveredCells := 0
 		coveredDwell := 0.0
-		for _, c := range cells {
-			if e.coverSet[c] {
-				coveredCells++
-				coveredDwell += routeCells[c]
+		// Compare each attack mode separately. Never credit a ground-only
+		// mode for coverage supplied by the other mode.
+		modes := [][][2]int{e.cand.baseCells, e.cand.activeCells}
+		if len(modes[0])+len(modes[1]) == 0 {
+			modes = [][][2]int{nil}
+		}
+		for mode, footprint := range modes {
+			if isFlying && ((mode == 0 && !e.air.basic) || (mode == 1 && !e.air.active)) {
+				continue
 			}
+			n := 0
+			dwell := 0.0
+			for _, cell := range cells {
+				if (len(modes) == 1 && e.coverSet[cell]) || slices.Contains(footprint, cell) {
+					n++
+					dwell += routeCells[cell]
+				}
+			}
+			if dwell > coveredDwell || (dwell == coveredDwell && n > coveredCells) {
+				coveredCells, coveredDwell = n, dwell
+			}
+		}
+		if isFlying && coveredCells == 0 {
+			continue
 		}
 		hiCovered := 0
 		for c := range hiCells {
@@ -1079,7 +1103,7 @@ func expandDepthStatesV5(
 		if si == 0 && leakIdx != nil && leakIdx.initialMaxCost > 0 && leakIdx.initialMaxCost <= 35 && len(seed) > 1 && seedWrap.v != nil {
 			leak, _ := firstLeakInfo(seedWrap.v)
 			last := seed[len(seed)-1]
-			if leak > 0 && extractVerdictFacts(seedWrap.v).deployTime[last.Operator] > leak && !roles[last.Operator].IsMelee {
+			if leak > 0 && extractVerdictFacts(seedWrap.v).firstDeployTime[last.Operator] > leak && !roles[last.Operator].IsMelee {
 				for _, c := range baseCands {
 					if usedOp[c.Operator] || usedPos[c.Position] || roles[c.Operator].IsMelee {
 						continue
@@ -1155,7 +1179,7 @@ func expandDepthStatesV5(
 						startIdx = 1
 					}
 					for idxLate := startIdx; idxLate < len(seed); idxLate++ {
-						dt, dep := facts.deployTime[seed[idxLate].Operator]
+						dt, dep := facts.firstDeployTime[seed[idxLate].Operator]
 						if !dep || dt >= leakTime-12.0 {
 							firstLateIdx = idxLate
 							break
@@ -1178,26 +1202,18 @@ func expandDepthStatesV5(
 			facts := extractVerdictFacts(seedWrap.v)
 			firstUndeployed := -1
 			for i := 0; i < len(seed); i++ {
-				if _, dep := facts.deployTime[seed[i].Operator]; !dep {
+				if _, dep := facts.firstDeployTime[seed[i].Operator]; !dep {
 					firstUndeployed = i
 					break
 				}
 			}
 			if firstUndeployed >= 0 {
-				costCap := 20
-				if leakIdx != nil && leakIdx.initialMaxCost > 0 {
-					costCap = int(leakIdx.initialMaxCost)
-				}
 				added := 0
 				for _, bc := range baseCands {
 					if added >= 4 {
 						break
 					}
 					if usedOp[bc.Operator] || usedPos[bc.Position] {
-						continue
-					}
-					dc := roles[bc.Operator].DeployCost
-					if dc > 0 && dc > costCap {
 						continue
 					}
 					next := make([]CandidateRow, 0, len(seed)+1)
@@ -1295,7 +1311,7 @@ func buildOrderSwapCandidates(
 		for blockIdx := 0; blockIdx < n && len(out) < maxOut; blockIdx++ {
 			bOp := seed.state[blockIdx].Operator
 			bCost := roles[bOp].DeployCost
-			bT, bDep := facts.deployTime[bOp]
+			bT, bDep := facts.firstDeployTime[bOp]
 			isBlocker := (!bDep && bCost > 0) || (bDep && bT-prevT >= 20.0 && float64(bCost) > costCap)
 			if bDep {
 				prevT = bT
@@ -1365,7 +1381,7 @@ func buildOrderSwapCandidates(
 			facts := extractVerdictFacts(seed.v)
 			targetPos := 0
 			if roles[seed.state[0].Operator].IsVanguard {
-				if dt0, ok := facts.deployTime[seed.state[0].Operator]; ok && dt0 < leakTime-2.0 {
+				if dt0, ok := facts.firstDeployTime[seed.state[0].Operator]; ok && dt0 < leakTime-2.0 {
 					targetPos = 1
 				}
 			}
@@ -1383,7 +1399,7 @@ func buildOrderSwapCandidates(
 					if pass == 1 && r.IsMelee {
 						continue
 					}
-					dt, deployed := facts.deployTime[opName]
+					dt, deployed := facts.firstDeployTime[opName]
 					if deployed && dt <= leakTime-2.0 {
 						continue
 					}
@@ -1431,30 +1447,18 @@ func buildOneOptLNSCandidates(
 	// 识别落地 15s 内暴毙的干员（多为落位脱离医疗覆盖区），优先迁移至队内医疗覆盖格
 	rapidDeath := make(map[string]bool)
 	for op, dt := range facts.deathTime {
-		if depT, ok := facts.deployTime[op]; ok && dt-depT <= 15.0 {
+		if depT, ok := facts.lastDeployTime[op]; ok && dt-depT <= 15.0 {
 			rapidDeath[op] = true
 		}
 	}
 
-	// 计算当前已部署医疗干员的真实治疗覆盖格集合
-	activeMedicCover := make(map[[2]int]bool)
-	if allyPool != nil {
-		for _, c := range seed.state {
-			if roles[c.Operator].Profession != "MEDIC" {
-				continue
-			}
-			for _, e := range allyPool.entries {
-				if e.cand.Operator == c.Operator && e.cand.Position == c.Position && e.cand.Direction == c.Direction {
-					for p := range e.coverSet {
-						activeMedicCover[p] = true
-					}
-					break
-				}
-			}
+	rejectedOps := map[string]bool{}
+	for _, rej := range seed.v.DeployRejected {
+		if op, ok := rej[1].(string); ok && op != "" {
+			rejectedOps[op] = true
 		}
 	}
-
-	// 按优先级排定待替换的干员下标：速亡干员 > 普通阵亡干员 > 医疗/重装 > 其余干员
+	// 部署失败 > 速亡干员 > 普通阵亡干员 > 医疗/重装 > 其余干员
 	idxs := make([]int, n)
 	for i := range idxs {
 		idxs[i] = i
@@ -1462,6 +1466,9 @@ func buildOneOptLNSCandidates(
 	sort.SliceStable(idxs, func(a, b int) bool {
 		ia, ib := idxs[a], idxs[b]
 		opA, opB := seed.state[ia].Operator, seed.state[ib].Operator
+		if rejectedOps[opA] != rejectedOps[opB] {
+			return rejectedOps[opA]
+		}
 		rdA, rdB := rapidDeath[opA], rapidDeath[opB]
 		if rdA != rdB {
 			return rdA
@@ -1517,14 +1524,14 @@ func buildOneOptLNSCandidates(
 			if cov > 0 {
 				allyByOp[e.cand.Operator] = append(allyByOp[e.cand.Operator], scoredAlly{
 					cand:  e.cand,
-					score: cov*100 + e.allyTiles,
+					score: cov*100 + e.allyTiles + int(100*hubScore(seed, e.coverSet, allyPool.roles, nil)),
 				})
 			}
 		}
-		for op, list := range allyByOp {
+		for _, op := range slices.Sorted(maps.Keys(allyByOp)) {
+			list := allyByOp[op]
 			sort.SliceStable(list, func(i, j int) bool { return list[i].score > list[j].score })
 			for i := 0; i < len(list) && i < 4; i++ {
-				_ = op
 				addCand(list[i].cand)
 			}
 		}
@@ -1544,9 +1551,12 @@ func buildOneOptLNSCandidates(
 			}
 		}
 
+		if rejectedOps[cur.Operator] {
+			usedPos[cur.Position] = true
+		}
 		// A) 切换技能槽（同位换技能）
 		for _, alt := range altSkills[cur.Operator] {
-			if len(out) >= maxOut {
+			if rejectedOps[cur.Operator] || len(out) >= maxOut {
 				break
 			}
 			if alt.Skill == cur.Skill {
@@ -1570,7 +1580,11 @@ func buildOneOptLNSCandidates(
 		// B) 切换站位/朝向：
 		//   B1) 若该干员在医疗覆盖外阵亡（尤其落地 <=15s 速亡），优先将其迁移到已部署医疗的真实覆盖格内
 		triedPos := 0
-		_, diedCur := facts.deathTime[cur.Operator]
+		death, diedCur := facts.deathTime[cur.Operator]
+		var activeMedicCover map[[2]int]bool
+		if diedCur {
+			activeMedicCover = liveHealingCover(seed, allyPool, cur.Operator, death)
+		}
 		if diedCur && roles[cur.Operator].Profession != "MEDIC" && len(activeMedicCover) > 0 && !activeMedicCover[cur.Position] {
 			safeLimit := 2
 			if rapidDeath[cur.Operator] {
@@ -1701,7 +1715,8 @@ func buildManualSkillTimingCandidates(
 		crisisTimes = append(crisisTimes, facts.firstLeakTime)
 	}
 	earliestDeath := math.MaxFloat64
-	for _, dt := range facts.deathTime {
+	for _, name := range slices.Sorted(maps.Keys(facts.deathTime)) {
+		dt := facts.deathTime[name]
 		if dt > 12.0 && dt < earliestDeath {
 			earliestDeath = dt
 		}
@@ -1720,7 +1735,7 @@ func buildManualSkillTimingCandidates(
 	}
 	var barrageStarts []float64
 	for _, ev := range seed.v.Events {
-		if ev.Kind == "main_reunion_bsnake_screen_start" && ev.T > 12.0 {
+		if barrageStartsAt(ev) && ev.T > 12.0 {
 			dup := false
 			for _, prev := range barrageStarts {
 				if math.Abs(prev-ev.T) < 4.0 {
@@ -1733,7 +1748,7 @@ func buildManualSkillTimingCandidates(
 			}
 		}
 	}
-	if len(crisisTimes) == 0 && len(barrageStarts) == 0 {
+	if len(crisisTimes) == 0 && len(barrageStarts) == 0 && len(seed.v.openingTimes()) == 0 {
 		return nil
 	}
 
@@ -1772,13 +1787,28 @@ func buildManualSkillTimingCandidates(
 		p.Title = fmt.Sprintf("%d 人（%s）", len(seed.state), label)
 		out = append(out, tacticalCandidate{label: label, state: seed.state, plan: p})
 	}
+	// Try each distinct onset before filling the
+	// remaining quota with crisis and intercept timings.
+	windowOps := slices.Clone(candOps)
+	sort.SliceStable(windowOps, func(i, j int) bool {
+		return roles[seed.state[windowOps[i]].Operator].Burst && !roles[seed.state[windowOps[j]].Operator].Burst
+	})
+	for _, idx := range windowOps {
+		c := seed.state[idx]
+		if _, ok := facts.firstDeployTime[c.Operator]; !ok || roles[c.Operator].Profession == "MEDIC" {
+			continue
+		}
+		for _, t := range seed.v.openingTimes() {
+			addTiming(c, facts.firstDeployTime[c.Operator], math.Ceil(t*10)/10)
+		}
+	}
 	leads := []float64{4.0, 9.0}
 	for _, opIdx := range candOps {
 		if len(out) >= maxOut {
 			break
 		}
 		c := seed.state[opIdx]
-		depT := facts.deployTime[c.Operator]
+		depT := facts.firstDeployTime[c.Operator]
 		for _, bt := range barrageStarts {
 			for _, lead := range []float64{0.0, 2.0} {
 				addTiming(c, depT, bt-lead)
@@ -1795,10 +1825,13 @@ func buildManualSkillTimingCandidates(
 
 func planCacheSignature(p core.PlayPlan) string {
 	b, err := json.Marshal(struct {
-		D []core.DeployOrder  `json:"d"`
-		R []core.RetreatOrder `json:"r"`
-		S []core.SkillOrder   `json:"s"`
-	}{D: p.Deploys, R: p.Retreats, S: p.Skills})
+		D     []core.DeployOrder       `json:"d"`
+		R     []core.RetreatOrder      `json:"r"`
+		S     []core.SkillOrder        `json:"s"`
+		E     []core.EntityDeployOrder `json:"e,omitempty"`
+		Stops []core.SkillStopOrder    `json:"stops,omitempty"`
+		DS    []core.DeviceSkillOrder  `json:"ds,omitempty"`
+	}{D: p.Deploys, R: p.Retreats, S: p.Skills, DS: p.DeviceSkills, E: p.EntityDeploys, Stops: p.SkillStops})
 	if err != nil {
 		return ""
 	}
@@ -1833,14 +1866,23 @@ func planFromStatePreservingTactics(stageID string, next []CandidateRow, basePla
 		if !seen[d.Operator] {
 			seen[d.Operator] = true
 			p.Deploys[i].Time = d.Time
-		} else if d.Time != nil {
+			if d.Skill == p.Deploys[i].Skill {
+				p.Deploys[i].AutoSkill = d.AutoSkill
+			}
+		} else {
 			ret := p.Deploys[i]
+			if ret.Skill == d.Skill {
+				ret.AutoSkill = d.AutoSkill
+			}
 			ret.Position, ret.Direction, ret.Time = d.Position, d.Direction, d.Time
 			p.Deploys = append(p.Deploys, ret)
 		}
 	}
 	for _, sk := range basePlan.Skills {
 		addManualSkill(&p, sk)
+	}
+	if len(basePlan.DeviceSkills) > 0 {
+		p.DeviceSkills = append([]core.DeviceSkillOrder(nil), basePlan.DeviceSkills...)
 	}
 	return p
 }
@@ -1929,7 +1971,7 @@ func buildOpAndSkillSwapCandidates(
 	rapidIdxs := make([]int, 0, 3)
 	for i, c := range seed.state {
 		if dt, died := facts.deathTime[c.Operator]; died {
-			if depT, ok := facts.deployTime[c.Operator]; ok && dt-depT <= 12.0 {
+			if depT, ok := facts.lastDeployTime[c.Operator]; ok && dt-depT <= 12.0 {
 				rapidIdxs = append(rapidIdxs, i)
 				if n >= 4 {
 					next := make([]CandidateRow, 0, n-1)
@@ -2050,7 +2092,7 @@ func buildOpAndSkillSwapCandidates(
 			// 若存在漏怪且被替换槽位部署晚于首漏，尝试将替补拦截位同步前移至首漏前
 			if seed.v.Leaks > 0 && len(out) < maxOut {
 				leakTime, _ := firstLeakInfo(seed.v)
-				oldT, oldDep := facts.deployTime[oldOp]
+				oldT, oldDep := facts.firstDeployTime[oldOp]
 				if leakTime > 0 && (!oldDep || oldT >= leakTime-10.0) {
 					frontAt := 0
 					if n > 1 && roles[seed.state[0].Operator].IsVanguard {
@@ -2096,13 +2138,13 @@ func findCoveringHealersForCell(
 	}
 	hits := make([]scoredHealer, 0, 16)
 	for _, e := range pool.entries {
-		if !e.isMedic && !e.isTankHeal {
+		if !e.canHeal() {
 			continue
 		}
 		if usedOp[e.cand.Operator] || usedPos[e.cand.Position] {
 			continue
 		}
-		if !e.coverSet[targetCell] {
+		if e.cand.Position == targetCell || !e.coverSet[targetCell] {
 			continue
 		}
 		score := 0.0
@@ -2113,7 +2155,7 @@ func findCoveringHealersForCell(
 		}
 		coveredAllies := 0
 		for _, ally := range existing {
-			if e.coverSet[ally.Position] {
+			if !pool.rejectHealing[ally.Operator] && e.coverSet[ally.Position] {
 				coveredAllies++
 			}
 		}
@@ -2207,7 +2249,7 @@ func buildLeakInterceptAndMedicCandidates(
 		} else {
 			facts := extractVerdictFacts(seed.v)
 			for i := startIdx; i < len(seed.state); i++ {
-				dt, dep := facts.deployTime[seed.state[i].Operator]
+				dt, dep := facts.firstDeployTime[seed.state[i].Operator]
 				if !dep || dt >= leakTime-12.0 {
 					addSlot(i)
 					break
@@ -2251,6 +2293,9 @@ func buildLeakInterceptAndMedicCandidates(
 				usedPos2[k] = v
 			}
 			usedPos2[ic.Position] = true
+			if allyPool.rejectHealing[ic.Operator] {
+				continue
+			}
 			healers := findCoveringHealersForCell(allyPool, roles, ic.Position, seed.state, usedOp2, usedPos2, leakIdx.initialMaxCost, 2)
 			for _, h := range healers {
 				for _, at := range insertSlots {
@@ -2288,7 +2333,7 @@ func buildLeakInterceptAndMedicCandidates(
 				continue
 			}
 			if dt, died := facts.deathTime[c.Operator]; died {
-				if depT, ok := facts.deployTime[c.Operator]; ok && dt-depT <= 25.0 {
+				if depT, ok := facts.lastDeployTime[c.Operator]; ok && dt-depT <= 25.0 {
 					victimIdxs = append(victimIdxs, i)
 					break
 				}
@@ -2298,7 +2343,7 @@ func buildLeakInterceptAndMedicCandidates(
 			if roles[seed.state[i].Operator].IsVanguard {
 				continue
 			}
-			dt, dep := facts.deployTime[seed.state[i].Operator]
+			dt, dep := facts.firstDeployTime[seed.state[i].Operator]
 			if !dep || leakTime <= 0 || dt >= leakTime-5.0 {
 				dup := false
 				for _, v := range victimIdxs {
@@ -2355,14 +2400,34 @@ type lnsBatch struct {
 	items                 []tacticalCandidate
 }
 
-func (b *lnsBatch) add(quota int, candidates []tacticalCandidate) {
+// hasAnyCellReuse reports whether any two deployments in p target the same cell.
+func hasAnyCellReuse(p core.PlayPlan) bool {
+	if len(p.Deploys) <= 1 {
+		return false
+	}
+	seen := make(map[[2]int]bool, len(p.Deploys))
+	for _, d := range p.Deploys {
+		if seen[d.Position] {
+			return true
+		}
+		seen[d.Position] = true
+	}
+	return false
+}
+
+func (b *lnsBatch) add(quota int, basePlan *core.PlayPlan, baseV *Verdict, candidates []tacticalCandidate) {
+
 	for _, c := range candidates {
 		if quota <= 0 || len(b.items) >= b.limit {
 			break
 		}
 		// State holds one row per operator. A timed return adds a
 		// deployment to the plan without consuming another squad slot.
+		c.state = planState(c.plan, c.state)
 		if len(c.state) < b.minOps || len(c.state) > b.maxOps || c.plan.Validate() != nil {
+			continue
+		}
+		if hasLikelyCellOverlap(c.plan, baseV) {
 			continue
 		}
 		seenRetreat := map[core.RetreatOrder]bool{}
@@ -2391,6 +2456,7 @@ func (pool *lnsBatch) addSeed(st *Stage, sd scoredState, baseCands, fallbackCand
 	roles map[string]opRoleInfo, altSkills map[string][]altSkillChoice,
 	allyPool *allyCoveragePool, leakIdx *leakRouteIndex, respawnByOp map[string]float64,
 	roster *core.RosterRead, small bool) {
+	respawnByOp = sd.v.cooldowns(respawnByOp)
 	q := lnsQuotas{finisher: 8, intercept: 10, order: 8, swap: 8, opt: 10, burst: 4, fastDrop: 4, save: 4, skill: 4, tactical: 4}
 	if small {
 		q = lnsQuotas{finisher: 3, intercept: 4, order: 2, swap: 4, opt: 4, burst: 2, fastDrop: 2, save: 1, skill: 2, tactical: 2}
@@ -2409,26 +2475,66 @@ func (pool *lnsBatch) addSeed(st *Stage, sd scoredState, baseCands, fallbackCand
 	gap := buildOpeningGapCandidates(st, sd, roles, leakIdx, roster, pool.maxOps)
 	queue(len(gap), gap)
 	queue(10, hiddenCrossings(st, sd, roles, altSkills, leakIdx, roster, pool.maxOps))
-	queue(36, escortReturnsWithBench(st, sd, baseCands, roles, respawnByOp, allyPool, roster, pool.maxOps))
+	support := ""
+	if leakIdx != nil {
+		support = leakIdx.support
+	}
+	if sd.v != nil {
+		enc := buildEncounterFromVerdict(sd.v)
+		for _, b := range ResolveBossStrategies(enc) {
+			budget := max(q.finisher*2, 12)
+			if b.Family == FamilyBarrageEscort {
+				budget = 36
+			}
+			var strategyMoves []tacticalCandidate
+			b.Strategy.Propose(SearchView{
+				Stage:       st,
+				Seed:        sd,
+				BaseCands:   baseCands,
+				Roles:       roles,
+				RespawnByOp: respawnByOp,
+				AllyPool:    allyPool,
+				Roster:      roster,
+				MaxOps:      pool.maxOps,
+				Support:     support,
+				Targets:     b.Targets,
+				Budget:      budget,
+			}, func(m Move) bool {
+				strategyMoves = append(strategyMoves, m.Candidate)
+				return len(strategyMoves) < budget
+			})
+			queue(budget, strategyMoves)
+		}
+	}
 	queue(2, releaseEscorts(sd))
 	// Generate beyond each allocation so a previously evaluated prefix
 	// doesn't spend the quota. Only validated, novel plans consume slots.
 	timedOutRemnant := sd.v != nil && sd.v.TimedOut && sd.v.Life > 0 && sd.v.clearableRemnants() > 0
-	zeroLeakBossTimeout := sd.v != nil && !sd.v.Won && sd.v.Leaks == 0 && len(sd.v.CivilianLosses) == 0 && sd.v.Elapsed >= 300 && sd.v.clearableRemnants() > 0
-	if (timedOutRemnant || zeroLeakBossTimeout) && len(sd.state) < pool.maxOps {
+	zeroLeakBossTimeout := sd.v != nil && !sd.v.Won && sd.v.Leaks == 0 && len(sd.v.CivilianLosses) == 0 && sd.v.Elapsed >= 300 && (sd.v.clearableRemnants() > 0 || len(sd.v.VulnerabilityWindows) > 0)
+	nearBossTimeout := sd.v != nil && !sd.v.Won && sd.v.Leaks <= 2 && len(sd.v.CivilianLosses) == 0 && sd.v.Elapsed >= 300 && (sd.v.clearableRemnants() > 0 || len(sd.v.VulnerabilityWindows) > 0)
+	if (timedOutRemnant || zeroLeakBossTimeout || nearBossTimeout) && len(sd.state) < pool.maxOps {
 		queue(q.finisher, buildRemnantFinisherCandidates(st, sd, baseCands, roles, roster, pool.limit))
 	}
-	if zeroLeakBossTimeout {
-		queue(q.finisher, buildZeroLeakRemnantRedeployCandidates(st, sd, roles, respawnByOp, pool.limit))
+	if sd.v != nil && len(sd.v.DeployRejected) > 0 {
+		queue(8, buildRejectedDeployRepairCandidates(st, sd, baseCands, fallbackCands, allyPool, roles, roster))
+	}
+	if sd.v != nil && len(sd.v.deviceCells) > 0 && starsOf(sd.v) < 3 {
+		queue(4, buildDeviceSkillCandidates(st, sd, 8))
+	}
+	if zeroLeakBossTimeout || (nearBossTimeout && sd.v.Leaks <= 1) {
+		queue(q.finisher*2, buildZeroLeakRemnantRedeployCandidates(st, sd, baseCands, roles, respawnByOp, roster, pool.maxOps, min(pool.limit, q.finisher*2), support))
 	}
 	if len(sd.state) < pool.maxOps {
 		queue(q.save, buildMedicRescueCandidates(st, sd, allyPool, roles, roster))
 	}
 	if sd.v != nil && sd.v.Leaks > 0 {
-		queue(q.intercept*2, reserveFire(sd, leakIdx, roster, pool.maxOps))
+		reserves := reserveFire(sd, leakIdx, roster, pool.maxOps)
+		quota := q.intercept * 2
+		prioritizeReserve(reserves, quota, support, roles)
+		queue(quota, reserves)
 		queue(q.order, frontVanguards(st, sd, baseCands, roles, roster, pool.maxOps))
 		queue(q.fastDrop*2, gapDrops(sd, leakIdx, respawnByOp, roles, pool.limit))
-		queue(q.fastDrop, routeReturns(sd, roles, leakIdx, respawnByOp, pool.limit))
+		queue(q.fastDrop*2, routeReturnsWithMedic(st, sd, roles, allyPool, leakIdx, respawnByOp, pool.limit))
 		if len(sd.v.LeakPaths) > 0 {
 			queue(q.burst, pairedFire(st, sd, roles, leakIdx, roster, pool.maxOps, pool.limit))
 		}
@@ -2445,11 +2551,11 @@ func (pool *lnsBatch) addSeed(st *Stage, sd scoredState, baseCands, fallbackCand
 
 	for i, g := range groups {
 		before := len(pool.items)
-		pool.add(1, g.plans)
+		pool.add(1, sd.plan, sd.v, g.plans)
 		groups[i].quota -= len(pool.items) - before
 	}
 	for _, g := range groups {
-		pool.add(g.quota, g.plans)
+		pool.add(g.quota, sd.plan, sd.v, g.plans)
 	}
 
 }
@@ -2475,6 +2581,123 @@ func refineWithV5LNS(
 	return refineWithV5LNSWithBudget(parent, st, seeds, baseCands, fallbackCands, roles, altSkills, allyPool, leakIdx, respawnByOp, roster, minOps, maxOps, 0, evalPlan)
 }
 
+// The batch index breaks exact rank ties independently of worker scheduling.
+// The incumbent wins ties against the batch (index -1).
+type lnsReduction struct {
+	baseline, winner scoredState
+	index            int
+}
+
+func newLNSReduction(seed scoredState) lnsReduction {
+	return lnsReduction{baseline: seed, winner: seed, index: -1}
+}
+
+func (r *lnsReduction) admissible(v *Verdict) bool {
+	b := r.baseline.v
+	return len(v.CostDenied) <= len(b.CostDenied) && len(v.DeployRejected) <= len(b.DeployRejected)
+}
+
+func (r *lnsReduction) consider(sc scoredState, index int) bool {
+	if !r.admissible(sc.v) {
+		return false
+	}
+	if sc.key.better(r.winner.key) || (!r.winner.key.better(sc.key) && index < r.index) {
+		r.winner, r.index = sc, index
+	}
+	return true
+}
+
+func lnsSeedSignature(sc scoredState) string {
+	if sc.plan != nil {
+		if s := planCacheSignature(*sc.plan); s != "" {
+			return s
+		}
+	}
+	return exactOrderSig(sc.state)
+}
+
+// bossEliteSeeds maintains a protected multi-lane exploratory archive across
+// LNS rounds (always anchored on best, independent of worker completion order):
+//  1. Best overall legal incumbent (best)
+//  2. Independent leak-repair lane (strictly fewer leaks or later first leak
+//     than best, never evicted by a high-progress leaky plan)
+//  3. Combined strategy progress lane (falls back to bossNetProgress)
+//  4. Cycle-diversity lane (distinct retreat/redeploy cycle plan so a
+//     first-window move that enables a later second window survives)
+func bossEliteSeeds(best scoredState, batch []scoredState, used map[string]bool) []scoredState {
+	seeds := []scoredState{best}
+	if best.v == nil || best.v.Won || len(best.v.CivilianLosses) > 0 || best.v.Elapsed < 300 {
+		return seeds
+	}
+	bestSig := lnsSeedSignature(best)
+	picked := map[string]bool{bestSig: true}
+	bestFirstLeak := extractVerdictFacts(best.v).firstLeakTime
+	strategyProgress := func(v *Verdict) float64 {
+		if v == nil {
+			return 0
+		}
+		enc := buildEncounterFromVerdict(v)
+		bindings := ResolveBossStrategies(enc)
+		if len(bindings) > 0 {
+			var total float64
+			for _, b := range bindings {
+				total += b.Strategy.Progress(Trace{Verdict: v}, b.Targets).PrimaryProgress
+			}
+			return total
+		}
+		return v.bossNetProgress()
+	}
+
+	var leakAlt, progAlt, cycleAlt scoredState
+	var bestProg float64
+	var bestLeakFirst float64 = -1
+	bestLeakCount := best.v.Leaks + 1
+
+	for _, sc := range batch {
+		if sc.v == nil || len(sc.v.CivilianLosses) > 0 {
+			continue
+		}
+		sig := lnsSeedSignature(sc)
+		if picked[sig] || used[sig] {
+			continue
+		}
+		// Lane 2: independent leak-repair lane
+		if best.v.Leaks > 0 && sc.v.Leaks <= best.v.Leaks {
+			fl := extractVerdictFacts(sc.v).firstLeakTime
+			if sc.v.Leaks < bestLeakCount ||
+				(sc.v.Leaks == bestLeakCount && fl > bestLeakFirst && (sc.v.Leaks < best.v.Leaks || fl > bestFirstLeak+0.5)) {
+				leakAlt, bestLeakCount, bestLeakFirst = sc, sc.v.Leaks, fl
+			}
+		}
+		// Lane 3: primary boss net-progress lane (consumes BossStrategy.Progress when matched)
+		if !(sc.v.Leaks > best.v.Leaks+1 && sc.key.bossProgressBucket <= best.key.bossProgressBucket) {
+			p := strategyProgress(sc.v)
+			if p > bestProg {
+				progAlt, bestProg = sc, p
+			}
+		}
+		// Lane 4: cycle-diversity lane (plan with timed retreat/redeploy cycle)
+		if sc.plan != nil && best.plan != nil && len(sc.plan.Retreats) > len(best.plan.Retreats) && sc.v.Leaks <= best.v.Leaks+1 {
+			if cycleAlt.v == nil || strategyProgress(sc.v) > strategyProgress(cycleAlt.v) {
+				cycleAlt = sc
+			}
+		}
+	}
+	for _, cand := range []scoredState{leakAlt, progAlt, cycleAlt} {
+		if cand.v == nil {
+			continue
+		}
+		sig := lnsSeedSignature(cand)
+		if picked[sig] {
+			continue
+		}
+		picked[sig] = true
+		used[sig] = true
+		seeds = append(seeds, cand)
+	}
+	return seeds
+}
+
 func refineWithV5LNSWithBudget(
 	parent context.Context,
 	st *Stage,
@@ -2490,12 +2713,15 @@ func refineWithV5LNSWithBudget(
 	minOps, maxOps int,
 	budgetOverride time.Duration,
 	evalPlan func(context.Context, core.PlayPlan) (*core.PlayPlan, *Verdict, string, error),
+	accounting ...*SolveStats,
 ) (*scoredState, int, string) {
 	if len(seeds) == 0 {
 		return nil, 0, ""
 	}
 	best := seeds[0]
+	localBest := best
 	bestLabel := ""
+	localLabel := ""
 	totalEvals := 0
 	seenPlans := make(map[string]bool, 128)
 	for _, s := range seeds {
@@ -2516,32 +2742,39 @@ func refineWithV5LNSWithBudget(
 	}
 	if budgetOverride > 0 {
 		maxLNSWallTime = budgetOverride
-		if maxLNSWallTime >= 35*time.Second && maxRounds < 5 {
-			maxRounds = 5
+		if maxLNSWallTime >= 35*time.Second && maxRounds < 9 {
+			maxRounds = 9
 		}
 	}
-	const slowRoundThreshold = 4 * time.Second
+	slowRoundThreshold := 4 * time.Second
+	if scaled := maxLNSWallTime / 6; scaled > slowRoundThreshold {
+		slowRoundThreshold = scaled
+	}
 
 	lnsStart := time.Now()
+	parent, stop := context.WithDeadline(parent, lnsStart.Add(maxLNSWallTime))
+	defer stop()
+	stats := &SolveStats{}
+	if len(accounting) > 0 {
+		stats = accounting[0]
+	}
+
 	maxPerRound := defaultPerRound
 	curSeeds := seeds
 	if len(curSeeds) > 2 {
 		curSeeds = curSeeds[:2]
 	}
 
-	const maxBreakthroughHops = 2
-	breakthroughUsed := 0
-	sigOf := func(sc scoredState) string {
-		if sc.plan != nil {
-			if s := planCacheSignature(*sc.plan); s != "" {
-				return s
-			}
-		}
-		return exactOrderSig(sc.state)
+	maxBreakthroughHops := 2
+	if maxLNSWallTime >= 45*time.Second {
+		maxBreakthroughHops = 4
 	}
+	breakthroughUsed := 0
+	nextUnusedSeedIdx := len(curSeeds)
+	usedBossSeeds := map[string]bool{}
 	usedBreakthroughSigs := make(map[string]bool, len(seeds)+4)
 	for _, s := range seeds {
-		usedBreakthroughSigs[sigOf(s)] = true
+		usedBreakthroughSigs[lnsSeedSignature(s)] = true
 	}
 
 	finisherPending := false
@@ -2556,19 +2789,24 @@ func refineWithV5LNSWithBudget(
 		}
 		roundStart := time.Now()
 		pool := lnsBatch{limit: maxPerRound, minOps: minOps, maxOps: maxOps, seen: seenPlans}
-		if !finishOnly && maxLNSWallTime >= 30*time.Second && time.Since(lnsStart) < maxLNSWallTime*3/4 {
+		skipWaveRepairs := round > 0 && curSeeds[0].v != nil && curSeeds[0].v.Leaks <= 1 && (barrageProgress(curSeeds[0].v).waves > 0 || (round > 1 && curSeeds[0].v.Elapsed >= 300))
+		if !finishOnly && !skipWaveRepairs && maxLNSWallTime >= 30*time.Second && time.Since(lnsStart) < maxLNSWallTime*3/4 {
 			// Run survival bench swaps ahead of wave repositioning and cap wave
 			// batch size so multi-round LNS can iterate instead of burning the
 			// entire wall budget in round 0.
+			survLimit := 32
+			waveLimit := 120
+			if curSeeds[0].v != nil && curSeeds[0].v.Elapsed >= 300 && curSeeds[0].v.Leaks <= 1 {
+				survLimit = 8
+				waveLimit = 24
+			}
 			if surv := waveBenchSurvivalRepairs(st, curSeeds[0], baseCands, roles, allyPool, roster); len(surv) > 0 {
-				const survLimit = 32
 				pool.limit += survLimit
-				pool.add(survLimit, surv)
+				pool.add(survLimit, curSeeds[0].plan, curSeeds[0].v, surv)
 			}
 			if wave := waveRepairs(st, curSeeds[0], roles, leakIdx, roster); len(wave) > 0 {
-				const waveLimit = 120
 				pool.limit += waveLimit
-				pool.add(waveLimit, wave)
+				pool.add(waveLimit, curSeeds[0].plan, curSeeds[0].v, wave)
 			}
 		}
 		roundLimit := maxPerRound + len(pool.items)
@@ -2576,7 +2814,7 @@ func refineWithV5LNSWithBudget(
 		if finishOnly {
 			// The final repair may have consumed the entire round. Give the
 			// newly discovered endgame one bounded pass, independent of depth.
-			pool.add(4, buildRemnantFinisherCandidates(st, best, baseCands, roles, roster, pool.limit))
+			pool.add(4, best.plan, best.v, buildRemnantFinisherCandidates(st, best, baseCands, roles, roster, pool.limit))
 		} else {
 			reserved := false
 			for idx, sd := range curSeeds {
@@ -2603,19 +2841,14 @@ func refineWithV5LNSWithBudget(
 			break
 		}
 
-		remaining := maxLNSWallTime + 4*time.Second - time.Since(lnsStart)
-		if finishOnly {
-			remaining = finisherBudget
-		}
-		if remaining < 2*time.Second {
-			remaining = 2 * time.Second
-		}
-		ctx, cancel := context.WithTimeout(parent, remaining)
+		ctx := parent
 		type resItem struct {
-			cand tacticalCandidate
-			plan *core.PlayPlan
-			v    *Verdict
-			err  error
+			why   string
+			index int
+			cand  tacticalCandidate
+			plan  *core.PlayPlan
+			v     *Verdict
+			err   error
 		}
 		outc := make(chan resItem, len(batch))
 		jobs := make(chan int, len(batch))
@@ -2642,8 +2875,8 @@ func refineWithV5LNSWithBudget(
 						return
 					}
 					c := batch[i]
-					p, v, _, err := evalPlan(ctx, c.plan)
-					outc <- resItem{cand: c, plan: p, v: v, err: err}
+					p, v, why, err := evalPlan(ctx, c.plan)
+					outc <- resItem{why: why, index: i, cand: c, plan: p, v: v, err: err}
 				}
 			}()
 		}
@@ -2662,51 +2895,49 @@ func refineWithV5LNSWithBudget(
 			close(outc)
 		}()
 
-		wasLeaking := best.v != nil && best.v.Leaks > 0
-		bestFirstLeak, _ := firstLeakInfo(best.v)
-		improved := false
+		wasLeaking := localBest.v != nil && localBest.v.Leaks > 0
+		bestFirstLeak, _ := firstLeakInfo(localBest.v)
+		reduction := newLNSReduction(localBest)
+		eliteBatch := make([]scoredState, len(batch))
+		btIndex := len(batch)
 		hasBreakthrough := false
 		var bestBreakthrough scoredState
 		bestBTFirstLeak := 0.0
 		for r := range outc {
-			if r.err != nil || r.v == nil {
+			if !stats.record("lns/"+r.cand.label, r.why, r.v, r.err) {
 				continue
 			}
 			totalEvals++
 			// A failed timed order can incidentally improve the verdict.
 			// Do not select a plan that introduces new cost/deploy rejections
 			// beyond what the seed already had.
-			if len(r.v.CostDenied) > len(best.v.CostDenied) || len(r.v.DeployRejected) > len(best.v.DeployRejected) {
-				continue
-			}
 			sc := scoredState{
 				key:   rankOf(r.v),
 				state: r.cand.state,
 				plan:  r.plan,
 				v:     r.v,
 			}
-			if sc.key.better(best.key) {
-				best = sc
-				bestLabel = r.cand.label
-				improved = true
-				if starsOf(r.v) == 3 {
-					cancel()
-				}
-			} else if !finishOnly && best.v != nil && best.v.Leaks > 0 {
+			if !reduction.consider(sc, r.index) {
+				continue
+			}
+			eliteBatch[r.index] = sc
+			if !finishOnly && localBest.v != nil && localBest.v.Leaks > 0 {
 				candFirstLeak, _ := firstLeakInfo(sc.v)
 				delayThresh := 8.0
-				if best.v.Life > 0 {
+				if localBest.v.Life > 0 {
 					// 临门一脚（2★/1★ 仅差 1~2 漏）：推迟首漏 >=4s 或降漏（哪怕暂未获胜）也作为跳板种子
 					delayThresh = 4.0
 				}
-				isBreakthrough := sc.v.Leaks < best.v.Leaks ||
+				isBreakthrough := sc.v.Leaks < localBest.v.Leaks ||
 					(bestFirstLeak > 0 && candFirstLeak >= bestFirstLeak+delayThresh &&
-						(best.v.Life > 0 || sc.v.Leaks <= best.v.Leaks))
-				if isBreakthrough && !usedBreakthroughSigs[sigOf(sc)] {
+						(localBest.v.Life > 0 || sc.v.Leaks <= localBest.v.Leaks)) ||
+					(localBest.v.Life == 0 && sc.v.Leaks <= localBest.v.Leaks && sc.v.Elapsed >= localBest.v.Elapsed+8.0)
+				if isBreakthrough && !usedBreakthroughSigs[lnsSeedSignature(sc)] {
 					if !hasBreakthrough ||
 						sc.v.Leaks < bestBreakthrough.v.Leaks ||
 						(sc.v.Leaks == bestBreakthrough.v.Leaks && candFirstLeak > bestBTFirstLeak) ||
-						(sc.v.Leaks == bestBreakthrough.v.Leaks && candFirstLeak == bestBTFirstLeak && sc.key.better(bestBreakthrough.key)) {
+						(sc.v.Leaks == bestBreakthrough.v.Leaks && candFirstLeak == bestBTFirstLeak && (sc.key.better(bestBreakthrough.key) || (!bestBreakthrough.key.better(sc.key) && r.index < btIndex))) {
+						btIndex = r.index
 						bestBreakthrough = sc
 						bestBTFirstLeak = candFirstLeak
 						hasBreakthrough = true
@@ -2714,44 +2945,76 @@ func refineWithV5LNSWithBudget(
 				}
 			}
 		}
-		cancel()
-
+		improved := reduction.index >= 0
+		if improved {
+			localBest = reduction.winner
+			localLabel = batch[reduction.index].label
+			if localBest.key.better(best.key) {
+				best = localBest
+				bestLabel = localLabel
+			}
+		}
 		if starsOf(best.v) == 3 {
 			return &best, totalEvals, bestLabel
 		}
 		if finishOnly {
 			break
 		}
-		if !improved {
-			if hasBreakthrough && breakthroughUsed < maxBreakthroughHops && best.v != nil && best.v.Leaks > 0 {
+		curSeeds = bossEliteSeeds(localBest, eliteBatch, usedBossSeeds)
+		if !improved && len(curSeeds) == 1 {
+			if hasBreakthrough && breakthroughUsed < maxBreakthroughHops && localBest.v != nil && localBest.v.Leaks > 0 {
 				breakthroughUsed++
-				usedBreakthroughSigs[sigOf(bestBreakthrough)] = true
-				nearThreeStar := best.v.Life > 0 && best.v.Leaks <= 2
+				usedBreakthroughSigs[lnsSeedSignature(bestBreakthrough)] = true
+				nearThreeStar := localBest.v.Life > 0 && localBest.v.Leaks <= 2
 				if !nearThreeStar && time.Since(roundStart) >= slowRoundThreshold {
 					maxPerRound = slowPerRound
 				}
-				curSeeds = []scoredState{bestBreakthrough, best}
+				curSeeds = []scoredState{bestBreakthrough, localBest}
+				continue
+			}
+			// Independent multi-start restart on an untried Beam seed when stuck
+			// in a losing local optimum with sufficient wall-clock budget left.
+			if best.v != nil && !best.v.Won && best.v.Leaks >= 2 && nextUnusedSeedIdx < len(seeds) && time.Since(lnsStart)+15*time.Second < maxLNSWallTime {
+				altSeed := seeds[nextUnusedSeedIdx]
+				nextUnusedSeedIdx++
+				localBest = altSeed
+				localLabel = ""
+				breakthroughUsed = 0
+				curSeeds = []scoredState{altSeed}
+				maxPerRound = defaultPerRound
+				if round+4 > maxRounds && maxRounds < 18 {
+					maxRounds = min(18, round+4)
+				}
 				continue
 			}
 			break
 		}
-		finisherPending = wasLeaking && needsFinisherPass(best, st.Options.MaxLifePoint, maxOps, maxRounds-round-1, maxLNSWallTime-time.Since(lnsStart))
-		nearThreeStar := best.v != nil && best.v.Life > 0 && best.v.Leaks > 0 && best.v.Leaks <= 2
-		activeBarrage := best.v != nil && barrageProgress(best.v).waves > 0
-		if (nearThreeStar || activeBarrage) && time.Since(lnsStart)+8*time.Second < maxLNSWallTime {
-			// 临门一脚（已过关仅差 1~2 漏）或全屏弹幕护卫持续推进：保持完整批大小并预留后续接力轮次（受墙钟上限约束）
+		finisherPending = wasLeaking && needsFinisherPass(localBest, st.Options.MaxLifePoint, maxOps, maxRounds-round-1, maxLNSWallTime-time.Since(lnsStart))
+		nearThreeStar := localBest.v != nil && localBest.v.Life > 0 && localBest.v.Leaks > 0 && localBest.v.Leaks <= 2
+		activeBarrage := localBest.v != nil && barrageProgress(localBest.v).waves > 0
+		bossTimeoutPush := localBest.v != nil && !localBest.v.Won && localBest.v.Leaks <= 2 && len(localBest.v.CivilianLosses) == 0 && localBest.v.Elapsed >= 300 && (localBest.v.clearableRemnants() > 0 || len(localBest.v.VulnerabilityWindows) > 0)
+		if (nearThreeStar || activeBarrage || bossTimeoutPush) && time.Since(lnsStart)+8*time.Second < maxLNSWallTime {
+			// 临门一脚（已过关仅差 1~2 漏）、全屏弹幕护卫或 300s+ Boss 超时斩首推进：保持完整批大小并预留后续接力轮次（受墙钟上限约束）
 			maxPerRound = defaultPerRound
 			roundCap := round + 3
-			if activeBarrage && roundCap > 8 {
-				roundCap = 8
+			if (activeBarrage || bossTimeoutPush) && roundCap > 14 {
+				roundCap = 14
 			}
 			if maxRounds < roundCap {
 				maxRounds = roundCap
 			}
+		} else if improved && time.Since(lnsStart)+8*time.Second < maxLNSWallTime {
+			// 仍在持续爬坡且墙钟预算充裕时，不在硬轮次上限处腰斩改进链
+			roundCap := min(18, round+2)
+			if maxRounds < roundCap {
+				maxRounds = roundCap
+			}
+			if time.Since(roundStart) >= slowRoundThreshold {
+				maxPerRound = slowPerRound
+			}
 		} else if time.Since(roundStart) >= slowRoundThreshold {
 			maxPerRound = slowPerRound
 		}
-		curSeeds = []scoredState{best}
 	}
 
 	if bestLabel == "" {
@@ -2773,25 +3036,269 @@ func needsFinisherPass(best scoredState, maxLife, maxOps, roundsLeft int, remain
 	return !v.Won && v.Leaks == 0 && len(v.CivilianLosses) == 0 && v.Elapsed >= 300
 }
 
-// buildZeroLeakRemnantRedeployCandidates redeploys dead DPS/wave-clear operators onto
-// unused tiles when all waves were cleared with zero leaks but a boss/remnant survived
-// until timeout or boss self-destruct.
-func buildZeroLeakRemnantRedeployCandidates(
-	st *Stage,
-	sd scoredState,
-	roles map[string]opRoleInfo,
-	respawnByOp map[string]float64,
-	limit int,
-) []tacticalCandidate {
-	if st == nil || sd.plan == nil || sd.v == nil || sd.v.Won || sd.v.Leaks > 0 || len(sd.v.CivilianLosses) > 0 {
+func isTempCardSealRejection(reason string) bool {
+	return strings.Contains(reason, "封印") && !strings.Contains(reason, "地面")
+}
+
+func isTileDeployRejection(reason string) bool {
+	if !isTempCardSealRejection(reason) {
+		return true
+	}
+	// Explicit terrain hints take precedence over ambiguous seal wording.
+	for _, hint := range []string{"不可部署", "禁用", "占用", "封锁", "地形", "tile"} {
+		if strings.Contains(strings.ToLower(reason), hint) {
+			return true
+		}
+	}
+	return false
+}
+
+func buildRejectedDeployRepairCandidates(st *Stage, sd scoredState, baseCands, fallbackCands []CandidateRow, allyPool *allyCoveragePool, roles map[string]opRoleInfo, roster *core.RosterRead) []tacticalCandidate {
+	out := buildRejectedDeployDelayCandidates(sd)
+	if st == nil || sd.v == nil || len(sd.v.DeployRejected) == 0 || len(sd.state) == 0 {
+		return out
+	}
+	occupied := map[[2]int]bool{}
+	slots := map[string]int{}
+	for i, c := range sd.state {
+		occupied[c.Position] = true // includes the rejected cell
+		slots[c.Operator] = i
+	}
+	seen := map[string]bool{}
+	emit := func(next []CandidateRow, label string) bool {
+		key := exactOrderSig(next)
+		if seen[key] {
+			return false
+		}
+		seen[key] = true
+		p := planFromStatePreservingTactics(st.LevelID, next, sd.plan, roster)
+		out = append(out, tacticalCandidate{state: next, plan: p, label: label})
+		return true
+	}
+	for _, rej := range sd.v.DeployRejected {
+		op, _ := rej[1].(string)
+		idx, ok := slots[op]
+		if !ok || op == "" {
+			continue
+		}
+		delete(slots, op) // repair each operator once
+		moved := 0
+		relocate := func(c CandidateRow) {
+			if c.Operator != op || occupied[c.Position] {
+				return
+			}
+			next := slices.Clone(sd.state)
+			next[idx] = c
+			if emit(next, fmt.Sprintf("部署失败换位 %s -> %v", op, c.Position)) {
+				moved++
+			}
+		}
+		for _, pool := range [][]CandidateRow{baseCands, fallbackCands} {
+			for _, c := range pool {
+				if moved >= 6 {
+					break
+				}
+				relocate(c)
+			}
+		}
+		if allyPool != nil {
+			for _, entry := range allyPool.entries {
+				if moved >= 6 {
+					break
+				}
+				relocate(entry.cand)
+			}
+		}
+		if idx >= 2 {
+			first := 0
+			if roles[sd.state[0].Operator].IsVanguard {
+				first = 1
+			}
+			for _, dest := range []int{first, idx / 2} {
+				next := slices.Clone(sd.state)
+				copy(next[dest+1:idx+1], next[dest:idx])
+				next[dest] = sd.state[idx]
+				emit(next, fmt.Sprintf("提前部署 %s -> #%d", op, dest+1))
+			}
+		}
+	}
+	return out
+}
+
+// buildRejectedDeployDelayCandidates retries deployments that were temporarily blocked
+// (e.g. by a 20s deploy-card seal) by scheduling them shortly after the seal expires.
+func buildRejectedDeployDelayCandidates(sd scoredState) []tacticalCandidate {
+	if sd.plan == nil || sd.v == nil || len(sd.v.DeployRejected) == 0 {
+		return nil
+	}
+	var out []tacticalCandidate
+	seen := map[string]bool{}
+	for _, rej := range sd.v.DeployRejected {
+		rejT, ok := numOf(rej[0])
+		if !ok {
+			continue
+		}
+		opName, _ := rej[1].(string)
+		reason, _ := rej[2].(string)
+		if opName == "" || seen[opName] || isTileDeployRejection(reason) {
+			continue
+		}
+		seen[opName] = true
+		p := clonePlan(*sd.plan)
+		changed := false
+		for i := range p.Deploys {
+			if p.Deploys[i].Operator == opName && (p.Deploys[i].Time == nil || *p.Deploys[i].Time <= rejT+0.5) {
+				delayT := math.Ceil((rejT+21.0)*10) / 10
+				p.Deploys[i].Time = &delayT
+				changed = true
+				break
+			}
+		}
+		if changed {
+			out = append(out, tacticalCandidate{
+				state: sd.state,
+				plan:  p,
+				label: fmt.Sprintf("延迟绕开封印部署 %s@%.1fs", opName, rejT+21.0),
+			})
+		}
+	}
+	return out
+}
+
+// insertTimedDeployOrdered inserts a timed DeployOrder while preserving ascending
+// Time order among timed deploys (keeping untimed prefix deploys intact).
+func insertTimedDeployOrdered(deploys []core.DeployOrder, ord core.DeployOrder) []core.DeployOrder {
+	if ord.Time == nil {
+		return append(deploys, ord)
+	}
+	at := *ord.Time
+	idx := len(deploys)
+	for i, d := range deploys {
+		if d.Time != nil && *d.Time > at {
+			idx = i
+			break
+		}
+	}
+	out := make([]core.DeployOrder, 0, len(deploys)+1)
+	out = append(out, deploys[:idx]...)
+	out = append(out, ord)
+	out = append(out, deploys[idx:]...)
+	return out
+}
+
+// buildDeviceSkillCandidates generates zero-hardcoding stage device activation candidates
+// from Verdict.deviceCells aligned with crisis times or boss vulnerability windows.
+func buildDeviceSkillCandidates(st *Stage, sd scoredState, limit int) []tacticalCandidate {
+	if st == nil || sd.plan == nil || sd.v == nil || len(sd.v.deviceCells) == 0 || limit <= 0 {
 		return nil
 	}
 	facts := extractVerdictFacts(sd.v)
-	usedPos := map[[2]int]bool{}
+	var times []float64
+	addTime := func(t float64) {
+		if t < 0 || (sd.v.Elapsed > 0 && t >= sd.v.Elapsed) {
+			return
+		}
+		for _, prev := range times {
+			if prev == t {
+				return
+			}
+		}
+		times = append(times, t)
+	}
+	if facts.firstLeakTime > 0 {
+		addTime(max(0, facts.firstLeakTime-6))
+		addTime(max(0, facts.firstLeakTime-1))
+	}
+	earliestDeath := math.MaxFloat64
+	for _, op := range slices.Sorted(maps.Keys(facts.deathTime)) {
+		if dt := facts.deathTime[op]; dt > 0 && dt < earliestDeath {
+			earliestDeath = dt
+		}
+	}
+	if earliestDeath < math.MaxFloat64 {
+		addTime(max(0, earliestDeath-6))
+		addTime(max(0, earliestDeath-1))
+	}
+	for _, vt := range sd.v.openingTimes() {
+		if vt >= 2 {
+			addTime(vt - 2)
+		}
+	}
+	for _, loss := range sd.v.CivilianLosses {
+		addTime(max(0, loss.Time-2))
+	}
+	for _, cell := range sd.v.deviceCells {
+		if rule, ok := sd.v.deviceRules[cell]; ok {
+			addTime(rule.first)
+		}
+	}
+	if len(times) == 0 {
+		addTime(0)
+		addTime(sd.v.Elapsed / 2)
+	}
+	var out []tacticalCandidate
+	for _, t := range times {
+		for _, cell := range sd.v.deviceCells {
+			rule := sd.v.deviceRules[cell]
+			if sd.v.deviceRules != nil {
+				if _, ok := sd.v.deviceRules[cell]; !ok || t < rule.first {
+					continue
+				}
+			}
+			dup := false
+			for _, ex := range sd.plan.DeviceSkills {
+				if ex.Cell == cell && (ex.Time == t || math.Abs(ex.Time-t) < rule.charge) {
+					dup = true
+					break
+				}
+			}
+			if dup {
+				continue
+			}
+			p := clonePlan(*sd.plan)
+			p.DeviceSkills = append(p.DeviceSkills, core.DeviceSkillOrder{Cell: cell, Time: t})
+			sort.SliceStable(p.DeviceSkills, func(i, j int) bool {
+				return p.DeviceSkills[i].Time < p.DeviceSkills[j].Time
+			})
+			label := fmt.Sprintf("装置技能 %v@%.1fs", cell, t)
+			p.Title = fmt.Sprintf("%d 人（%s）", len(sd.state), label)
+			out = append(out, tacticalCandidate{state: sd.state, plan: p, label: label})
+			if len(out) >= limit {
+				return out
+			}
+		}
+	}
+	return out
+}
+
+// buildZeroLeakRemnantRedeployCandidates redeploys dead DPS/wave-clear operators onto
+// unused or vacated tiles when all waves were cleared with zero leaks but a boss/remnant
+// survived until timeout or boss self-destruct. When vulnerable/remnant boss coordinates
+// are known, tiles and facings aimed at those coordinates are prioritized, and paired
+// medic cover is added under heavy casualties.
+func buildZeroLeakRemnantRedeployCandidates(
+	st *Stage,
+	sd scoredState,
+	baseCands []CandidateRow,
+	roles map[string]opRoleInfo,
+	respawnByOp map[string]float64,
+	roster *core.RosterRead,
+	maxOps int,
+	limit int,
+	support ...string,
+) []tacticalCandidate {
+	if limit <= 0 || st == nil || sd.plan == nil || sd.v == nil {
+		return nil
+	}
+	var out []tacticalCandidate
+	if sd.v.Won || sd.v.Leaks > 1 || len(sd.v.CivilianLosses) > 0 {
+		return out
+	}
+	facts := extractVerdictFacts(sd.v)
+	history := deploymentHistory(*sd.plan, sd.v)
 	pending := map[string]int{}
 	lastOrder := map[string]core.DeployOrder{}
 	for _, d := range sd.plan.Deploys {
-		usedPos[d.Position] = true
 		pending[d.Operator]++
 		lastOrder[d.Operator] = d
 	}
@@ -2800,8 +3307,349 @@ func buildZeroLeakRemnantRedeployCandidates(
 			pending[eventOperatorName(ev.Who)]--
 		}
 	}
-	var out []tacticalCandidate
-	for op, deathT := range facts.deathTime {
+	cellFreeWindow := func(pos [2]int, start, end float64) bool {
+		if sd.v.replaceCells[pos] {
+			return true
+		}
+		sf := actionFrame(start)
+		infEnd := math.IsInf(end, 1)
+		var ef int64
+		if !infEnd {
+			ef = actionFrame(end)
+		}
+		for _, a := range history {
+			if a.cell != pos || math.IsInf(a.start, 1) {
+				continue
+			}
+			if (infEnd || actionFrame(a.start) <= ef) && (math.IsInf(a.end, 1) || actionFrame(a.end) >= sf) {
+				return false
+			}
+		}
+		return true
+	}
+	cellFreeBy := func(pos [2]int, at float64) bool {
+		return cellFreeWindow(pos, at, math.Inf(1))
+	}
+
+	// Keep each observed opening paired with its own target, even when
+	// two bosses become vulnerable in the same frame.
+	type aim struct {
+		at    float64
+		path  [][2]int
+		Close *float64
+	}
+	var openings, secondary []aim
+	for _, w := range sd.v.VulnerabilityWindows {
+		at := math.Ceil(w.Open*10) / 10
+		if at > 20 && at < sd.v.Elapsed-15 && (w.Close == nil || at < *w.Close) {
+			target := aim{at, [][2]int{w.Cell}, w.Close}
+			if b := sd.v.bossTargets[w.EnemyIndex]; b != nil && b.conditionalRebirth {
+				secondary = append(secondary, target)
+			} else {
+				openings = append(openings, target)
+			}
+		}
+	}
+	sort.SliceStable(openings, func(i, j int) bool { return openings[i].at < openings[j].at })
+	primary := openings
+	if len(openings) == 0 {
+		openings = secondary
+	}
+	// Prefer windows after the automatic opener queue finishes landing so bench
+	// carries are not wasted on early cost-denied windows.
+	var lastAuto float64
+	for _, a := range history {
+		if a.landed && sd.plan.Deploys[a.index].Time == nil {
+			lastAuto = max(lastAuto, a.start)
+		}
+	}
+	benchOpenings := slices.Clone(openings)
+	if lastAuto > 0 && len(benchOpenings) > 1 {
+		sort.SliceStable(benchOpenings, func(i, j int) bool {
+			ai := benchOpenings[i].at >= lastAuto
+			aj := benchOpenings[j].at >= lastAuto
+			if ai != aj {
+				return ai
+			}
+			return benchOpenings[i].at < benchOpenings[j].at
+		})
+	}
+	var remaining [][2]int
+	for _, rp := range sd.v.RemnantPositions {
+		if !rp.Invincible {
+			remaining = append(remaining, remnantPath([]RemnantPosRecord{rp})...)
+		}
+	}
+
+	type spotChoice struct {
+		pos         [2]int
+		dir         string
+		score       float64
+		mustRetreat bool
+		retreatAt   float64
+	}
+	minDistToPath := func(pos [2]int, path [][2]int) float64 {
+		best := math.Inf(1)
+		for _, pt := range path {
+			d := math.Hypot(float64(pos[0]-pt[0]), float64(pos[1]-pt[1]))
+			if d < best {
+				best = d
+			}
+		}
+		return best
+	}
+	// rankSpotsMerged evaluates permanent and finite-handoff (retreat-bounded)
+	// placements together so an inferior permanently free tile (e.g. off-axis
+	// skill-only corner) can never exclude a high-value direct-fire tile that
+	// only needs a clean retreat before a later occupant arrives.
+	rankSpotsMerged := func(activeRel, baseRel []Cell, spots [][2]int, target aim) []spotChoice {
+		var retreatBound float64
+		hasFinite := false
+		if target.Close != nil && *target.Close > target.at+4 {
+			if r := min(*target.Close+0.5, target.at+28); r < sd.v.Elapsed-10 {
+				retreatBound = r
+				hasFinite = true
+			}
+		}
+		var choices []spotChoice
+		for _, pos := range spots {
+			perm := cellFreeWindow(pos, target.at, math.Inf(1))
+			finite := false
+			if !perm && hasFinite {
+				finite = cellFreeWindow(pos, target.at, retreatBound)
+			}
+			if !perm && !finite {
+				continue
+			}
+			dir, hits := bestPathFacing(activeRel, pos, target.path)
+			if hits <= 0 {
+				continue
+			}
+			baseHits := 0
+			if len(baseRel) > 0 {
+				if fp, err := Footprint(baseRel, dir, pos[0], pos[1]); err == nil {
+					fpSet := make(map[[2]int]bool, len(fp))
+					for _, c := range fp {
+						fpSet[c] = true
+					}
+					for _, pt := range target.path {
+						if fpSet[pt] {
+							baseHits++
+						}
+					}
+				}
+			}
+			dist := minDistToPath(pos, target.path)
+			// Score prioritizes direct base-range reach (fires immediately without
+			// waiting for skill), then active coverage, then proximity, with a
+			// small tiebreak for permanent tiles.
+			score := float64(hits)*10.0 + float64(baseHits)*15.0 - dist*1.5
+			if perm {
+				score += 0.5
+			}
+			ch := spotChoice{
+				pos:         pos,
+				dir:         dir,
+				score:       score,
+				mustRetreat: !perm,
+			}
+			if !perm {
+				ch.retreatAt = retreatBound
+			}
+			choices = append(choices, ch)
+		}
+		sort.SliceStable(choices, func(i, j int) bool { return choices[i].score > choices[j].score })
+		return choices
+	}
+	rangedSpots := st.Map.RangedSpots()
+	meleeSpots := st.Map.MeleeSpots()
+
+	// A cycle consumes an existing alternative slot, never an extra batch slot.
+	// Supports interior-window re-entry when cooldown finishes mid-window.
+	cycle := func(base tacticalCandidate, ord core.DeployOrder, target aim, activeRel, baseRel []Cell, spots [][2]int) (tacticalCandidate, bool) {
+		if len(primary) == 0 || target.Close == nil || *target.Close <= target.at+4 {
+			return tacticalCandidate{}, false
+		}
+		retreat := *target.Close + 0.5
+		if retreat > target.at+45 {
+			retreat = target.at + 45
+		}
+		if retreat >= sd.v.Elapsed-10 {
+			return tacticalCandidate{}, false
+		}
+		cd := respawnByOp[ord.Operator]
+		if cd <= 0 {
+			cd = 70
+		}
+		p := clonePlan(base.plan)
+		p.Retreats = append(p.Retreats, core.RetreatOrder{Operator: ord.Operator, Time: retreat})
+		readyAt := math.Ceil((retreat+cd+0.5)*10) / 10
+		for _, w := range primary {
+			deployAt := w.at
+			if deployAt < readyAt {
+				if w.Close != nil && readyAt < *w.Close-6.0 {
+					deployAt = readyAt
+				} else {
+					continue
+				}
+			}
+			wAim := aim{at: deployAt, path: w.path, Close: w.Close}
+			choices := rankSpotsMerged(activeRel, baseRel, spots, wAim)
+			if len(choices) == 0 {
+				continue
+			}
+			ch := choices[0]
+			at := deployAt
+			ord.Position, ord.Direction, ord.Time = ch.pos, ch.dir, &at
+			p.Deploys = insertTimedDeployOrdered(p.Deploys, ord)
+			if ch.mustRetreat && ch.retreatAt > at+4 {
+				p.Retreats = append(p.Retreats, core.RetreatOrder{Operator: ord.Operator, Time: ch.retreatAt})
+			}
+			break
+		}
+		if p.Validate() != nil {
+			return tacticalCandidate{}, false
+		}
+		base.plan = p
+		base.label += fmt.Sprintf(" 撤退@%.1fs", retreat)
+		base.allowSameCell = true
+		return base, true
+	}
+
+	// 1. If we know vulnerable boss coordinates and have unused bench DPS operators,
+	// try deploying a bench DPS onto the top target-aimed tile (including vacated
+	// high-value cells) aligned with vulnerable windows (within distinct operator cap).
+	if len(openings) > 0 && len(baseCands) > 0 {
+		usedOps := map[string]bool{}
+		for _, d := range sd.plan.Deploys {
+			usedOps[d.Operator] = true
+		}
+		if len(usedOps) < maxOps {
+			benchSeen := map[string]bool{}
+			var benchOps []CandidateRow
+			for _, c := range baseCands {
+				if usedOps[c.Operator] || benchSeen[c.Operator] {
+					continue
+				}
+				r := roles[c.Operator]
+				if r.IsVanguard || r.Profession == "MEDIC" {
+					continue
+				}
+				benchSeen[c.Operator] = true
+				benchOps = append(benchOps, c)
+			}
+			// Give every carry a first shot before revisiting any operator.
+			sort.SliceStable(benchOps, func(i, j int) bool {
+				a, b := benchOps[i], benchOps[j]
+				if len(support) > 0 && (a.Operator == support[0]) != (b.Operator == support[0]) {
+					return a.Operator == support[0]
+				}
+				ra, rb := roles[a.Operator], roles[b.Operator]
+				if a.Value != b.Value {
+					return a.Value > b.Value
+				}
+				if ra.Burst != rb.Burst {
+					return ra.Burst
+				}
+				return ra.DeployCost > rb.DeployCost
+			})
+			benchLimit := max(1, limit/2)
+			passes := min(max(3, len(benchOpenings)), 5)
+			// An empty plan has no redeployment section. Enumerate initial
+			// placements across windows, still rotating through all operators.
+			if len(sd.plan.Deploys) == 0 {
+				benchLimit = limit
+				passes = max(2, len(benchOpenings))
+			}
+			next := make([]int, len(benchOps))
+			cycles := make(map[int]tacticalCandidate)
+			for pass := 0; pass < passes && len(out) < benchLimit; pass++ {
+				for i, bc := range benchOps {
+					if len(out) >= benchLimit {
+						break
+					}
+					if cyc, ok := cycles[i]; ok {
+						out = append(out, cyc)
+						delete(cycles, i)
+						continue
+					}
+					if next[i] >= len(benchOpenings) {
+						continue
+					}
+					spots := rangedSpots
+					if roles[bc.Operator].IsMelee {
+						spots = meleeSpots
+					}
+					rr := resolvedRanges(bc, roster)
+					rel, baseRel := rr.active, rr.basic
+					for next[i] < len(benchOpenings) {
+						target := benchOpenings[next[i]]
+						next[i]++
+						choices := rankSpotsMerged(rel, baseRel, spots, target)
+						if len(choices) == 0 {
+							continue
+						}
+						// Emit up to 2 spatially distinct top choices (e.g. best
+						// direct-fire bounded tile + best permanent tile).
+						emitted := 0
+						for ci, ch := range choices {
+							if ci >= 2 || len(out) >= benchLimit {
+								break
+							}
+							at := target.at
+							bcCopy := bc
+							bcCopy.Position, bcCopy.Direction = ch.pos, ch.dir
+							ord := planFromState(sd.plan.Stage, []CandidateRow{bcCopy}, roster).Deploys[0]
+							ord.Time = &at
+							p := clonePlan(*sd.plan)
+							p.Deploys = insertTimedDeployOrdered(p.Deploys, ord)
+							baseCand := tacticalCandidate{
+								state:         append(slices.Clone(sd.state), bcCopy),
+								plan:          p,
+								label:         fmt.Sprintf("板凳定点斩首 %s@%v@%.1fs", bcCopy.Operator, ch.pos, at),
+								allowSameCell: true,
+							}
+							if ch.mustRetreat {
+								if cyc, ok := cycle(baseCand, ord, target, rel, baseRel, spots); ok {
+									out = append(out, cyc)
+									emitted++
+								}
+								continue
+							}
+							out = append(out, baseCand)
+							emitted++
+							if ci == 0 && pass+1 < passes && len(out) < benchLimit {
+								if cyc, ok := cycle(baseCand, ord, target, rel, baseRel, spots); ok {
+									cycles[i] = cyc
+								}
+							}
+						}
+						if emitted > 0 {
+							break
+						}
+					}
+				}
+			}
+		}
+	}
+
+	if len(out) >= limit {
+		return out
+	}
+	var deadMedics []string
+	for _, op := range slices.Sorted(maps.Keys(facts.deathTime)) {
+		if pending[op] > 0 || respawnByOp[op] <= 0 {
+			continue
+		}
+		if roles[op].Profession == "MEDIC" {
+			if facts.deathTime[op]+respawnByOp[op]+1.0 < sd.v.Elapsed-15.0 {
+				deadMedics = append(deadMedics, op)
+			}
+		}
+	}
+
+	for _, op := range slices.Sorted(maps.Keys(facts.deathTime)) {
+		deathT := facts.deathTime[op]
 		if pending[op] > 0 {
 			continue
 		}
@@ -2809,7 +3657,7 @@ func buildZeroLeakRemnantRedeployCandidates(
 		if cd <= 0 {
 			continue
 		}
-		redepT := deathT + cd + 1.0
+		redepT := math.Ceil((deathT+cd+1.0)*10) / 10
 		if redepT >= sd.v.Elapsed-15.0 {
 			continue
 		}
@@ -2817,33 +3665,107 @@ func buildZeroLeakRemnantRedeployCandidates(
 		if r.Profession == "MEDIC" || r.IsVanguard {
 			continue
 		}
-		spots := st.Map.RangedSpots()
+		spots := rangedSpots
 		if r.IsMelee {
-			spots = st.Map.MeleeSpots()
+			spots = meleeSpots
 		}
 		baseOrd, ok := lastOrder[op]
 		if !ok {
 			continue
 		}
-		added := 0
-		for _, pos := range spots {
-			if usedPos[pos] {
-				continue
+		rr := resolvedRanges(CandidateRow{Operator: op, CharID: r.CharID, Skill: baseOrd.Skill}, roster)
+		rel, baseRel := rr.active, rr.basic
+		var aims []aim
+		for _, target := range openings {
+			if target.at >= redepT {
+				aims = append(aims, target)
+			} else if target.Close != nil && redepT < *target.Close-6.0 {
+				// Cooldown finishes mid-window: allow interior-window re-entry.
+				aims = append(aims, aim{at: redepT, path: target.path, Close: target.Close})
 			}
-			at := redepT
-			ret := baseOrd
-			ret.Time = &at
-			ret.Position = pos
-			ret.Direction = "Left"
-			p := clonePlan(*sd.plan)
-			p.Deploys = append(p.Deploys, ret)
-			out = append(out, tacticalCandidate{
-				state: sd.state,
-				plan:  p,
-				label: fmt.Sprintf("残局再部署补刀 %s@%.1fs", op, at),
-			})
-			added++
-			if added >= 3 || len(out) >= limit {
+		}
+		if len(remaining) > 0 {
+			aims = append(aims, aim{at: redepT, path: remaining})
+		}
+		added := 0
+		for _, target := range aims {
+			atTime := target.at
+			choices := rankSpotsMerged(rel, baseRel, spots, target)
+			for ci, ch := range choices {
+				if ci >= 2 || (ci > 0 && len(aims) > 1) {
+					break
+				}
+				at := atTime
+				ret := baseOrd
+				ret.Time = &at
+				ret.Position = ch.pos
+				ret.Direction = ch.dir
+				p := clonePlan(*sd.plan)
+				p.Deploys = insertTimedDeployOrdered(p.Deploys, ret)
+				baseCand := tacticalCandidate{
+					state:         sd.state,
+					plan:          p,
+					label:         fmt.Sprintf("残局再部署补刀 %s@%v@%.1fs", op, ch.pos, at),
+					allowSameCell: true,
+				}
+				if ch.mustRetreat {
+					if cyc, ok := cycle(baseCand, ret, target, rel, baseRel, spots); ok {
+						out = append(out, cyc)
+					}
+					continue
+				}
+				out = append(out, baseCand)
+				if ci == 0 && len(out) < limit {
+					if cyc, ok := cycle(out[len(out)-1], ret, target, rel, baseRel, spots); ok {
+						out = append(out, cyc)
+					}
+				}
+				// Under heavy casualties, also pair top target-aimed ranged carry with a covering medic.
+				if added == 0 && len(deadMedics) > 0 && sd.v.OperatorDeaths >= 4 && len(out) < limit {
+					medOp := deadMedics[0]
+					if medOrd, okM := lastOrder[medOp]; okM {
+						medReady := facts.deathTime[medOp] + respawnByOp[medOp] + 1.0
+						pairT := math.Ceil(math.Max(at, medReady)*10) / 10
+						if pairT < sd.v.Elapsed-15.0 {
+							medRange := solverSkillCells(CandidateRow{Operator: medOp, CharID: roles[medOp].CharID, Skill: medOrd.Skill}, roster)
+							for _, mPos := range rangedSpots {
+								if !cellFreeBy(mPos, pairT) || mPos == ch.pos {
+									continue
+								}
+								mDir, mSc := bestPathFacing(medRange, mPos, [][2]int{ch.pos})
+								if mSc == 0 {
+									continue
+								}
+								mt := pairT
+								dt := pairT + 1.0
+								mOrd := medOrd
+								mOrd.Time = &mt
+								mOrd.Position = mPos
+								mOrd.Direction = mDir
+								dOrd := baseOrd
+								dOrd.Time = &dt
+								dOrd.Position = ch.pos
+								dOrd.Direction = ch.dir
+								p2 := clonePlan(*sd.plan)
+								p2.Deploys = insertTimedDeployOrdered(p2.Deploys, mOrd)
+								p2.Deploys = insertTimedDeployOrdered(p2.Deploys, dOrd)
+								out = append(out, tacticalCandidate{
+									state:         sd.state,
+									plan:          p2,
+									label:         fmt.Sprintf("残局配奶补刀 %s+%s@%.1fs", medOp, op, mt),
+									allowSameCell: true,
+								})
+								break
+							}
+						}
+					}
+				}
+				added++
+				if len(out) >= limit {
+					break
+				}
+			}
+			if len(out) >= limit {
 				break
 			}
 		}

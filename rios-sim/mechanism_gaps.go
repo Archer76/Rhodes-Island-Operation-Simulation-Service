@@ -412,8 +412,84 @@ func sampledExtraHealChain(bb map[string]any) bool {
 //
 // Raw/prebuilt specs are guarded too: callers cannot bypass the no-approximation
 // policy by omitting the producer's placeholder list.
+// Production enemies carry the raw database rows. Report missing keys before
+// starting combat, including missing routes on a serialized stage.
+func bossMechanismGaps(sp *SpawnSpec) []mechanisms.Gap {
+	if len(sp.RawSources) == 0 {
+		return nil
+	}
+	var talents, skills, branches []string
+	switch sp.EnemyID {
+	case "enemy_1554_lrtsia":
+		talents = []string{"Doom.lrccon_count", "Doom.value", "HpCounter.hp_ratio", "HpCounterP2.hp_ratio"}
+		skills = []string{"DuplicateLrcconP2", "DuplicateLrcconP3"}
+	case "enemy_1553_lrdead_2":
+		talents = []string{"CtrlGuns.reborn_interval", "CtrlGuns.second_interval"}
+		branches = []string{"enemy_1553_lrdead"}
+	case "enemy_1572_folchr":
+		talents = []string{"M1Passive.interval", "M1Passive.m1_revive_duration"}
+		skills = []string{"SummonFearpj"}
+	case "enemy_1593_musnake":
+		talents = []string{"StepKill.hp_ratio"}
+		skills = []string{"Injured"}
+	case "enemy_1595_agbmes":
+		talents = []string{"Reborn.duration", "Reborn.hp_ratio", "T0M1Land.fly_duration", "T0M2DropAgpack.each_attack_cnt", "AgpackCarry.init_agpack_num"}
+		skills = []string{"T0Fly", "T1Fly", "T0Swallow", "T1Swallow", "T1Bombard"}
+		branches = []string{"agbmes_branch", "enemy_1597_agbbms"}
+	case act56EnemyDctwch:
+		talents = []string{"Reborn.duration", "Reborn.reborn_disappear_duration", "Reborn.disappear_duration"}
+		skills = []string{"Doom"}
+	default:
+		return nil
+	}
+	nums, strs := parseAct56TalentBBFromRaw(sp.RawSources)
+	parsed := parseAct56SkillsFromRaw(sp.RawSources)
+	var gaps []mechanisms.Gap
+	missing := func(key string) {
+		gaps = append(gaps, mechanisms.Gap{ID: "boss." + sp.EnemyID + "." + key, Status: "unimplemented", Source: "enemyDbRefs/branches", Key: key, Reason: sp.EnemyID + " missing " + key})
+	}
+	for _, key := range talents {
+		if _, ok := nums[key]; !ok {
+			missing(key)
+		}
+	}
+	for _, key := range skills {
+		if _, ok := parsed[key]; !ok {
+			missing(key)
+		}
+	}
+	switch sp.EnemyID {
+	case "enemy_1572_folchr":
+		branches = []string{strs["M1Passive.branch_id"], parsed["SummonFearpj"].Strs["branch_id"]}
+	case act56EnemyDctwch:
+		branches = []string{strs["Reborn.branch_id"]}
+		if _, ok := parsed["Doom"].Nums["value"]; !ok {
+			missing("Doom.value")
+		}
+	case "enemy_1593_musnake":
+		if _, ok := parsed["Injured"].Nums["hp_ratio"]; !ok {
+			missing("Injured.hp_ratio")
+		}
+	}
+	for _, key := range branches {
+		if key == "" {
+			missing("branch_id")
+		} else if len(sp.BossBranches[key]) == 0 {
+			missing(key)
+		}
+	}
+	return gaps
+}
+
 func specMechanismGaps(spec *Spec) []mechanisms.Gap {
 	gaps := mechanisms.Merge(spec.Placeholders, countTimingGaps(spec))
+	for i := range spec.Spawns {
+		sp := &spec.Spawns[i]
+		gaps = append(gaps, bossMechanismGaps(sp)...)
+		for _, child := range sp.BossBranches["boss"] {
+			gaps = append(gaps, bossMechanismGaps(&child)...)
+		}
+	}
 	if spec.Stage == "H11-4" {
 		var cfg mainVictoriaConfig
 		if err := json.Unmarshal(spec.MechConfig[mainVictoriaID], &cfg); err != nil || cfg.H11.missing() != "" {

@@ -145,10 +145,10 @@ var caperClaimSpec = PluginClaimSpec{
 }
 
 type caperRuntime struct {
-	Slot     int
-	T1Prob   float64
-	T1Scale  float64
-	S2Hits   int
+	Slot    int
+	T1Prob  float64
+	T1Scale float64
+	S2Hits  int
 }
 
 type caperHandler struct{}
@@ -222,10 +222,10 @@ var kaitouClaimSpec = PluginClaimSpec{
 }
 
 type kaitouRuntime struct {
-	Slot              int
-	T1AtkPct          float64
-	S1EpRatio         float64
-	ExtraEpDmgScale   float64
+	Slot            int
+	T1AtkPct        float64
+	S1EpRatio       float64
+	ExtraEpDmgScale float64
 }
 
 type kaitouHandler struct{}

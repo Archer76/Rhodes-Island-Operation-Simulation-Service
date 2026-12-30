@@ -57,7 +57,7 @@ func TestYuTalentsSkillsAndModule(t *testing.T) {
 
 	eBlocked := &enemy{
 		spec: SpawnSpec{Name: "近战怪", HP: 10000, RES: 0},
-		hp: 10000, position: [2]float64{2, 2}, blockedBy: yuOp, deathTime: -1, rebornAt: -1,
+		hp:   10000, position: [2]float64{2, 2}, blockedBy: yuOp, deathTime: -1, rebornAt: -1,
 	}
 	yuOp.blocking = []*enemy{eBlocked}
 

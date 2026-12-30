@@ -17,3 +17,9 @@ func SkillFrames(seconds float64) (int64, error) {
 	}
 	return int64(n), nil
 }
+
+// AttackInterval rounds the final cooldown, after all ASPD and base-time changes.
+// Keep the raw interval available to modifiers and continuous-time callers.
+func AttackInterval(seconds float64) float64 {
+	return math.Round(seconds*FPS) / FPS
+}

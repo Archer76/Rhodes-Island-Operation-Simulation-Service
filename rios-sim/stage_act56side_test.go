@@ -477,7 +477,7 @@ func TestAct56EXRunesAndPredefines(t *testing.T) {
 	if pmgEnemy.act56.pmgSummonKey != "enemy_10247_dctles_2" {
 		t.Fatalf("EX-7 dctpmg_2 summon key=%s, want enemy_10247_dctles_2", pmgEnemy.act56.pmgSummonKey)
 	}
-	filtered := act56FilterDamage(pmgEnemy, 1000.0, nil)
+	filtered := act56FilterDamage(pmgEnemy, 1000.0, "", nil)
 	if math.Abs(filtered-100.0) > 1e-6 {
 		t.Fatalf("EX-7 FOUR_STAR dctpmg_2 引导期间 90%% 减伤后伤害=%v, want 100", filtered)
 	}

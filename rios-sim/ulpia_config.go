@@ -17,14 +17,14 @@ type UlpiaRuntimeConfig struct {
 
 	// ---- 天赋二「血脉的哺养」（E2 解锁） ----
 	Talent2Enabled          bool    `json:"talent2_enabled"`
-	Talent2MaxStackCnt      int     `json:"talent2_max_stack_cnt"`      // max_stack_cnt: 9 / 10(潜5)
-	Talent2MaxHPPerStack    float64 `json:"talent2_max_hp_per_stack"`   // max_hp: 120 / 140 / 150
-	Talent2AtkPerStack      float64 `json:"talent2_atk_per_stack"`      // atk: 30 / 35 / 38
-	Talent2AbyssalMaxHP     float64 `json:"talent2_abyssal_max_hp"`     // ulpia_t_1[abyssal].max_hp: 60 / 77 / 90
-	Talent2AbyssalAtk       float64 `json:"talent2_abyssal_atk"`        // ulpia_t_1[abyssal].atk: 15 / 19.25 / 22.8
-	Talent2AbyssalMaxStack  int     `json:"talent2_abyssal_max_stack"`  // ulpia_t_1[abyssal].max_stack_cnt: 9 / 10
-	Talent2ModAddBlockCnt   int     `json:"talent2_mod_add_block_cnt"`  // block_cnt: 1 (模组Y2/Y3)
-	Talent2ModAddBlockStack int     `json:"talent2_mod_add_block_stack"`// add_block_cnt_stack_cnt: 9 (模组Y2/Y3)
+	Talent2MaxStackCnt      int     `json:"talent2_max_stack_cnt"`       // max_stack_cnt: 9 / 10(潜5)
+	Talent2MaxHPPerStack    float64 `json:"talent2_max_hp_per_stack"`    // max_hp: 120 / 140 / 150
+	Talent2AtkPerStack      float64 `json:"talent2_atk_per_stack"`       // atk: 30 / 35 / 38
+	Talent2AbyssalMaxHP     float64 `json:"talent2_abyssal_max_hp"`      // ulpia_t_1[abyssal].max_hp: 60 / 77 / 90
+	Talent2AbyssalAtk       float64 `json:"talent2_abyssal_atk"`         // ulpia_t_1[abyssal].atk: 15 / 19.25 / 22.8
+	Talent2AbyssalMaxStack  int     `json:"talent2_abyssal_max_stack"`   // ulpia_t_1[abyssal].max_stack_cnt: 9 / 10
+	Talent2ModAddBlockCnt   int     `json:"talent2_mod_add_block_cnt"`   // block_cnt: 1 (模组Y2/Y3)
+	Talent2ModAddBlockStack int     `json:"talent2_mod_add_block_stack"` // add_block_cnt_stack_cnt: 9 (模组Y2/Y3)
 	Talent2OnAnyAbyssalKill bool    `json:"talent2_on_any_abyssal_kill"` // 模组Y2/Y3：场上任意【深海猎人】击倒均叠层
 
 	// ---- 模组特性覆写 ----
@@ -53,11 +53,11 @@ type UlpiaRuntimeConfig struct {
 	S2BlockCnt    int     `json:"s2_block_cnt"`    // block_cnt: 1 (阻挡数 +1)
 
 	// ---- 技能三「必须开辟的通路」 ----
-	S3MaxHPRatio       float64 `json:"s3_max_hp_ratio"`       // max_hp: 0.8
-	S3AtkRatio          float64 `json:"s3_atk_ratio"`          // atk: 2.6
-	S3AtkScale         float64 `json:"s3_atk_scale"`          // atk_scale: 1.6
-	S3StunDuration     float64 `json:"s3_stun_duration"`     // stun: 6.0
-	S3ProjectileRange  float64 `json:"s3_projectile_range"`  // projectile_range: 1.8 (船锚位移与落点转移，Gap)
+	S3MaxHPRatio      float64 `json:"s3_max_hp_ratio"`     // max_hp: 0.8
+	S3AtkRatio        float64 `json:"s3_atk_ratio"`        // atk: 2.6
+	S3AtkScale        float64 `json:"s3_atk_scale"`        // atk_scale: 1.6
+	S3StunDuration    float64 `json:"s3_stun_duration"`    // stun: 6.0
+	S3ProjectileRange float64 `json:"s3_projectile_range"` // projectile_range: 1.8 (船锚位移与落点转移，Gap)
 
 	// ---- 审计 ----
 	ConsumedKeys []string `json:"consumed_keys"`

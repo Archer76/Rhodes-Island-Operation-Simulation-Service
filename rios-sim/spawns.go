@@ -127,12 +127,11 @@ func parseLocalEnemyDefs(raw map[string]json.RawMessage) ([]localEnemyDef, error
 	return out, nil
 }
 
-// localEnemies 复刻 `Stage.local_enemies`（`stage.py:690`）：只有 `useDb is False`
-// 且 id 非空的那几条（`is False` 是**精确判等**，缺键不算）。
+// Both DB entries and local prefab aliases can carry stage overrides.
 func localEnemies(defs []localEnemyDef) map[string]map[string]json.RawMessage {
 	out := map[string]map[string]json.RawMessage{}
 	for _, d := range defs {
-		if d.isLocal() {
+		if len(d.Overwritten) > 0 {
 			out[d.ID] = d.Overwritten
 		}
 	}
@@ -357,6 +356,17 @@ func ViewFields() []string {
 
 // ---------------------------------------------------------------- 敌人视图
 
+// Only carry the relevant merged talent value across the spawn wire.
+func bossTalentDurations(es *EnemyStats) (patriot, manfred float64) {
+	switch es.EnemyID {
+	case mrBossPatrt:
+		patriot, _ = toFloat(es.TalentBlackboard["reborn.duration"])
+	case "enemy_1528_manfri":
+		manfred, _ = toFloat(es.TalentBlackboard["Shield.disable_duration"])
+	}
+	return
+}
+
 // enemyView 是 `enemy_view`（`frontend/enemy_view.py:46`）里**被真正读到**的
 // 那一半字段，外加 `_view` 挂在后面的 P3R 那几个。
 //
@@ -365,11 +375,12 @@ func ViewFields() []string {
 // 把两个函数的 `e.<attr>` / `mark.<attr>` 读取点全抽出来，逐条核对这份结构
 // 覆盖了它——权威哪天多读一个字段，判据会红，而不是这里静默给零值。
 type enemyView struct {
-	IntrinsicCountVisibility *IntrinsicCountVisibility
-	RawSources               []EnemyRawSource
-	Name                     string
-	EnemyID                  string
-	Level                    int
+	PatriotRebornDuration, ManfredDisableDuration float64
+	IntrinsicCountVisibility                      *IntrinsicCountVisibility
+	RawSources                                    []EnemyRawSource
+	Name                                          string
+	EnemyID                                       string
+	Level                                         int
 
 	MaxHP              float64
 	Atk                float64
@@ -380,6 +391,8 @@ type enemyView struct {
 	EpResistance       float64
 	MoveSpeed          float64
 	AttackInterval     float64
+	AttackSpeed        *float64
+	NotCountInTotal    bool
 	LifeCost           int
 	KillCost           int
 	TauntLevel         float64
@@ -469,6 +482,7 @@ type enemyView struct {
 func viewOf(es *EnemyStats, enemyID string, level int, legs []RouteLeg,
 	route [][2]float64, lib *EnemyLibrary, p3rArmed bool) *enemyView {
 	v := &enemyView{EnemyID: enemyID, Level: level, RawSources: cloneEnemySources(es.RawSources), IntrinsicCountVisibility: intrinsicCountSource(&EnemyStats{EnemyID: enemyID, Level: level, RawSources: es.RawSources})}
+	v.PatriotRebornDuration, v.ManfredDisableDuration = bossTalentDurations(es)
 	v.Name = es.Name
 	if v.Name == "" {
 		v.Name = lib.Name(enemyID)
@@ -488,8 +502,14 @@ func viewOf(es *EnemyStats, enemyID string, level int, legs []RouteLeg,
 	v.EpResistance = deref(es.EpResistance)
 	v.MoveSpeed = derefNone(es.MoveSpeed, 1.0)
 	v.AttackInterval = derefOr(es.BaseAttackTime, 1.0)
+	v.AttackSpeed = es.AttackSpeed
+	v.NotCountInTotal = es.NotCountInTotal
 	if es.LifePointReduce != nil {
 		v.LifeCost = int(*es.LifePointReduce)
+	} else if es.NotCountInTotal {
+		// Non-primary utility/prop units (e.g. enemy_10072_mpprhd, enemy_10082_mpweak)
+		// leave lifePointReduce undefined (0) in enemy_database.json; explicit values take precedence.
+		v.LifeCost = 0
 	} else {
 		v.LifeCost = 1
 	}
@@ -628,12 +648,13 @@ func unitSpecOf(v *enemyView, t float64, reborn []map[string]any) map[string]any
 		"apply_way":    v.ApplyWay,
 		"attack_times": 1,
 
-		"is_flying":    v.IsFlying,
-		"unblockable":  v.Unblockable,
-		"taunt_level":  int(v.TauntLevel),
-		"life_cost":    v.LifeCost,
-		"kill_cost":    v.KillCost,
-		"cannot_clear": v.AlwaysInvincible && v.RouteLength == 0.0,
+		"is_flying":          v.IsFlying,
+		"unblockable":        v.Unblockable,
+		"taunt_level":        int(v.TauntLevel),
+		"life_cost":          v.LifeCost,
+		"not_count_in_total": v.NotCountInTotal,
+		"kill_cost":          v.KillCost,
+		"cannot_clear":       v.AlwaysInvincible && v.RouteLength == 0.0,
 
 		"passive_pollut": v.PassivePollut,
 		"passive_radius": v.PassiveRadius,
@@ -683,6 +704,15 @@ func unitSpecOf(v *enemyView, t float64, reborn []map[string]any) map[string]any
 		"pm2_invincible":  v.Pm2Invincible,
 
 		"legs": legsSpec(v.Legs),
+	}
+	if v.PatriotRebornDuration > 0 {
+		out["patriot_reborn_duration"] = v.PatriotRebornDuration
+	}
+	if v.ManfredDisableDuration > 0 {
+		out["manfred_disable_duration"] = v.ManfredDisableDuration
+	}
+	if v.AttackSpeed != nil && *v.AttackSpeed != 100 {
+		out["attack_speed"] = *v.AttackSpeed
 	}
 	if v.LevelType != "" {
 		out["level_type"] = v.LevelType
@@ -1016,6 +1046,19 @@ func computeSpawnsOf(level, path, difficulty string, p3rArmed bool, inputs *buil
 	cnt.Scanned["routes"] = len(plans)
 
 	events := st.Timeline()
+	gateWaves := false
+	snakeWave := -1
+	for _, ev := range events {
+		switch ev.Spawn.EnemyID {
+		case "enemy_1591_mutwin":
+			if actions := st.Branches["boss"]; len(actions) > 0 && actions[0].EnemyKey == "enemy_1593_musnake" {
+				snakeWave = ev.Spawn.WaveIndex + 1
+			}
+		case "enemy_1553_lrdead_2", "enemy_1572_folchr", "enemy_1595_agbmes":
+			gateWaves = true
+		}
+	}
+
 	cnt.Scanned["spawns"] = len(events)
 
 	ctx := &spawnCtx{st: st, defs: defs, lib: lib, locals: locals, muls: muls,
@@ -1080,6 +1123,14 @@ func computeSpawnsOf(level, path, difficulty string, p3rArmed bool, inputs *buil
 				spec["hit_radius"] = 0.5
 			}
 		}
+		if gateWaves && sp.WaveIndex > 0 || snakeWave >= 0 && sp.WaveIndex >= snakeWave {
+			spec["boss_wave"] = sp.WaveIndex
+		}
+		if branches, err := ctx.bossBranches(sp.EnemyID); err != nil {
+			return out, err
+		} else if len(branches) > 0 {
+			spec["boss_branches"] = branches
+		}
 		if st.Code == "H11-4" && sp.WaveIndex == 1 {
 			spec["after_steam_wave"] = true
 		}
@@ -1093,23 +1144,14 @@ func computeSpawnsOf(level, path, difficulty string, p3rArmed bool, inputs *buil
 	return out, nil
 }
 
-// enemyStatsFor 复刻 `enemy_stats`（`frontend/enemy_stats.py:37-55`）。
-//
-// 库里取不到时走**关卡本地定义** ＋ `with_overwrite`；两边都没有就照原样
-// 把错误抛出去——静默返回一个空数值会让召唤链「看起来跑了、其实什么都没算」。
+// Apply the stage override before difficulty multipliers and derived mechanics.
 func enemyStatsFor(lib *EnemyLibrary, locals map[string]map[string]json.RawMessage,
 	id string, level int, cnt *spawnCounter) (*EnemyStats, error) {
 	cnt.scan("enemy_lookup")
-	st, err := lib.At(id, level)
-	if err == nil {
-		return st, nil
+	if len(locals[id]) > 0 {
+		cnt.hit("local_override")
 	}
-	local, ok := locals[id]
-	if !ok {
-		return nil, err
-	}
-	cnt.hit("local_override")
-	return lib.WithOverwrite(id, level, local)
+	return lib.stageStats(id, level, locals[id])
 }
 
 // markSpec 复刻 `_spawn_spec` 里造天标那一段（`spec.py:932-948`）。

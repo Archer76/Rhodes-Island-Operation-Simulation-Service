@@ -3,6 +3,8 @@ package main
 import (
 	"encoding/json"
 	"math"
+	"regexp"
+	"strconv"
 	"strings"
 
 	"rios-sim/core"
@@ -11,9 +13,10 @@ import (
 // bossDamageEstimate summarizes an operator's static effective damage against
 // the stage's boss (or heaviest elite) defense/resistance profile.
 type bossDamageEstimate struct {
-	CycleDmg float64
-	EffDPS   float64
-	PenRatio float64
+	EffectiveDPH float64
+	CycleDmg     float64
+	EffDPS       float64
+	PenRatio     float64
 }
 
 // groundDurabilityEstimate summarizes a ground blocker's self-contained
@@ -31,17 +34,41 @@ type groundDurabilityEstimate struct {
 }
 
 type opBaseStats struct {
-	MaxHP float64
-	ATK   float64
-	DEF   float64
-	RES   float64
-	BAT   float64
+	ASPD       float64
+	production bool
+	MaxHP      float64
+	ATK        float64
+	DEF        float64
+	RES        float64
+	BAT        float64
 }
 
-// interpolateOpBaseStats computes an operator's level/elite/trust-adjusted base
-// stats from character_table keyframes using standard linear interpolation.
+func matcherPanel(panel *OperatorStats) opBaseStats {
+	get := func(key string, fallback float64) float64 {
+		v, _ := totalOrDef(panel.Total, key, fallback)
+		return v
+	}
+	return opBaseStats{production: true, MaxHP: get("maxHp", 0), ATK: get("atk", 0), DEF: get("def", 0), RES: get("magicResistance", 0),
+		BAT: get("baseAttackTime", 1), ASPD: get("attackSpeed", 100) + panel.AttackSpeedBonus.Flat}
+}
+
+func (c scoredRosterOp) baseStats() opBaseStats {
+	if c.panel != nil {
+		return matcherPanel(c.panel)
+	}
+	return interpolateOpBaseStats(c.entry, c.meta)
+}
+
 func interpolateOpBaseStats(entry core.RosterEntry, meta matcherCharMeta) opBaseStats {
-	st := opBaseStats{MaxHP: 1800, ATK: 600, DEF: 300, RES: 0, BAT: 1.0}
+	if entry.CharID != "" {
+		panel, err := OperatorStatsFor(rosterCalcConfig(entry), "round")
+		if err != nil {
+			return opBaseStats{}
+		}
+		return matcherPanel(panel)
+	}
+	// Table-only fixtures without a character ID have no production source.
+	st := opBaseStats{ASPD: 100, BAT: 1}
 	if len(meta.Phases) == 0 {
 		return st
 	}
@@ -78,7 +105,7 @@ func interpolateOpBaseStats(entry core.RosterEntry, meta matcherCharMeta) opBase
 	}
 
 	// Add trust bonus (0..100 display scale, where 100 = 200% in-game trust).
-	trustRatio := 1.0
+	trustRatio := 0.0
 	if entry.Trust != nil {
 		trustRatio = *entry.Trust / 100.0
 		if trustRatio < 0 {
@@ -103,43 +130,24 @@ func interpolateOpBaseStats(entry core.RosterEntry, meta matcherCharMeta) opBase
 	return st
 }
 
-func parsePhaseNum(v any) int {
-	switch p := v.(type) {
-	case string:
-		s := strings.ToUpper(strings.TrimSpace(p))
-		if strings.HasPrefix(s, "PHASE_") && len(s) > 6 {
-			return int(s[6] - '0')
-		}
-	case float64:
-		return int(p)
-	case int:
-		return p
+func matcherTalents(entry core.RosterEntry, meta matcherCharMeta) []resolvedTalent {
+	groups := make([]json.RawMessage, len(meta.Talents))
+	for i, group := range meta.Talents {
+		groups[i] = mustJSON(group)
 	}
-	return 0
+	return resolveTalents(groups, entry.Elite, max(1, entry.Level), entry.Potential)
 }
 
-// collectTalentBlackboard merges unlocked talent blackboards and descriptions
-// for the operator's current elite phase.
 func collectTalentBlackboard(entry core.RosterEntry, meta matcherCharMeta) (map[string]float64, string) {
 	bb := map[string]float64{}
 	var desc strings.Builder
-	for _, tal := range meta.Talents {
-		var bestIdx = -1
-		for i, cand := range tal.Candidates {
-			if parsePhaseNum(cand.UnlockCondition.Phase) <= entry.Elite {
-				bestIdx = i
-			}
-		}
-		if bestIdx < 0 {
-			continue
-		}
-		cand := tal.Candidates[bestIdx]
+	for _, tal := range matcherTalents(entry, meta) {
 		desc.WriteString(" ")
-		desc.WriteString(descriptionMarkup.ReplaceAllString(cand.Description, ""))
-		for _, kv := range cand.Blackboard {
-			k := strings.ToLower(strings.TrimSpace(kv.Key))
-			if prev, ok := bb[k]; !ok || math.Abs(kv.Value) > math.Abs(prev) {
-				bb[k] = kv.Value
+		desc.WriteString(descriptionMarkup.ReplaceAllString(tal.Description, ""))
+		for key, raw := range tal.Blackboard {
+			k := strings.ToLower(strings.TrimSpace(key))
+			if value, ok := toFloat(raw); ok && math.Abs(value) > math.Abs(bb[k]) {
+				bb[k] = value
 			}
 		}
 	}
@@ -185,6 +193,63 @@ func rosterSlotMastery(mastery map[string]int, slot1 int, skID string) int {
 	return 0
 }
 
+var (
+	burstPlaceholder = regexp.MustCompile(`\{([^{}:]+)(?::([^{}]+))?\}`)
+	burstAdd         = regexp.MustCompile(`攻击力\s*\+\s*(\d+(?:\.\d+)?)%`)
+	burstScale       = regexp.MustCompile(`(?:攻击力提升至|相当于攻击力的?)\s*(\d+(?:\.\d+)?)%`)
+	burstAmmo        = regexp.MustCompile(`(\d+)\s*发弹药`)
+)
+
+// Resolve only values referenced by the text. Namespaced keys can describe
+// unrelated effects, so matching arbitrary blackboard suffixes is unsafe.
+func burstModifiers(bb map[string]float64, desc string) (add, scale, ammo float64) {
+	desc = burstPlaceholder.ReplaceAllStringFunc(desc, func(token string) string {
+		m := burstPlaceholder.FindStringSubmatch(token)
+		v, ok := bb[strings.ToLower(m[1])]
+		if !ok {
+			return token
+		}
+		if strings.Contains(m[2], "%") {
+			return strconv.FormatFloat(v*100, 'f', -1, 64) + "%"
+		}
+		return strconv.FormatFloat(v, 'f', -1, 64)
+	})
+	number := func(re *regexp.Regexp) float64 {
+		m := re.FindStringSubmatch(desc)
+		if m == nil {
+			return 0
+		}
+		v, _ := strconv.ParseFloat(m[1], 64)
+		return v
+	}
+	for _, key := range []string{"atk", "atk_up", "attack_power"} {
+		if v := bb[key]; v > 0 && v <= 5 {
+			add = v
+			break
+		}
+	}
+	if v := number(burstAdd) / 100; add == 0 && v > 0 && v <= 5 {
+		add = v
+	}
+	for _, key := range []string{"atk_scale", "attack_scale", "atk_scale_main", "damage_scale", "attack_scale_1", "blast_scale", "atk_to_damage"} {
+		if v := bb[key]; v >= 0.8 && v <= 8 {
+			scale = v
+			break
+		}
+	}
+	if scale == 0 {
+		scale = 1
+		if v := number(burstScale) / 100; v >= 0.8 && v <= 8 {
+			scale = v
+		}
+	}
+	ammo = bb["ammo"]
+	if ammo <= 0 {
+		ammo = number(burstAmmo)
+	}
+	return
+}
+
 // estimateOpBossDamage computes an operator's best unlocked skill's effective
 // single-cycle damage and penetration ratio against the stage's boss (or heavy
 // elite) defense and magic resistance.
@@ -196,6 +261,16 @@ func estimateOpBossDamage(
 	if !c.tags["dps"] && !c.tags["true_dmg"] && !c.tags["elemental"] && !c.tags["arts_dps"] && !c.tags["phys_dps"] {
 		return bossDamageEstimate{}
 	}
+	if len(prof.BossProfiles) > 0 {
+		var best bossDamageEstimate
+		for _, b := range prof.BossProfiles {
+			target := StageProfile{BossCount: 1, BossMaxDEF: b.DEF, BossMaxRES: b.RES, BossMaxEpRes: b.EpRes, BossHasOnHitCounter: b.HasOnHitCounter}
+			if dmg := estimateOpBossDamage(c, target, skillTable); dmg.CycleDmg > best.CycleDmg {
+				best = dmg
+			}
+		}
+		return best
+	}
 	targetDEF := prof.BossMaxDEF
 	targetRES := prof.BossMaxRES
 	targetEpRes := prof.BossMaxEpRes
@@ -204,7 +279,7 @@ func estimateOpBossDamage(
 		targetRES = prof.HeavyEnemyMaxRES
 	}
 
-	base := interpolateOpBaseStats(c.entry, c.meta)
+	base := c.baseStats()
 	talBB, talDesc := collectTalentBlackboard(c.entry, c.meta)
 
 	// Talent-level flat/percent penetration & fragility baselines.
@@ -223,11 +298,19 @@ func estimateOpBossDamage(
 		}
 	}
 	talAtkMult := 1.0
-	if v := talBB["atk"]; v > 0 && v <= 1.5 {
+	if v := talBB["atk"]; !base.production && v > 0 && v <= 1.5 {
 		talAtkMult += v
 	}
 
-	evalWindow := func(effATK, bat, aspd, hits, dur, defIgnFlat, defIgnPct, resIgnFlat, resIgnPct, vulnMult float64, isTrue, isArts, isElem bool) bossDamageEstimate {
+	// Main-target talent multipliers apply to the hit, independently of additive ATK buffs.
+	mainScale := 1.0
+	for key, v := range talBB {
+		if (key == "main_atk_scale" || strings.HasSuffix(key, "@main_atk_scale")) && v > 1 && v <= 8 {
+			mainScale = max(mainScale, v)
+		}
+	}
+
+	evalWindow := func(effATK, bat, aspd, hits, dur, ammo, defIgnFlat, defIgnPct, resIgnFlat, resIgnPct, vulnMult float64, isTrue, isArts, isElem bool) bossDamageEstimate {
 		if effATK <= 0 {
 			return bossDamageEstimate{}
 		}
@@ -252,6 +335,7 @@ func estimateOpBossDamage(
 			vulnMult = 1.75
 		}
 
+		effATK *= mainScale
 		var effDPH float64
 		switch {
 		case isTrue:
@@ -269,7 +353,15 @@ func estimateOpBossDamage(
 			interval = 0.15
 		}
 		attacks := dur / interval
-		cycleDmg := effDPH * hits * attacks
+		if ammo > 0 {
+			attacks = ammo
+			dur = ammo * interval
+		}
+		totalHits := hits * attacks
+		if prof.BossHasOnHitCounter {
+			totalHits = min(totalHits, 40)
+		}
+		cycleDmg := effDPH * totalHits
 
 		penRatio := math.Min(1.0, effDPH/math.Max(1.0, effATK))
 		if isElem {
@@ -280,15 +372,16 @@ func estimateOpBossDamage(
 			penRatio = math.Max(penRatio, 0.60*epFactor)
 		}
 		return bossDamageEstimate{
-			CycleDmg: cycleDmg,
-			EffDPS:   cycleDmg / dur,
-			PenRatio: penRatio,
+			EffectiveDPH: effDPH,
+			CycleDmg:     cycleDmg,
+			EffDPS:       cycleDmg / dur,
+			PenRatio:     penRatio,
 		}
 	}
 
 	// Baseline (auto-attack / talent only over 20s).
 	best := evalWindow(
-		base.ATK*talAtkMult, base.BAT, 100, 1, 20.0,
+		base.ATK*talAtkMult, base.BAT, base.ASPD, 1, 20.0, 0,
 		talDefIgnoreFlat, talDefIgnorePct, talResIgnoreFlat, talResIgnorePct, 1.0,
 		false, c.tags["arts_dps"], c.tags["elemental"],
 	)
@@ -323,17 +416,10 @@ func estimateOpBossDamage(
 		desc := descriptionMarkup.ReplaceAllString(lv.Description, "")
 		bb := bbMap(lv.Blackboard)
 
-		atkMult := talAtkMult
-		if v := bb["atk"]; v > 0 && v <= 5.0 {
-			atkMult += v
-		}
-		if v := bb["atk_scale"]; v >= 0.8 && v <= 8.0 {
-			atkMult *= v
-		} else if v := bb["attack_scale"]; v >= 0.8 && v <= 8.0 {
-			atkMult *= v
-		}
+		add, scale, ammo := burstModifiers(bb, desc)
+		atkMult := (talAtkMult + add) * scale
 
-		aspd := 100.0
+		aspd := base.ASPD
 		if v := bb["attack_speed"]; v != 0 && v > -80 && v <= 300 {
 			aspd += v
 		}
@@ -359,18 +445,14 @@ func estimateOpBossDamage(
 		}
 
 		dur := lv.Duration
-		if dur <= 0 {
+		if dur <= 0 && ammo <= 0 {
 			// Passive / infinite duration or instant power-strike skill.
 			dur = 25.0
 			if lv.SpData.SpCost > 0 && lv.Duration == 0 && !strings.Contains(desc, "持续时间无限") {
 				// Instant strike: blend burst with normal attacks over 20s.
 				procInterval := math.Max(2.0, float64(lv.SpData.SpCost)*base.BAT)
 				procs := 20.0 / procInterval
-				scale := math.Max(1.0, bb["atk_scale"])
-				if scale == 1.0 && bb["attack_scale"] > 1.0 {
-					scale = bb["attack_scale"]
-				}
-				atkMult = talAtkMult * (1.0 + (scale-1.0)*math.Min(1.0, procs/10.0))
+				atkMult = talAtkMult + (atkMult-talAtkMult)*math.Min(1.0, procs/10.0)
 				dur = 20.0
 			}
 		} else if dur > 45.0 {
@@ -401,9 +483,7 @@ func estimateOpBossDamage(
 		}
 
 		vulnMult := 1.0
-		if v := bb["damage_scale"]; v > 1.0 && v <= 2.0 {
-			vulnMult = v
-		} else if strings.Contains(desc, "脆弱") || strings.Contains(desc, "受到的伤害提高") || strings.Contains(desc, "受到的法术伤害提高") || strings.Contains(desc, "受到的物理伤害提高") {
+		if bb["damage_scale"] == 0 && (strings.Contains(desc, "脆弱") || strings.Contains(desc, "受到的伤害提高") || strings.Contains(desc, "受到的法术伤害提高") || strings.Contains(desc, "受到的物理伤害提高")) {
 			vulnMult = 1.25
 		}
 
@@ -413,7 +493,7 @@ func estimateOpBossDamage(
 			strings.Contains(desc, "凋亡损伤") || strings.Contains(desc, "灼燃损伤") || strings.Contains(desc, "神经损伤")
 
 		est := evalWindow(
-			base.ATK*atkMult, bat, aspd, hits, dur,
+			base.ATK*atkMult, bat, aspd, hits, dur, ammo,
 			defIgnFlat, defIgnPct, resIgnFlat, resIgnPct, vulnMult,
 			isTrue, isArts, isElem,
 		)
@@ -435,7 +515,7 @@ func estimateGroundSelfDurability(
 	if !c.tags["melee"] || c.block <= 0 {
 		return groundDurabilityEstimate{}
 	}
-	base := interpolateOpBaseStats(c.entry, c.meta)
+	base := c.baseStats()
 	talBB, talDesc := collectTalentBlackboard(c.entry, c.meta)
 	sub := strings.ToLower(c.meta.SubProfessionID)
 
@@ -447,10 +527,10 @@ func estimateGroundSelfDurability(
 	shieldEHP := 0.0
 
 	// 1. Talent passive durability (DEF/HP/RES buffs, dodge/DR, regen, shields).
-	if v := talBB["max_hp"]; v > 0 && v <= 1.5 {
+	if v := talBB["max_hp"]; !base.production && v > 0 && v <= 1.5 {
 		effHP *= (1.0 + v)
 	}
-	if v := talBB["def"]; v > 0 && v <= 1.5 {
+	if v := talBB["def"]; !base.production && v > 0 && v <= 1.5 {
 		effDEF *= (1.0 + v)
 	}
 	if v := talBB["magic_resistance"]; v > 0 && v <= 60 {

@@ -6,6 +6,32 @@ import (
 	"rios-sim/core"
 )
 
+func TestOpeningGapEarliestLeakAndBudget(t *testing.T) {
+	sd := scoredState{state: []CandidateRow{{Operator: "lead"}, {Operator: "carry"}}, v: &Verdict{
+		Leaks: 3, Events: []Event{{Kind: "deploy", Who: "lead", T: 2}, {Kind: "deploy", Who: "carry", T: 20}},
+		LeakPaths: []LeakPathRecord{
+			{Time: 40, Visits: []routeVisit{{[2]int{0, 1}, 30}, {[2]int{0, 2}, 35}}},
+			{Time: 17, Visits: []routeVisit{{[2]int{1, 0}, 10}, {[2]int{2, 0}, 15}}},
+		},
+	}}
+	idx := &leakRouteIndex{costIncreaseTime: 1}
+	roles := map[string]opRoleInfo{}
+	for _, name := range []string{"a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m"} {
+		roles[name] = opRoleInfo{IsMelee: true, Block: 1, DeployCost: 8}
+		idx.entries = append(idx.entries, opLeakCoverEntry{cand: CandidateRow{Operator: name, Position: [2]int{1, 0}}})
+	}
+	got := buildOpeningGapCandidates(&Stage{}, sd, roles, idx, nil, 3)
+	if len(got) != 6 {
+		t.Fatalf("got %d candidates for failed multi-leak opener", len(got))
+	}
+	sd.v.Won = true
+	sd.v.Leaks = 1
+	sd.v.LeakPaths = sd.v.LeakPaths[1:]
+	if n := len(openingGap(sd, roles, idx)); n != 12 {
+		t.Fatalf("got %d candidates for single-leak win", n)
+	}
+}
+
 func TestSolverOpeningGap(t *testing.T) {
 	start, turn, goal := [2]int{0, 0}, [2]int{1, 0}, [2]int{2, 0}
 	sd := scoredState{
@@ -22,7 +48,7 @@ func TestSolverOpeningGap(t *testing.T) {
 		}
 	}
 	run := func() []CandidateRow { return openingGap(sd, roles, idx) }
-	if got := run(); len(got) != 1 || got[0].Position != turn || got[0].Operator != "flag" {
+	if got := run(); len(got) != 2 || got[0].Position != turn || got[0].Operator != "flag" {
 		t.Fatalf("gap candidates %+v", got)
 	}
 	pool := lnsBatch{minOps: 1, maxOps: 3, limit: 1, seen: map[string]bool{}}
@@ -49,8 +75,8 @@ func TestSolverOpeningGap(t *testing.T) {
 	roles["caster"] = opRoleInfo{DeployCost: 12}
 	idx.initialCost = 20
 	idx.costIncreaseTime = 2
-	if len(run()) != 1 {
-		t.Fatal("unused initial DP lost")
+	if got := run(); len(got) != 2 || got[0].Operator != "flag" || got[0].Position != turn {
+		t.Fatal("unused initial DP lost or uncertain repair pruned")
 	}
 }
 
@@ -184,6 +210,75 @@ func TestSolverEscortReturns(t *testing.T) {
 	v.Events = append(v.Events, Event{Kind: "deploy", Who: "guard", T: 55})
 	if len(run()) != 0 {
 		t.Fatal("live operator redeployed")
+	}
+}
+
+func TestSolverEscortRetargetsStalePendingDeploys(t *testing.T) {
+	spots := []Tile{{Buildable: "MELEE"}, {Buildable: "MELEE"}, {Buildable: "MELEE"}, {Buildable: "MELEE"}}
+	st := &Stage{Map: StageMap{Width: len(spots), Height: 1, Tiles: [][]Tile{spots}}}
+	late := 125.0
+	p := core.PlayPlan{
+		Stage: "test_stale_escort",
+		Deploys: []core.DeployOrder{
+			{Operator: "tank", Position: [2]int{0, 0}, Direction: "Left", Skill: 2},
+			{Operator: "tank", Position: [2]int{1, 0}, Direction: "Left", Skill: 2, Time: &late},
+			{Operator: "fast", Position: [2]int{2, 0}, Direction: "Left", Skill: 2, Time: &late},
+		},
+	}
+	v := &Verdict{
+		Elapsed:        124.5,
+		CivilianLosses: []CivilianLoss{{Time: 118.5, Cell: [2]int{3, 0}}},
+		Events: []Event{
+			{Kind: "deploy", Who: "tank", T: 10},
+			{Kind: "death", Who: "tank", T: 30},
+			{Kind: "main_reunion_bsnake_screen_start", T: 100},
+			{Kind: "main_reunion_bsnake_screen_wave", T: 102},
+		},
+	}
+	sd := scoredState{plan: &p, v: v}
+	roles := map[string]opRoleInfo{
+		"tank": {IsMelee: true, Profession: "TANK"},
+		"fast": {IsMelee: true},
+	}
+	cd := map[string]float64{"tank": 70, "fast": 18}
+	got := escortReturns(st, sd, roles, cd, nil)
+	var sawTank, sawFast bool
+	for _, tc := range got {
+		if err := tc.plan.Validate(); err != nil {
+			t.Fatalf("retargeted escort candidate failed Validate(): %v", err)
+		}
+		var tankEarly, tankLate, fastEarly, fastLate bool
+		for _, d := range tc.plan.Deploys {
+			if d.Operator == "tank" && d.Time != nil {
+				if *d.Time < 118.5 {
+					tankEarly = true
+				} else if *d.Time == late {
+					tankLate = true
+				}
+			}
+			if d.Operator == "fast" && d.Time != nil {
+				if *d.Time < 118.5 {
+					fastEarly = true
+				} else if *d.Time == late {
+					fastLate = true
+				}
+			}
+		}
+		if tankEarly && tankLate {
+			t.Fatalf("stale tank deploy was not pruned in %s: %+v", tc.label, tc.plan.Deploys)
+		}
+		if fastEarly && fastLate {
+			t.Fatalf("stale fast deploy was not pruned in %s: %+v", tc.label, tc.plan.Deploys)
+		}
+		if tankEarly {
+			sawTank = true
+		}
+		if fastEarly {
+			sawFast = true
+		}
+	}
+	if !sawTank || !sawFast {
+		t.Fatalf("expected both retargeted tank (%v) and never-deployed fast (%v) candidates, got %d", sawTank, sawFast, len(got))
 	}
 }
 
@@ -350,7 +445,7 @@ func TestSolverInterceptCoverageStableOrder(t *testing.T) {
 	}
 	idx := &leakRouteIndex{byName: map[string][]leakEnemyRoute{"fly": {{arriveTime: 15, cellDwell: dwell, isFlying: true}}}}
 	for _, op := range []string{"a", "b"} {
-		idx.entries = append(idx.entries, opLeakCoverEntry{cand: CandidateRow{Operator: op}, coverSet: cover})
+		idx.entries = append(idx.entries, opLeakCoverEntry{cand: CandidateRow{Operator: op}, coverSet: cover, air: airModes{basic: true}})
 	}
 	seed := scoredState{v: &Verdict{Leaks: 1, LeakEvents: [][3]any{{15.0, "fly", 1}}}}
 	for i := 0; i < 32; i++ {
@@ -358,5 +453,41 @@ func TestSolverInterceptCoverageStableOrder(t *testing.T) {
 		if len(got) != 2 || got[0].Operator != "a" || got[0].Value != got[1].Value {
 			t.Fatal("identical coverage was not tied")
 		}
+	}
+}
+
+func TestPruneDeployBindings(t *testing.T) {
+	t1, t2 := 80., 120.
+	p := core.PlayPlan{Stage: "fixture", Deploys: []core.DeployOrder{{Operator: "a"}, {Operator: "a", Time: &t1}, {Operator: "a", Time: &t2}},
+		Skills:        []core.SkillOrder{{Operator: "a", Time: 10}, {Operator: "a", Occurrence: 2, Time: 81}, {Operator: "a", Time: 82}, {Operator: "a", Occurrence: 3, Time: 121}},
+		Retreats:      []core.RetreatOrder{{Operator: "a", Time: 30}, {Operator: "a", Time: 85}},
+		EntityDeploys: []core.EntityDeployOrder{{Owner: "a", Time: 80}},
+		SkillStops:    []core.SkillStopOrder{{Operator: "a", Time: 89}}}
+	if pruneDeployIndices(&p, []int{0}) || len(p.Deploys) != 3 {
+		t.Fatal("ambiguous removal must fail atomically")
+	}
+	if !pruneDeployIndices(&p, []int{1}) || len(p.Skills) != 2 || p.Skills[1].Occurrence != 2 || p.Skills[1].Time != 121 || len(p.Retreats) != 1 || p.Validate() != nil {
+		t.Fatalf("prune: %+v", p)
+	}
+	out, ok := withoutLateReturns(p, &Verdict{Elapsed: 100, Deployed: 1})
+	if !ok || len(out.Skills) != 1 || len(p.Skills) != 2 || out.Validate() != nil {
+		t.Fatalf("truncate: %+v", out)
+	}
+}
+
+func TestEscortUnlandedFrames(t *testing.T) {
+	early, late := 10., 50.
+	p := core.PlayPlan{Deploys: []core.DeployOrder{{Operator: "a", Time: &early}, {Operator: "a", Time: &late}}}
+	v := &Verdict{Events: []Event{{Kind: "deploy", Who: "a", T: 50}}}
+	h := deploymentHistory(p, v)
+	if h[0].landed || !h[1].landed || h[0].index != 0 {
+		t.Fatalf("history %+v", h)
+	}
+	if _, ok := stalePendingIndices(p, []int{h[0].index}, 30, 60); ok {
+		t.Fatal("failed early deploy is not stale")
+	}
+	early = 30.01
+	if _, ok := stalePendingIndices(p, []int{0}, 30.001, 60); ok {
+		t.Fatal("same frame is not stale")
 	}
 }

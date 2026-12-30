@@ -13,11 +13,11 @@ import (
 //        被击倒后进入 1s 重生无敌/不可阻挡/停止移动 -> 变为「怨恨的余烬」(HP=5 计次受击每次-1, 隐匿, 缴械, 停止移动)；
 //        余烬 10s 内未被击倒则主动重生回战士形态并恢复满血；余烬被打满 5 次伤害则真正死亡。
 //   2. enemy_1314_wdnjd / _2       (寻路密探 / 寻路密探长)
-//      — 密探：未鉴定时无敌且不攻击；被阻挡完成鉴定后移速 +0.05，下一次攻击倍率提升至 200%（一次性）。
+//      — 密探：未鉴定时无敌且不攻击；完成两阶段鉴定后移速 +0.05，下一次攻击倍率提升至 200%（一次性）。
 //   3. enemy_1315_wdyjd / _2       (岗哨密探 / 岗哨密探长)
-//      — 密探：未鉴定时无敌且不攻击；被阻挡完成鉴定后移速 +0.20，获得隐匿 (tfHidden)。
+//      — 密探：未鉴定时无敌且不攻击；完成两阶段鉴定后移速 +0.20，获得隐匿 (tfHidden)。
 //   4. enemy_1316_wdpjd / _2       (武装密探 / 武装密探长)
-//      — 密探：未鉴定时无敌且不攻击；被阻挡完成鉴定后移速 +0.00（重甲近战显形）。
+//      — 密探：未鉴定时无敌且不攻击；完成两阶段鉴定后移速 +0.00（重甲近战显形）。
 //   5. enemy_1317_wdexg / _2       (萨卡兹悖谬谍报官 / 谍报长)
 //      — 初始 3 发弹药(SP=3)：SP>=1 时可远程攻击并消耗 1 SP，下次成功造成伤害后扣除 2/3 点部署费用（未命中时叠加待扣量）；
 //        SP<1 时仅进行近战攻击。
@@ -134,6 +134,7 @@ type victoriaCh12EnemyState struct {
 	WarriorMaxHP float64
 
 	// 2-4. 密探系 (1314 / 1315 / 1316)
+	Sight               *victoriaEnemyState
 	SpyUnrevealed       bool
 	SpyRevealed         bool
 	EnhancedAttackReady bool
@@ -200,6 +201,9 @@ func getOrInitVictoriaCh12State(cs *victoriaCh12CtxState, e *enemy) *victoriaCh1
 		st.DusklsPhase = dusklsWarrior
 		st.WarriorMaxHP = maxHP
 	case isVictoriaCh12Spy(id):
+		if _, managed := getEnemyActState[victoriaEnemyState](e, mainVictoriaID); !managed {
+			st.Sight = &victoriaEnemyState{Kind: "spy", Unrevealed: true}
+		}
 		st.SpyUnrevealed = true
 	case isVictoriaCh12Wdexg(id):
 		st.Ammo = 3
@@ -242,6 +246,7 @@ func victoriaCh12ApplyOpPhysical(ctx *simCtx, op *operator, raw float64, t float
 	op.hp -= dmg
 	if op.hp <= 0 {
 		op.hp = 0
+		op.finishDeath()
 		if verdict != nil {
 			verdict.Events = append(verdict.Events, Event{T: t, Kind: "death", Who: op.spec.Name})
 		}
@@ -939,8 +944,9 @@ func (victoriaCh12BattleHook) TickEnemies(ctx *simCtx, dt, t float64) {
 
 		case isVictoriaCh12Spy(id):
 			st := getOrInitVictoriaCh12State(cs, e)
-			if st.SpyUnrevealed && (e.blockedBy != nil || !e.invincible) {
-				victoriaCh12RevealSpy(ctx, e, st, t)
+			// The main chapter hook owns detection when both hooks are installed.
+			if _, managed := getEnemyActState[victoriaEnemyState](e, mainVictoriaID); !managed && st.SpyUnrevealed {
+				st.Sight.detect(ctx, e, ch12InstigatorActive(ctx), dt, t)
 			}
 
 		case isVictoriaCh12Wdarft(id):
@@ -1006,8 +1012,10 @@ func (victoriaCh12BattleHook) TickEnemies(ctx *simCtx, dt, t float64) {
 const wdslmID = "enemy_1542_wdslm"
 
 type wdslmConfig struct {
-	Fixed float64
-	Hard  *wdslmBranch
+	SyncSummonCooldown   float64
+	Fixed                float64
+	Hard, Stand, Suicide *wdslmBranch
+	Mark, Aberration     SpawnSpec
 }
 type wdslmBranch struct {
 	Threshold float64
@@ -1037,6 +1045,9 @@ func buildWdslmConfig(st *Stage, ref victoriaRef, refs []victoriaRef, lib *Enemy
 	cfg := &wdslmConfig{}
 	for _, s := range append(skills, ref.OverwrittenData.Skills...) {
 		if s.PrefabKey == "syncAttackWithSummon" {
+			if s.Cooldown > 0 {
+				cfg.SyncSummonCooldown = s.Cooldown
+			}
 			for _, v := range s.Blackboard {
 				if v.Key != "fixedValueDamage" || v.ValueStr != "" {
 					return nil, fmt.Errorf("wdslm: invalid syncAttackWithSummon %s", v.Key)
@@ -1048,61 +1059,322 @@ func buildWdslmConfig(st *Stage, ref victoriaRef, refs []victoriaRef, lib *Enemy
 	if cfg.Fixed <= 0 {
 		return nil, fmt.Errorf("wdslm: invalid fixedValueDamage")
 	}
-	const prefix = "P1SummonHLevel."
-	mark, ok := toFloat(b[prefix+"hlevel_mark"])
+
+	muls := ParseRuneMuls(st.Runes, st.Difficulty)
+	var suicide map[string]any
+	childSpec := func(id string, legs []RouteLeg) (SpawnSpec, error) {
+		var sp SpawnSpec
+		for _, r := range refs {
+			if r.ID != id {
+				continue
+			}
+			child, err := lib.At(id, r.Level)
+			if err != nil {
+				return sp, err
+			}
+			child, _ = ApplyBBMuls(ApplyAttrMuls(child, muls), muls)
+			if id == wdslmID+"_4" {
+				suicide = child.TalentBlackboard
+			}
+			v := viewOf(child, id, r.Level, legs, nil, lib, false)
+			err = json.Unmarshal(mustJSON(unitSpecOf(v, 0, nil)), &sp)
+			return sp, err
+		}
+		return sp, fmt.Errorf("wdslm: missing %s", id)
+	}
+	branchSpec := func(bb map[string]any, prefix, id string) (*wdslmBranch, error) {
+		key, _ := bb[prefix+"branch_id"].(string)
+		actions := st.Branches[key]
+		idx, ok := toFloat(bb[prefix+"action_index"])
+		if !ok || idx != math.Trunc(idx) || idx < 0 || idx >= float64(len(actions)) {
+			return nil, fmt.Errorf("wdslm: invalid %s[%v]", key, idx)
+		}
+		a := actions[int(idx)]
+		if a.EnemyKey != id || a.Count != 1 || a.PreDelay != 0 || a.RouteIndex < 0 || a.RouteIndex >= len(st.ExtraRoutes) {
+			return nil, fmt.Errorf("wdslm: unsupported %s action %v", key, a)
+		}
+		route := st.ExtraRoutes[a.RouteIndex]
+		sp, err := childSpec(id, st.LegsOf(route))
+		return &wdslmBranch{Threshold: bbFloat(bb, prefix+"hp_ratio"), Start: route.Start, Child: sp}, err
+	}
+	if cfg.Mark, err = childSpec(wdslmID+"_4", nil); err != nil {
+		return nil, err
+	}
+	if cfg.Aberration, err = childSpec(victoriaCh12Wdbshd, nil); err != nil {
+		return nil, err
+	}
+	if cfg.Stand, err = branchSpec(b, "P1SummonStand.", wdslmID+"_2"); err != nil {
+		return nil, err
+	}
+	if cfg.Stand.Threshold <= 0 || cfg.Stand.Threshold >= 1 {
+		return nil, fmt.Errorf("wdslm: invalid stand threshold")
+	}
+	if cfg.Suicide, err = branchSpec(suicide, "suicideAndSummon.", wdslmID+"_3"); err != nil {
+		return nil, err
+	}
+	mark, ok := toFloat(b["P1SummonHLevel.hlevel_mark"])
 	if !ok || (mark != 0 && mark != 1) {
 		return nil, fmt.Errorf("wdslm: invalid hlevel_mark")
 	}
-	if mark == 0 {
-		return cfg, nil
-	}
-	branch, _ := b[prefix+"branch_id"].(string)
-	actions := st.Branches[branch]
-	idx, ok := toFloat(b[prefix+"action_index"])
-	threshold := bbFloat(b, prefix+"hp_ratio")
-	if !ok || idx != math.Trunc(idx) || idx < 0 || idx >= float64(len(actions)) || threshold <= 0 || threshold >= 1 {
-		return nil, fmt.Errorf("wdslm: invalid hard summon %s[%v]", branch, idx)
-	}
-	a := actions[int(idx)]
-	if a.EnemyKey != wdslmID+"_2" || a.Count != 1 || a.PreDelay != 0 || a.RouteIndex < 0 || a.RouteIndex >= len(st.ExtraRoutes) {
-		return nil, fmt.Errorf("wdslm: unsupported hard summon action %v", a)
-	}
-	for _, r := range refs {
-		if r.ID != a.EnemyKey {
-			continue
-		}
-		child, err := lib.At(r.ID, r.Level)
-		if err != nil {
+	if mark == 1 {
+		if cfg.Hard, err = branchSpec(b, "P1SummonHLevel.", wdslmID+"_2"); err != nil {
 			return nil, err
 		}
-		muls := ParseRuneMuls(st.Runes, st.Difficulty)
-		child, _ = ApplyBBMuls(ApplyAttrMuls(child, muls), muls)
-		route := st.ExtraRoutes[a.RouteIndex]
-		h := &wdslmBranch{Threshold: threshold, Start: route.Start}
-		v := viewOf(child, r.ID, r.Level, st.LegsOf(route), nil, lib, false)
-		if err = json.Unmarshal(mustJSON(unitSpecOf(v, 0, nil)), &h.Child); err != nil {
-			return nil, err
+		if cfg.Hard.Threshold <= 0 || cfg.Hard.Threshold >= 1 {
+			return nil, fmt.Errorf("wdslm: invalid hard threshold")
 		}
-		cfg.Hard = h
-		return cfg, nil
 	}
-	return nil, fmt.Errorf("wdslm: missing %s", a.EnemyKey)
+	return cfg, nil
 }
 
-func (c *wdslmConfig) trySummon(e *enemy, st *victoriaEnemyState, t float64) {
-	h := c.Hard
-	if st.HardSummoned || st.Phase != 1 || e.spec.EnemyID != wdslmID || e.hp > e.spec.HP*h.Threshold || !e.alive() {
+// Keep escort allegiance and damage protection independent of blocking.
+func (e *enemy) civilianBlocksDisabled() bool {
+	if !e.civilian {
+		return false
+	}
+	st, ok := getEnemyActState[victoriaEnemyState](e, mainVictoriaID)
+	return !ok || st.Kind != "wdfmr" || !st.Unrevealed || e.spec.Unblockable
+}
+
+// Stage two begins at 300. Decay can take the unit back into stage one.
+type ch12Sight struct {
+	elapsed  float64
+	progress int
+}
+
+func ch12InstigatorActive(ctx *simCtx) bool {
+	if ctx.enemies == nil {
+		return false
+	}
+	for _, e := range *ctx.enemies {
+		if e != nil && (e.spec.EnemyID == "enemy_1319_wdfmpm" || e.spec.EnemyID == "enemy_1319_wdfmpm_2") && e.alive() && !e.leaked && !e.offMap && (e.blockedBy == nil || !e.blockedBy.alive()) {
+			return true
+		}
+	}
+	return false
+}
+
+func (st *victoriaEnemyState) detect(ctx *simCtx, e *enemy, aura bool, dt, t float64) {
+	e.spec.Unblockable = aura
+	if aura && e.blockedBy != nil {
+		releaseEnemyBlock(e)
+	}
+	s := &st.Sight
+	s.elapsed += dt
+	ticks := int((s.elapsed + 1e-9) * 10)
+	if ticks == 0 {
+		return
+	}
+	s.elapsed -= float64(ticks) / 10
+	seen := e.blockedBy != nil && e.blockedBy.alive()
+	if !seen && ctx.ops != nil {
+		x, y := e.cell()
+		for _, op := range *ctx.ops {
+			if op != nil && op.alive() && inCells(op.targetRange(), [2]int{x, y}) {
+				seen = true
+				break
+			}
+		}
+	}
+	if !seen {
+		s.progress = max(0, s.progress-ticks)
+		return
+	}
+	s.progress = min(600, s.progress+2*ticks)
+	if s.progress < 600 {
+		return
+	}
+	st.Unrevealed = false
+	e.spec.Unblockable = st.Kind == "wdfmr"
+	if e.spec.Unblockable {
+		releaseEnemyBlock(e)
+		return
+	}
+	e.invincible = false
+	e.disguisedNeutral = false
+	e.revealAt = t
+	if isVictoriaCh12Spy(e.spec.EnemyID) {
+		victoriaCh12RevealSpy(ctx, e, getOrInitVictoriaCh12State(ensureVictoriaCh12Ctx(ctx), e), t)
+	}
+	steamEvent(ctx, t, "victoria_spy_revealed", e.spec.Name)
+}
+
+func (victoriaCh12BattleHook) ValidateOperatorDeploy(ctx *simCtx, op *operator, cell [2]int, t float64) ActivityDeployDecision {
+	if cs, ok := getCtxActState[victoriaCtxState](ctx, mainVictoriaID); ok && op != nil && cs.ForbiddenRedeploy[op.spec.CharID] {
+		return ActivityDeployDecision{RejectReason: "变形者集群禁止再部署"}
+	}
+	return ActivityDeployDecision{}
+}
+
+func (cs *victoriaCtxState) finishWdslmMark(ctx *simCtx, op *operator, ef *victoriaOpEffect, t float64) {
+	ef.RetreatMarked = false
+	if cs.ForbiddenRedeploy == nil {
+		cs.ForbiddenRedeploy = map[string]bool{}
+	}
+	cs.ForbiddenRedeploy[op.spec.CharID] = true
+	pos := ch12Tile(op)
+	cs.spawnWdslm(ctx, ef.MarkBoss, wdslmID+"_4", &pos, t)
+	ef.MarkBoss = nil
+}
+
+func ch12Tile(op *operator) [2]float64 {
+	return [2]float64{math.RoundToEven(op.cell[0]), math.RoundToEven(op.cell[1])}
+}
+
+func (cs *victoriaCtxState) wdslmThreshold(e *enemy, st *victoriaEnemyState, t float64) {
+	if !e.alive() || st.Reborn || e.spec.HP <= 0 {
 		return
 	}
 	ctx := e.sim
-	st.HardSummoned = true
-	sp := h.Child
+	c := cs.Cfg.Wdslm
+	duration := 0.0
+	if st.Phase == 1 {
+		threshold := 0.5
+		if c != nil && c.Stand != nil {
+			threshold = c.Stand.Threshold
+		}
+		if !st.HalfHP1Triggered && e.hp <= e.spec.HP*threshold {
+			st.HalfHP1Triggered = true
+			cs.spawnWdslm(ctx, e, wdslmID+"_2", nil, t)
+			duration = 2
+		}
+		if c != nil && c.Hard != nil && !st.HardSummoned && e.hp <= e.spec.HP*c.Hard.Threshold {
+			st.HardSummoned = true
+			cs.spawnWdslm(ctx, e, wdslmID+"_2", nil, t)
+		}
+	} else if st.Phase == 2 && !st.HalfHP2Triggered && e.hp <= e.spec.HP*0.5 {
+		st.HalfHP2Triggered = true
+		duration = 20
+		if op := wdslmMarkTarget(ctx, e, t); op != nil {
+			ef := cs.opEff(op)
+			ef.MarkBoss = e
+			ef.RetreatMarked = true
+			ef.RetreatMarkAt = t + 15
+			steamEvent(ctx, t, "wdslm_mark_retreat", op.spec.Name)
+		}
+	}
+	if duration == 0 {
+		return
+	}
+	e.invincibleUntil = math.Max(e.invincibleUntil, t+duration)
+	if ctx.enemies != nil {
+		for _, f := range *ctx.enemies {
+			if fs, ok := getEnemyActState[victoriaEnemyState](f, mainVictoriaID); ok && fs.IsWdslmFragment && f.alive() && !f.leaked {
+				f.invincibleUntil = math.Max(f.invincibleUntil, t+duration)
+			}
+		}
+	}
+}
+
+// Only hand-written specs lack the stage's branch and enemy templates.
+func (cs *victoriaCtxState) spawnWdslm(ctx *simCtx, boss *enemy, id string, tile *[2]float64, t float64) {
+	if ctx.enemies == nil || boss == nil {
+		return
+	}
+	bs, _ := getEnemyActState[victoriaEnemyState](boss, mainVictoriaID)
+	pos := boss.position
+	sp := SpawnSpec{EnemyID: id, Name: id, HP: boss.spec.HP, MoveSpeed: boss.spec.MoveSpeed}
+	event := "wdslm_spawn_fragment"
+	var branch *wdslmBranch
+	if c := cs.Cfg.Wdslm; c != nil {
+		switch id {
+		case wdslmID + "_2":
+			branch = c.Stand
+			if bs != nil && bs.HardSummoned {
+				branch = c.Hard
+				event = "wdslm_hard_summon"
+			}
+		case wdslmID + "_3":
+			branch = c.Suicide
+		case wdslmID + "_4":
+			if c.Mark.EnemyID != "" {
+				sp = c.Mark
+			}
+		case victoriaCh12Wdbshd:
+			if c.Aberration.EnemyID != "" {
+				sp = c.Aberration
+			}
+		}
+	}
+	if branch != nil {
+		sp = branch.Child
+		pos = [2]float64{float64(branch.Start[0]), float64(branch.Start[1])}
+	} else {
+		if tile != nil {
+			pos = *tile
+		}
+		sp.Legs = victoriaCh12BuildRemainingLegs(boss, pos)
+		// A cast can begin during a route wait. Keep only the remaining
+		// wait and start the next walk on the sigil, unless a warp intervenes.
+		if len(sp.Legs) > 0 && sp.Legs[0].Kind == "wait" {
+			sp.Legs[0].Seconds = math.Max(0, sp.Legs[0].Seconds-boss.legU)
+			for i := 1; i < len(sp.Legs); i++ {
+				leg := &sp.Legs[i]
+				if leg.Kind == "wait" {
+					continue
+				}
+				if leg.Kind == "walk" && len(leg.Points) > 1 {
+					leg.Points[0] = pos
+					leg.Length = legLength(leg.Points)
+				}
+				break
+			}
+		}
+	}
+	if id == victoriaCh12Wdbshd {
+		event = "wdslm_spawn_aberration"
+	}
 	sp.Time = t
-	child := newEnemy(sp, ctx.nextEnemyIndex, [2]float64{float64(h.Start[0]), float64(h.Start[1])}, ctx)
+	child := newEnemy(sp, ctx.nextEnemyIndex, pos, ctx)
 	ctx.nextEnemyIndex++
-	child.hp = e.hp
-	state, _ := getEnemyActState[victoriaEnemyState](child, mainVictoriaID)
-	state.IsWdslmFragment = true
+	if fs, ok := getEnemyActState[victoriaEnemyState](child, mainVictoriaID); ok && fs.IsWdslmFragment {
+		child.hp = boss.hp
+		child.invincibleUntil = boss.invincibleUntil
+		if bs != nil {
+			fs.Phase = bs.Phase
+		}
+		if id == wdslmID+"_4" {
+			fs.FragmentBoss = boss
+		}
+	}
 	*ctx.enemies = append(*ctx.enemies, child)
-	steamEvent(ctx, t, "wdslm_hard_summon", child.spec.Name)
+	steamEvent(ctx, t, event, child.spec.Name)
+}
+
+func (cs *victoriaCtxState) tickSigils(ctx *simCtx, e *enemy, st *victoriaEnemyState, dt, t float64) {
+	st.SyncSummonAtkCD -= dt
+	c := cs.Cfg.Wdslm
+	if len(st.Sigils) > 0 && t+1e-9 >= st.DetonateAt {
+		damage := 375.0
+		if c != nil && c.Fixed > 0 {
+			damage = c.Fixed
+		}
+		for _, pos := range st.Sigils {
+			if ctx.ops != nil {
+				for _, op := range *ctx.ops {
+					if op != nil && op.alive() && victoriaSameOrCross(op.cell, pos) {
+						resolveEnemyAttackHits(e, op, *ctx.ops, *ctx.enemies, damage, 1, "MAGIC", 0, t, ctx.verdict)
+					}
+				}
+			}
+			cs.spawnWdslm(ctx, e, victoriaCh12Wdbshd, &pos, t)
+		}
+		st.Sigils = nil
+	}
+	if st.SyncSummonAtkCD > 1e-9 || len(st.Sigils) > 0 {
+		return
+	}
+	st.SyncSummonAtkCD = 50
+	if c != nil && c.SyncSummonCooldown > 0 {
+		st.SyncSummonAtkCD = c.SyncSummonCooldown
+	}
+	st.DetonateAt = t + 6
+	if ctx.ops != nil {
+		for _, op := range *ctx.ops {
+			if op != nil && op.alive() {
+				st.Sigils = append(st.Sigils, ch12Tile(op))
+				steamEvent(ctx, t, "wdslm_sigil", op.spec.Name)
+			}
+		}
+	}
 }

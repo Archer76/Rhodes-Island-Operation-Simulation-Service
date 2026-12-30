@@ -11,10 +11,10 @@ import (
 // TestAsclnSourceSpecCoverage 验证不同精英、潜能、技能等级和模组组合下的数据驱动规格解析
 func TestAsclnSourceSpecCoverage(t *testing.T) {
 	stBase := &OperatorStats{
-		CharID:     asclnCharID,
-		Elite:      0,
-		Level:      50,
-		Potential:  1,
+		CharID:    asclnCharID,
+		Elite:     0,
+		Level:     50,
+		Potential: 1,
 	}
 	specE0, err := buildAsclnSourceSpec(stBase, 1, 7)
 	if err != nil {
@@ -188,7 +188,7 @@ func TestAsclnS2CorpseExplosion(t *testing.T) {
 	rt.SkillActive = true
 
 	enemies := []*enemy{
-		{index: 0, hp: 0, position: [2]float64{2.0, 2.0}, spec: SpawnSpec{IsFlying: false}}, // 死亡源点
+		{index: 0, hp: 0, position: [2]float64{2.0, 2.0}, spec: SpawnSpec{IsFlying: false}},   // 死亡源点
 		{index: 1, hp: 100, position: [2]float64{2.5, 2.0}, spec: SpawnSpec{IsFlying: false}}, // 距离 0.5 <= 1.3，受波及
 		{index: 2, hp: 100, position: [2]float64{2.2, 2.0}, spec: SpawnSpec{IsFlying: true}},  // 飞行敌人，不受波及
 		{index: 3, hp: 100, position: [2]float64{4.0, 4.0}, spec: SpawnSpec{IsFlying: false}}, // 距离 > 1.3，不受波及

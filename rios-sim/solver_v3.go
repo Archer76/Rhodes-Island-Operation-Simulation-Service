@@ -122,13 +122,16 @@ func loadOpRespawnTimes(cands []CandidateRow, roster *core.RosterRead) map[strin
 }
 
 type tacticalCandidate struct {
-	label string
-	state []CandidateRow
-	plan  core.PlayPlan
+	label         string
+	state         []CandidateRow
+	plan          core.PlayPlan
+	allowSameCell bool
 }
 
 type verdictTimelineFacts struct {
-	deployTime           map[string]float64
+	// Opening order uses the first stint. Death and return timing use the latest.
+	lastDeployTime       map[string]float64
+	firstDeployTime      map[string]float64
 	deathTime            map[string]float64
 	firstLeakTime        float64
 	firstLimitRejectTime float64
@@ -147,8 +150,9 @@ func eventOperatorName(who string) string {
 
 func extractVerdictFacts(v *Verdict) verdictTimelineFacts {
 	f := verdictTimelineFacts{
-		deployTime: map[string]float64{},
-		deathTime:  map[string]float64{},
+		lastDeployTime:  map[string]float64{},
+		firstDeployTime: map[string]float64{},
+		deathTime:       map[string]float64{},
 	}
 	if v == nil {
 		return f
@@ -160,13 +164,13 @@ func extractVerdictFacts(v *Verdict) verdictTimelineFacts {
 		}
 		switch ev.Kind {
 		case "deploy":
-			if _, ok := f.deployTime[name]; !ok {
-				f.deployTime[name] = ev.T
+			if _, seen := f.firstDeployTime[name]; !seen {
+				f.firstDeployTime[name] = ev.T
 			}
+			f.lastDeployTime[name] = ev.T
+			delete(f.deathTime, name)
 		case "death":
-			if _, ok := f.deathTime[name]; !ok {
-				f.deathTime[name] = ev.T
-			}
+			f.deathTime[name] = ev.T
 		}
 	}
 	for _, lk := range v.LeakEvents {
@@ -251,6 +255,7 @@ func buildTacticalRefinements(
 	if maxPerSeed <= 0 {
 		maxPerSeed = 16
 	}
+	respawnByOp = seed.v.cooldowns(respawnByOp)
 	facts := extractVerdictFacts(seed.v)
 	byName := map[string]core.RosterEntry{}
 	if roster != nil {
@@ -311,13 +316,13 @@ func buildTacticalRefinements(
 	charLimit := st.Options.CharacterLimit
 
 	// ---- 策略 A：先锋撤退（腾部署位 / 回收费用）----
-	atOrHitLimit := facts.firstLimitRejectTime > 0 || (charLimit > 0 && len(seed.state) >= charLimit)
+	atOrHitLimit := facts.firstLimitRejectTime > 0 || (charLimit > 0 && seed.v.peakSlots >= charLimit)
 	if atOrHitLimit || facts.hasCostDenied {
 		for _, placed := range seed.state {
 			if !roles[placed.Operator].IsVanguard {
 				continue
 			}
-			depT := facts.deployTime[placed.Operator]
+			depT := facts.firstDeployTime[placed.Operator]
 			retreatT := depT + 25.0
 			if facts.firstLimitRejectTime > depT+5.0 {
 				retreatT = facts.firstLimitRejectTime - 1.0
@@ -399,10 +404,10 @@ func buildTacticalRefinements(
 			if len(alts) == 0 {
 				continue
 			}
-			depT := facts.deployTime[item.placed.Operator]
+			depT := facts.lastDeployTime[item.placed.Operator]
 			if item.died {
 				deathT := facts.deathTime[item.placed.Operator]
-				earliest := deathT + item.respawn + 1.5
+				earliest := deathT + item.respawn
 				if earliest >= facts.firstLeakTime {
 					continue
 				}

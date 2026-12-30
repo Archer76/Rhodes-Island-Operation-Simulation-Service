@@ -40,11 +40,11 @@ var kalts2ClaimSpec = PluginClaimSpec{
 			"attack_speed":              true,
 		},
 		2: {
-			"atk":                  true,
-			"attack@atk_scale":     true,
-			"attack@heal_scale":    true,
-			"attack@sluggish":      true,
-			"attack@trigger_time":  true,
+			"atk":                 true,
+			"attack@atk_scale":    true,
+			"attack@heal_scale":   true,
+			"attack@sluggish":     true,
+			"attack@trigger_time": true,
 		},
 		3: {
 			"atk":              true,

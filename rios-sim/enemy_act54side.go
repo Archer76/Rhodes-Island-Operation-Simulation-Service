@@ -27,11 +27,11 @@ func init() {
 }
 
 type act54MechConfig struct {
-	Enabled         bool     `json:"enabled"`
-	HasTotalAttack  bool     `json:"has_total_attack"`
-	ReplaceCells    [][2]int `json:"replace_cells,omitempty"`
-	BossLevel       int      `json:"boss_level,omitempty"`
-	RprRadiusScale  float64  `json:"rpr_radius_scale,omitempty"`
+	Enabled        bool     `json:"enabled"`
+	HasTotalAttack bool     `json:"has_total_attack"`
+	ReplaceCells   [][2]int `json:"replace_cells,omitempty"`
+	BossLevel      int      `json:"boss_level,omitempty"`
+	RprRadiusScale float64  `json:"rpr_radius_scale,omitempty"`
 }
 
 func buildAct54MechSpec(st *Stage, raw map[string]json.RawMessage, difficulty string, out *MechOut) error {
@@ -41,19 +41,14 @@ func buildAct54MechSpec(st *Stage, raw map[string]json.RawMessage, difficulty st
 	isAct54 := strings.HasPrefix(strings.ToLower(st.Code), "sr-") || strings.Contains(strings.ToLower(st.LevelID), "act54side")
 	hasTotalAttack := false
 	if raw != nil && len(raw["predefines"]) > 0 {
-		var pre struct {
-			TokenInsts []struct {
-				Inst struct {
-					CharacterKey string `json:"characterKey"`
-				} `json:"inst"`
-			} `json:"tokenInsts"`
+		pre, err := parseChapterPredefines(raw["predefines"], st.Map.Height)
+		if err != nil {
+			return err
 		}
-		if json.Unmarshal(raw["predefines"], &pre) == nil {
-			for _, tk := range pre.TokenInsts {
-				if tk.Inst.CharacterKey == "trap_335_totalattack" {
-					hasTotalAttack = true
-					isAct54 = true
-				}
+		for _, tk := range pre.Tokens {
+			if tk.Key == "trap_335_totalattack" {
+				hasTotalAttack = true
+				isAct54 = true
 			}
 		}
 	}
@@ -99,31 +94,31 @@ func buildAct54MechSpec(st *Stage, raw map[string]json.RawMessage, difficulty st
 }
 
 type act54CtxState struct {
-	Enabled         bool
-	HasTotalAttack  bool
-	ReplaceCells    map[[2]int]bool
-	BossLevel       int
-	RprRadiusScale  float64
+	Enabled        bool
+	HasTotalAttack bool
+	ReplaceCells   map[[2]int]bool
+	BossLevel      int
+	RprRadiusScale float64
 
-	PollAccum           float64
-	TotalAttackCDUntil  float64
-	TotalAttackPending  bool
-	TotalAttackSnapAt   float64
-	TotalAttackSnapped  bool
-	TotalAttackHitAt    float64
-	TotalAttackPower    float64
-	TotalAttackCount    int
+	PollAccum          float64
+	TotalAttackCDUntil float64
+	TotalAttackPending bool
+	TotalAttackSnapAt  float64
+	TotalAttackSnapped bool
+	TotalAttackHitAt   float64
+	TotalAttackPower   float64
+	TotalAttackCount   int
 }
 
 type act54EnemyState struct {
-	HasP3R      bool
-	BaseKind    string
-	Phys        int
-	Magic       int
-	Elem        int
-	WeakMax     float64
-	FallDur     float64
-	WeakAccum   float64
+	HasP3R    bool
+	BaseKind  string
+	Phys      int
+	Magic     int
+	Elem      int
+	WeakMax   float64
+	FallDur   float64
+	WeakAccum float64
 
 	// pppdp 炸膛增益
 	BackfireCD   float64
@@ -411,7 +406,7 @@ func (act54BattleHook) FilterEnemyDamageTyped(e *enemy, amount float64, dmgType 
 	if st.BossRecovering {
 		return 0
 	}
-	slot := strings.ToUpper(dmgType)
+	slot := canonicalDamageType(strings.ToUpper(dmgType))
 	if slot == "PHYSICAL" || slot == "MAGIC" || slot == "ELEMENT" {
 		aff := st.effectiveAffinity(slot)
 		if aff == act54AffinityImmune || aff == act54AffinityReflect {
@@ -425,7 +420,7 @@ func (act54BattleHook) FilterEnemyDamageTyped(e *enemy, amount float64, dmgType 
 		}
 	}
 	// pppmag 25% 屏障吸收物/法伤害
-	if st.BarrierHP > 0 && (slot == "PHYSICAL" || slot == "MAGIC") {
+	if st.BarrierHP > 0 && isPhysOrArtsDamage(slot) {
 		if amount <= st.BarrierHP {
 			st.BarrierHP -= amount
 			return 0
@@ -433,8 +428,19 @@ func (act54BattleHook) FilterEnemyDamageTyped(e *enemy, amount float64, dmgType 
 		amount -= st.BarrierHP
 		st.BarrierHP = 0
 	}
+	return amount
+}
+
+func (act54BattleHook) FilterEnemyDamage(e *enemy, amount float64, src *operator) float64 {
+	if e == nil || amount <= 0 || amount < e.hp {
+		return amount
+	}
+	st, ok := getEnemyActState[act54EnemyState](e, act54ID)
+	if !ok {
+		return amount
+	}
 	// 首领首次致命伤拦截进入 10.33s 恢复模式
-	if st.IsBoss && !st.BossRebornDone && amount >= e.hp {
+	if st.IsBoss && !st.BossRebornDone {
 		st.BossRebornDone = true
 		st.BossRecovering = true
 		st.BossRecoverRem = 10.33
@@ -458,7 +464,7 @@ func (act54BattleHook) OnEnemyDamagedTyped(e *enemy, dealt float64, dmgType stri
 	if !ok || !st.HasP3R || act54WeakSuppressed(e, st) {
 		return
 	}
-	slot := strings.ToUpper(dmgType)
+	slot := canonicalDamageType(strings.ToUpper(dmgType))
 	if slot != "PHYSICAL" && slot != "MAGIC" {
 		return
 	}

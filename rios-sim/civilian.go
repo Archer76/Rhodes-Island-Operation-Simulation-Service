@@ -12,6 +12,13 @@ func isCivilianID(id string) bool {
 	return strings.HasPrefix(id, "enemy_1313_wdfmr") || strings.HasPrefix(id, "enemy_1114_ursciv")
 }
 
+// Include chapter-specific friendly targets that are not civilian escorts.
+func friendlyNeutralSpawn(id string) bool {
+	base, _ := act53BaseKind(id)
+	return isCivilianID(id) || isAct3MainMobMcreep(id) || base == "enemy_10232_aglina" ||
+		strings.HasPrefix(id, reunionCh8Ftrtal) || strings.HasPrefix(id, act1MainMobLramiy)
+}
+
 // The world list is append-only. Keep stable enemy identities and ordering
 // for operator skills that enumerate targets without calling pickTargets.
 // Movement, stage mechanics and enemy attacks always see the full list.

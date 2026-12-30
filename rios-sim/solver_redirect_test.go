@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"testing"
 
 	"rios-sim/core"
@@ -50,6 +51,10 @@ func TestRedirectDropsVisitWindow(t *testing.T) {
 	}
 }
 
+func testPostEval(eval func(core.PlayPlan) *Verdict) func(core.PlayPlan) postEvaluation {
+	return func(p core.PlayPlan) postEvaluation { return postEvaluation{v: eval(p)} }
+}
+
 func TestRefineSingleLeakFeedback(t *testing.T) {
 	p := core.PlayPlan{Stage: "test", Deploys: []core.DeployOrder{{Operator: "guard"}}}
 	a, b := [2]int{1, 0}, [2]int{2, 0}
@@ -60,18 +65,22 @@ func TestRefineSingleLeakFeedback(t *testing.T) {
 			LeakPaths: []LeakPathRecord{{Time: 20, Visits: []routeVisit{{Cell: cell, At: 10}}}}}
 	}
 	seed := replay(a, 1)
-	best, v, n := refineSingleLeak(&p, seed, [][2]int{a, b}, roles, 1, 1, func(c core.PlayPlan) *Verdict {
+	var stats SolveStats
+	best, v, n := refineSingleLeak(&p, seed, [][2]int{a, b}, roles, 1, 1, &stats, testPostEval(func(c core.PlayPlan) *Verdict {
 		d := c.Deploys[0]
 		if d.Position == a {
 			return replay(b, 2)
 		}
 		return &Verdict{Won: true, Life: 2, Deployed: 1}
-	})
+	}))
+	if stats.Evaluated != n || stats.Stars3 != len(SearchDirections) {
+		t.Fatalf("stats=%+v", stats)
+	}
 	if n != 2*len(SearchDirections) || starsOf(v) != 3 || best.Deploys[0].Position != b || best.Deploys[0].Direction != SearchDirections[0] {
 		t.Fatalf("unstable or missed repair %d %+v", n, best)
 	}
 	for _, bad := range []*Verdict{nil, {Won: true}, {Won: true, Deployed: 1, CostDenied: [][4]any{{}}}, {Won: true, Deployed: 1, DeployRejected: [][3]any{{}}}, {Won: true, Deployed: 1, Life: 2, CivilianLosses: []CivilianLoss{{}}}, seed} {
-		got, _, _ := refineSingleLeak(&p, seed, [][2]int{a}, roles, 1, 1, func(core.PlayPlan) *Verdict { return bad })
+		got, _, _ := refineSingleLeak(&p, seed, [][2]int{a}, roles, 1, 1, &SolveStats{}, testPostEval(func(core.PlayPlan) *Verdict { return bad }))
 		if got != &p {
 			t.Fatal("accepted incomplete, rejected or tied replay")
 		}
@@ -98,7 +107,7 @@ func TestHiddenLeakVacancy(t *testing.T) {
 		w.LeakPaths = []LeakPathRecord{{Time: 20}}
 		return &w
 	}
-	got, v, _ := refineSingleLeak(&p, seed, [][2]int{crossing}, roles, 2, 1, eval)
+	got, v, _ := refineSingleLeak(&p, seed, [][2]int{crossing}, roles, 2, 1, &SolveStats{}, testPostEval(eval))
 	if starsOf(v) != 3 || got.Validate() != nil || len(p.Retreats) != 1 || len(p.Deploys) != 3 {
 		t.Fatal("missed static coverage or mutated seed")
 	}
@@ -116,5 +125,55 @@ func TestHiddenLeakVacancy(t *testing.T) {
 	p.Deploys[1].Time = &at
 	if len(coverVacancy(&p, &moved, roles, 2, 1)) != 0 {
 		t.Fatal("reordered timed drop")
+	}
+}
+
+func TestPlanCacheSignatureActions(t *testing.T) {
+	base := planCacheSignature(core.PlayPlan{})
+	entity := planCacheSignature(core.PlayPlan{EntityDeploys: []core.EntityDeployOrder{{Owner: "a", Time: 1}}})
+	stop := planCacheSignature(core.PlayPlan{SkillStops: []core.SkillStopOrder{{Operator: "a", Time: 1}}})
+	if base == entity || base == stop || entity == stop {
+		t.Fatal("action signature collision")
+	}
+}
+func TestExtractVerdictFactsRedeploy(t *testing.T) {
+	for _, exit := range []string{"death", "retreat"} {
+		f := extractVerdictFacts(&Verdict{Events: []Event{{Kind: "deploy", Who: "guard", T: 0}, {Kind: exit, Who: "guard", T: 10}, {Kind: "deploy", Who: "guard (return)", T: 80}}})
+		first, ok := f.firstDeployTime["guard"]
+		if !ok || first != 0 || f.lastDeployTime["guard"] != 80 || len(f.deathTime) != 0 {
+			t.Fatalf("%s: %+v", exit, f)
+		}
+	}
+}
+
+func TestRefineSingleLeakSharedInputs(t *testing.T) {
+	const level = "1-7"
+	st, err := LoadStage(level)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inputs := newBuildInputs(level, "", "")
+	p := core.PlayPlan{Stage: level, Deploys: []core.DeployOrder{{Operator: "芬", Direction: "Right", Elite: new(1), Level: new(55), Skill: 1}}}
+	spots := st.Map.MeleeSpots()
+	var visits []routeVisit
+	for _, cell := range spots {
+		if cell != ([2]int{}) {
+			visits = append(visits, routeVisit{Cell: cell, At: 10})
+			if len(visits) == 2 {
+				break
+			}
+		}
+	}
+	seed := &Verdict{Won: true, Life: 1, Elapsed: 40, Deployed: 1, Leaks: 1, Events: []Event{{Kind: "deploy", Who: "芬"}}, LeakPaths: []LeakPathRecord{{Time: 20, Visits: visits}}}
+	var stats SolveStats
+	_, _, n := refineSingleLeak(&p, seed, spots, map[string]opRoleInfo{"芬": {IsMelee: true}}, 1, 1, &stats, func(p core.PlayPlan) postEvaluation {
+		_, v, why, err := evalPlanWithInputsContext(context.Background(), level, "", SolveQuery{}, st, p, inputs)
+		if err != nil {
+			t.Errorf("eval %s: %v", why, err)
+		}
+		return postEvaluation{v: v, why: why, err: err}
+	})
+	if n < 2 || stats.Evaluated != n {
+		t.Fatalf("evaluated=%d stats=%+v", n, stats)
 	}
 }

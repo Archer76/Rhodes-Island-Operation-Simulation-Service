@@ -205,7 +205,7 @@ func (r *DminonRuntime) TriggerRetreatExplosion(enemies []*enemy, op *operator, 
 		if actualDmg < 0.05*rawDmg {
 			actualDmg = 0.05 * rawDmg
 		}
-		dealt := e.take(actualDmg, op)
+		dealt := e.takeTyped(actualDmg, "MAGIC", op, false)
 		totalDmg += dealt
 		r.TotalExplodeDamage += dealt
 		r.StunTriggers++

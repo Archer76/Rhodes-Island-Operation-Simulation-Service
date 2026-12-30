@@ -75,11 +75,11 @@ func baseEntityTestSpec() *Spec {
 		SpeedScale: 1.0,
 		Retreats:   []RetreatSpec{},
 		Spawns: []SpawnSpec{{
-			Time:     15.0,
-			Name:     "dummy",
-			HP:       100,
+			Time:      15.0,
+			Name:      "dummy",
+			HP:        100,
 			MoveSpeed: 1.0,
-			Interval: 1.0,
+			Interval:  1.0,
 			Legs: []LegSpec{{
 				Kind:   "walk",
 				Points: [][2]float64{{0, 0}, {5, 0}},
@@ -269,10 +269,10 @@ func TestGenericEntityDeployCostAndSlotsAndOwnerGuard(t *testing.T) {
 
 	// Verify onFieldCount directly with summon deploySlots weights (including 2-slot summon).
 	field := map[string]*operator{
-		"char_reg":  {spec: OperatorSpec{CharID: "char_reg"}, hp: 100},
-		"__sum_0":   {spec: OperatorSpec{CharID: "dev"}, hp: 100, isSummon: true, deploySlots: 0},
-		"__sum_2":   {spec: OperatorSpec{CharID: "dragon"}, hp: 100, isSummon: true, deploySlots: 2},
-		"__dead":    {spec: OperatorSpec{CharID: "dead"}, hp: 0, isSummon: true, deploySlots: 2},
+		"char_reg": {spec: OperatorSpec{CharID: "char_reg"}, hp: 100},
+		"__sum_0":  {spec: OperatorSpec{CharID: "dev"}, hp: 100, isSummon: true, deploySlots: 0},
+		"__sum_2":  {spec: OperatorSpec{CharID: "dragon"}, hp: 100, isSummon: true, deploySlots: 2},
+		"__dead":   {spec: OperatorSpec{CharID: "dead"}, hp: 0, isSummon: true, deploySlots: 2},
 	}
 	if got := onFieldCount(field); got != 3 {
 		t.Fatalf("expected onFieldCount=3 (1 regular + 0 device + 2 dragon), got %d", got)
@@ -639,7 +639,7 @@ func TestSkillStopsDeactivatesSkillAndTriggersHook(t *testing.T) {
 				HitCount:   1,
 			},
 		}},
-		Deploys: []DeploySpec{{Time: 0.0, Index: 0, CharID: stopCharID, Cost: 5, AutoSkill: true}},
+		Deploys:    []DeploySpec{{Time: 0.0, Index: 0, CharID: stopCharID, Cost: 5, AutoSkill: true}},
 		SkillStops: []SkillStopSpec{{Time: 2.0, Operator: "Stopper"}},
 		Spawns: []SpawnSpec{{
 			Time:      0.5,

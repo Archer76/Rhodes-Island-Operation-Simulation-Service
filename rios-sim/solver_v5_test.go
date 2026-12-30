@@ -391,6 +391,7 @@ func TestLeakRouteIndexDirectBlockAndFlyingDistinction(t *testing.T) {
 				deployCost: 23,
 			},
 			{
+				air:        airModes{basic: true, active: true},
 				cand:       CandidateRow{Operator: "逻各斯", Position: [2]int{5, 0}, Direction: "Down", Skill: 3},
 				coverSet:   map[[2]int]bool{{4, 1}: true, {5, 1}: true, {6, 1}: true, {4, 2}: true, {5, 2}: true},
 				isMelee:    false,
@@ -911,8 +912,8 @@ func TestBenchSwapVacatedCell(t *testing.T) {
 	seed := scoredState{state: []CandidateRow{{Operator: "weak"}, {Operator: "ally", Position: [2]int{1, 0}}},
 		v: &Verdict{OperatorDeaths: 2, Events: []Event{{Kind: "deploy", Who: "weak"}, {Kind: "death", Who: "weak", T: 8}, {Kind: "death", Who: "ally", T: 20}}}}
 	pool := &allyCoveragePool{entries: []allyCoverageEntry{
-		{cand: CandidateRow{Operator: "medic", Position: [2]int{3, 0}}, coverSet: map[[2]int]bool{{0, 0}: true}, allyTiles: 10},
-		{cand: CandidateRow{Operator: "medic", Position: [2]int{4, 0}}, coverSet: map[[2]int]bool{{1, 0}: true}},
+		{isMedic: true, cand: CandidateRow{Operator: "medic", Position: [2]int{3, 0}}, coverSet: map[[2]int]bool{{0, 0}: true}, allyTiles: 10},
+		{isMedic: true, cand: CandidateRow{Operator: "medic", Position: [2]int{4, 0}}, coverSet: map[[2]int]bool{{1, 0}: true}},
 	}}
 	cands := buildOpAndSkillSwapCandidates(&Stage{LevelID: "test"}, seed, []CandidateRow{{Operator: "tank"}}, nil, nil, pool, nil, nil, 10)
 	tank, medic := false, false
@@ -1318,5 +1319,135 @@ func TestBuildLeakRouteFastDrop_BenchFastRedeploy(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("expected timed bench fast-redeploy drop for 麒麟R夜刀, got %d candidates", len(cands))
+	}
+}
+
+func TestDoubleVanguardDistinctBlocker(t *testing.T) {
+	roles := map[string]opRoleInfo{
+		"flag":   {IsFlagBearer: true, IsVanguard: true},
+		"carry":  {IsMelee: true, Block: 2, DeployCost: 24},
+		"combat": {IsVanguard: true, DeployCost: 15},
+		"cheap":  {IsVanguard: true, DeployCost: 12},
+		"guard":  {IsMelee: true, Block: 1, DeployCost: 16},
+	}
+	mk := func(first, second string, y int) scoredState {
+		return scoredState{state: []CandidateRow{{Operator: first, Position: [2]int{0, y}}, {Operator: second, Position: [2]int{1, y}}}, v: &Verdict{Life: 1}}
+	}
+	for _, blocker := range []string{"combat", "guard"} {
+		uniq := []scoredState{mk("flag", "carry", 0), mk("cheap", "carry", 1), mk("flag", "carry", 2), mk("flag", "carry", 3), mk("flag", blocker, 4)}
+		uniq[3].v.Won = true
+		got := selectDiverseBeamV5WithOpener(uniq, 4, roles, nil, OpenerDoubleVanguard)
+		if got[0].v != uniq[0].v || got[2].v != uniq[4].v || got[3].v != uniq[3].v {
+			t.Fatalf("failed to protect leader, %s and three-star branch: %+v", blocker, got)
+		}
+	}
+	uniq := []scoredState{mk("combat", "carry", 0), mk("combat", "carry", 1), mk("combat", "carry", 2), mk("combat", "carry", 3), mk("flag", "carry", 4), mk("flag", "guard", 5)}
+	got := selectDiverseBeamV5WithOpener(uniq, 4, roles, nil, OpenerDoubleVanguard)
+	if got[3].v != uniq[4].v || got[2].v != uniq[5].v {
+		t.Fatal("dual opener displaced the reserved DP opener")
+	}
+}
+
+func TestRejectedDeployRepairs(t *testing.T) {
+	st := &Stage{LevelID: "test"}
+	row := func(op string, x int) CandidateRow {
+		return CandidateRow{Operator: op, Position: [2]int{x, 0}, Direction: "Right"}
+	}
+	state := []CandidateRow{row("lead", 0), row("carry", 1), row("blocked", 2)}
+	p := planFromState(st.LevelID, state, nil)
+	sd := scoredState{state: state, plan: &p, v: &Verdict{DeployRejected: [][3]any{{30.0, "blocked", "封印的地面(2,0)"}}}}
+	roles := map[string]opRoleInfo{"lead": {IsVanguard: true}}
+	base := []CandidateRow{state[2], row("blocked", 1), row("blocked", 3)}
+	fallback := []CandidateRow{row("blocked", 3), row("blocked", 4)}
+	ally := &allyCoveragePool{entries: []allyCoverageEntry{{cand: row("blocked", 5)}}}
+	got := buildRejectedDeployRepairCandidates(st, sd, base, fallback, ally, roles, nil)
+	moves := map[int]bool{}
+	promoted := false
+	for _, c := range got {
+		d := c.plan.Deploys
+		if d[1].Operator == "blocked" && d[0].Operator == "lead" && d[2].Operator == "carry" {
+			promoted = true
+		} else if d[2].Operator == "blocked" && d[2].Position != state[2].Position {
+			moves[d[2].Position[0]] = true
+		} else {
+			t.Fatalf("unexpected same-cell retry: %+v", d)
+		}
+	}
+	if len(got) != 4 || !promoted || !moves[3] || !moves[4] || !moves[5] {
+		t.Fatalf("promoted=%v moves=%v count=%d", promoted, moves, len(got))
+	}
+	sd.v.DeployRejected[0][2] = "源石封印(20s)"
+	for _, c := range buildRejectedDeployRepairCandidates(st, sd, nil, nil, nil, roles, nil) {
+		d := c.plan.Deploys[2]
+		if d.Operator == "blocked" && d.Position == state[2].Position && d.Time != nil && *d.Time == 51 {
+			return
+		}
+	}
+	t.Fatal("missing delayed retry for temporary card seal")
+}
+
+func TestBuildOneOptRejectedBeforeRapidDeath(t *testing.T) {
+	state := []CandidateRow{{Operator: "fragile"}, {Operator: "blocked", Position: [2]int{1, 0}, Direction: "Left"}}
+	sd := scoredState{state: state, v: &Verdict{
+		DeployRejected: [][3]any{{8.0, "blocked", "占用"}},
+		Events:         []Event{{Kind: "deploy", Who: "fragile", T: 1}, {Kind: "death", Who: "fragile", T: 4}},
+	}}
+	base := []CandidateRow{{Operator: "fragile", Position: [2]int{2, 0}}, {Operator: "blocked", Position: [2]int{1, 0}, Direction: "Right"}, {Operator: "blocked", Position: [2]int{3, 0}}}
+	got := buildOneOptLNSCandidates(&Stage{}, sd, base, nil, nil, nil, nil, nil, nil, 1)
+	if len(got) != 1 || got[0].state[1].Position != base[2].Position {
+		t.Fatalf("expected first move to relocate rejected operator: %+v", got)
+	}
+}
+
+func TestDoubleVanguardTopThree(t *testing.T) {
+	roles := map[string]opRoleInfo{"cheap": {IsVanguard: true, DeployCost: 12}, "flag": {IsFlagBearer: true}, "costly": {IsVanguard: true, DeployCost: 13}}
+	mk := func(first, third, last string) scoredState {
+		return scoredState{v: &Verdict{Life: 1}, state: []CandidateRow{{Operator: first}, {Operator: "middle"}, {Operator: third}, {Operator: last}}}
+	}
+	for _, op := range []string{"cheap", "flag"} {
+		uniq := []scoredState{mk("costly", "other", op), mk("other", "costly", op), mk("other", op, "costly")}
+		got := selectDiverseBeamV5WithOpener(uniq, 2, roles, nil, OpenerDoubleVanguard)
+		if len(got) != 2 || got[1].v != uniq[2].v {
+			t.Fatalf("missing %s in third slot", op)
+		}
+	}
+}
+
+func TestDoubleVanguardPreservesAntiLeakSlot(t *testing.T) {
+	roles := map[string]opRoleInfo{
+		"flag":   {IsVanguard: true, IsFlagBearer: true, DeployCost: 8},
+		"combat": {IsVanguard: true, DeployCost: 15},
+		"dps":    {Profession: "CASTER", DeployCost: 20},
+	}
+	mk := func(ops []string, rowY int, leaks int, firstLeak float64, elapsed float64) scoredState {
+		rows := make([]CandidateRow, len(ops))
+		for i, op := range ops {
+			rows[i] = CandidateRow{Operator: op, Position: [2]int{i, rowY}, Direction: "Right"}
+		}
+		v := &Verdict{Life: 0, Leaks: leaks, Elapsed: elapsed}
+		if leaks > 0 {
+			v.LeakEvents = [][3]any{{firstLeak, "e", 1}}
+		}
+		return scoredState{v: v, state: rows}
+	}
+	antiLeak := mk([]string{"combat", "dps", "dps"}, 1, 1, 65.0, 90.0)
+	dpOpener := mk([]string{"flag", "dps", "dps"}, 2, 3, 18.0, 60.0)
+	uniq := []scoredState{
+		mk([]string{"combat", "dps", "dps"}, 0, 3, 40.0, 65.0),
+		mk([]string{"dps", "combat", "dps"}, 0, 3, 38.0, 64.0),
+		mk([]string{"dps", "dps", "combat"}, 0, 3, 36.0, 63.0),
+		mk([]string{"dps", "dps", "dps"}, 0, 3, 35.0, 62.0),
+		antiLeak,
+		dpOpener,
+	}
+	got := selectDiverseBeamV5WithOpener(uniq, 4, roles, nil, OpenerDoubleVanguard)
+	foundAntiLeak := false
+	for _, s := range got {
+		if s.v == antiLeak.v {
+			foundAntiLeak = true
+		}
+	}
+	if !foundAntiLeak {
+		t.Fatalf("expected OpenerDoubleVanguard to preserve anti-leak diversity slot")
 	}
 }

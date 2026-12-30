@@ -328,19 +328,20 @@ func act1MainMobSpawnBeacon(ctx *simCtx, pos [2]float64) *enemy {
 	idx := ctx.nextEnemyIndex
 	ctx.nextEnemyIndex++
 	sp := SpawnSpec{
-		Name:        "信标",
-		EnemyID:     act1MainMobLrchld,
-		HP:          25000,
-		ATK:         900,
-		DEF:         300,
-		RES:         20,
-		MoveSpeed:   0,
-		Interval:    3.0,
-		DamageType:  "PHYSICAL",
-		Weight:      2,
-		LifeCost:    0,
-		Unblockable: true,
-		Legs:        []LegSpec{{Kind: "walk", Points: [][2]float64{cellPos, cellPos}, Length: 0}},
+		Name:            "信标",
+		EnemyID:         act1MainMobLrchld,
+		HP:              25000,
+		ATK:             900,
+		DEF:             300,
+		RES:             20,
+		MoveSpeed:       0,
+		Interval:        3.0,
+		DamageType:      "PHYSICAL",
+		Weight:          2,
+		LifeCost:        0,
+		NotCountInTotal: true,
+		Unblockable:     true,
+		Legs:            []LegSpec{{Kind: "walk", Points: [][2]float64{cellPos, cellPos}, Length: 0}},
 	}
 	ne := newEnemy(sp, idx, cellPos, ctx)
 	ne.invincible = true
@@ -455,23 +456,18 @@ func (act1MainMobsBattleHook) OnEnemyInit(e *enemy) {
 	case isAct1MainMobLrmm(e.spec.EnemyID):
 		e.invincible = true
 		e.spec.Unblockable = true
-		e.spec.LifeCost = 0
-		e.spec.Legs = nil // 移动完全由 CustomEnemyMove 追踪信标接管，且非首要目标，清完其余敌人即判胜
+		e.spec.Legs = nil // 移动完全由 CustomEnemyMove 追踪信标接管
 	case e.spec.EnemyID == act1MainMobLrchld:
 		e.invincible = true
 		e.spec.Unblockable = true
-		e.spec.LifeCost = 0
 		e.spec.Legs = nil
 	case isAct1MainMobLrthef(e.spec.EnemyID):
 		e.spec.Unblockable = true
 	case isAct1MainMobLrrook(e.spec.EnemyID):
 		e.spec.IsFlying = true
-	case isAct1MainMobLrssia(e.spec.EnemyID):
-		e.spec.LifeCost = 0
 	case isAct1MainMobLramiy(e.spec.EnemyID):
 		e.spec.IsFlying = true
 		e.spec.Unblockable = true
-		e.spec.LifeCost = 0
 		e.spec.TauntLevel = -1
 	}
 }
@@ -785,10 +781,10 @@ func (act1MainMobsBattleHook) TickEnemies(ctx *simCtx, dt, t float64) {
 			if !st.LaserActive && st.LaserCD <= 0 && st.Charges > 0 && ctx.ops != nil {
 				// 寻找同行或同列我方单位
 				var bestOp *operator
-				bestDist := math.MaxFloat64
+
 				dirX, dirY := 0.0, 0.0
 				for _, op := range *ctx.ops {
-					if op == nil || !op.alive() {
+					if op == nil || !CanEnemySelectOperator(e, op, selAbility, op.blockCamo, t) {
 						continue
 					}
 					dx := op.cell[0] - e.position[0]
@@ -798,9 +794,7 @@ func (act1MainMobsBattleHook) TickEnemies(ctx *simCtx, dt, t float64) {
 					if !sameRow && !sameCol {
 						continue
 					}
-					d := math.Hypot(dx, dy)
-					if d < bestDist {
-						bestDist = d
+					if bestOp == nil || higherEnemyPriority(op, bestOp) {
 						bestOp = op
 						if sameRow && (!sameCol || math.Abs(dx) >= math.Abs(dy)) {
 							if dx >= 0 {

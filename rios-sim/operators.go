@@ -71,9 +71,8 @@ import (
 )
 
 const (
-	//: `spec.py` 的 `MIN_INTERVAL` / `ASPD_MIN`（与 `operator_view.py:42-43` 同源）。
+	//: `spec.py` 的 `MIN_INTERVAL`（与 `operator_view.py:42-43` 同源）。
 	opsMinInterval = 0.05
-	opsAspdMin     = 20.0
 	//: `OperatorView.redeploy_time` 的默认值——`kw` 里没有这个键，所以恒是它。
 	opsRedeployDefault = 70.0
 )
@@ -279,7 +278,9 @@ type OperatorOut struct {
 	//: `def_pct` / `nation_mult` 是**每次都送**的（值可以是 0）。用它们会让
 	//: 「Go 少一个键」与「Python 送了个 0」长得一样，而**数值本身对得上**
 	//: ——判据只比值就抓不到这一类。所以这里用裸 map／指针，键完全由我们写。
-	Heals *bool `json:"heals,omitempty"`
+	Heals               *bool   `json:"heals,omitempty"`
+	HealTargets         int     `json:"heal_targets,omitempty"`
+	GlobalRegenATKRatio float64 `json:"global_regen_atk_ratio,omitempty"`
 	//: 特性正文含「技能可以治疗友方单位」（守护者那一族）：**技能开启期间**平A 变成治疗。
 	//: 与 `Heals` 互补，两个键可以同时不出（普通输出手）。
 	HealsOnSkill *bool `json:"heals_on_skill,omitempty"`
@@ -675,6 +676,7 @@ func buildOperatorOutWithInputs(r DeployRow, covered map[string]int, healMode st
 	if inputs != nil {
 		e := r.Entry
 		key := opOutCacheKey{
+			planIdx:    r.PlanIdx,
 			charID:     e.CharID,
 			operator:   r.Operator,
 			elite:      e.Elite,
@@ -803,7 +805,7 @@ func buildOperatorOutUncached(r DeployRow, covered map[string]int, healMode stri
 	if hpASPD != nil {
 		spd -= hpASPD.Bonus
 	}
-	interval := math.Max(opsMinInterval, base*100.0/math.Max(opsAspdMin, spd))
+	interval := math.Max(opsMinInterval, base*100.0/clampASPD(spd))
 
 	blockCnt, err := totalOrDef(t, "blockCnt", 0.0)
 	if err != nil {
@@ -991,6 +993,22 @@ func buildOperatorOutUncached(r DeployRow, covered map[string]int, healMode stri
 		covered["heals_true"]++
 		b := true
 		out.Heals = &b
+		out.HealTargets = st.HealTargets
+		// This blackboard key has other, non-global uses outside Perfumer's talent.
+		if e.CharID == "char_181_flower" {
+			for _, talent := range talents {
+				if bbHas(talent.Blackboard, "atk_to_hp_recovery_ratio") {
+					out.GlobalRegenATKRatio = bbValue(talent.Blackboard, "atk_to_hp_recovery_ratio", 0)
+				}
+			}
+			if st.Module != "" && st.ModuleLevel > 0 {
+				if parts, err := moduleParts(st.Module, st.ModuleLevel); err == nil {
+					if v, ok := moduleTalentBBFloat(parts, e.Elite, e.Level, e.Potential, "atk_to_hp_recovery_ratio"); ok {
+						out.GlobalRegenATKRatio = v
+					}
+				}
+			}
+		}
 	}
 	//: `heals_on_skill`：特性正文含「技能可以治疗友方单位」（守护者那一族）。
 	//: 与上面的 `heals` **互补**、不是同一条的强弱——两族的判据在 `sim.go` 里

@@ -259,11 +259,11 @@ func applyMods(baseATK, baseDEF, baseMaxHP, baseASPD, baseInterval float64,
 	maxHP = baseMaxHP * (1 + m.MaxHPPct)
 	aspd = baseASPD + m.AttackSpeed
 	if m.BaseAttackTime > 0 {
-		interval = m.BaseAttackTime * 100.0 / math.Max(opsAspdMin, aspd)
+		interval = m.BaseAttackTime * 100.0 / clampASPD(aspd)
 	} else {
 		interval = baseInterval
 		if m.AttackSpeed != 0 {
-			interval = baseInterval * baseASPD / math.Max(opsAspdMin, aspd)
+			interval = baseInterval * clampASPD(baseASPD) / clampASPD(aspd)
 		}
 	}
 	return

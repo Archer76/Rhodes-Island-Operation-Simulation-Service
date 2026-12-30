@@ -143,8 +143,8 @@ func decodeChen3RuntimeConfig(s *Chen3SourceSpec) (chen3RuntimeConfig, error) {
 			cfg.S2Duration = skillMeta.Duration
 		}
 		allowedSkillKeys = map[string]bool{
-			"atk_scale":                  true,
-			"chen3_s2[respawn_buff].atk": true,
+			"atk_scale":                   true,
+			"chen3_s2[respawn_buff].atk":  true,
 			"chen3_s2[respawn_buff].prob": true,
 		}
 	case 3:

@@ -23,23 +23,23 @@ type WangTalentSource struct {
 	Raw       json.RawMessage `json:"raw"`
 }
 type WangSourceSpec struct {
-	ConsumerImplemented bool               `json:"consumer_implemented"`
-	Elite               int                `json:"elite"`
-	Level               int                `json:"level"`
-	Potential           int                `json:"potential"`
-	Slot                int                `json:"slot"`
-	SkillLevel          int                `json:"skill_level"`
-	Talents             []WangTalentSource `json:"talents"`
-	OperatorSkill       WangSourceLevel    `json:"operator_skill"`
-	TokenSkill          WangSourceLevel    `json:"token_skill"`
-	RawSlot             json.RawMessage    `json:"raw_slot"`
-	Module                *WangSourceLevel  `json:"module,omitempty"`
-	ModuleCandidates      []json.RawMessage `json:"module_candidates,omitempty"`
-	SkillRangeAbsCells    [][2]int          `json:"skill_range_abs_cells,omitempty"`
-	MapKnown              bool              `json:"map_known,omitempty"`
-	DeployableMeleeCells  [][2]int          `json:"deployable_melee_cells,omitempty"`
-	DeployableRangedCells [][2]int          `json:"deployable_ranged_cells,omitempty"`
-	NonDeployGroundCells  [][2]int          `json:"non_deploy_ground_cells,omitempty"`
+	ConsumerImplemented   bool               `json:"consumer_implemented"`
+	Elite                 int                `json:"elite"`
+	Level                 int                `json:"level"`
+	Potential             int                `json:"potential"`
+	Slot                  int                `json:"slot"`
+	SkillLevel            int                `json:"skill_level"`
+	Talents               []WangTalentSource `json:"talents"`
+	OperatorSkill         WangSourceLevel    `json:"operator_skill"`
+	TokenSkill            WangSourceLevel    `json:"token_skill"`
+	RawSlot               json.RawMessage    `json:"raw_slot"`
+	Module                *WangSourceLevel   `json:"module,omitempty"`
+	ModuleCandidates      []json.RawMessage  `json:"module_candidates,omitempty"`
+	SkillRangeAbsCells    [][2]int           `json:"skill_range_abs_cells,omitempty"`
+	MapKnown              bool               `json:"map_known,omitempty"`
+	DeployableMeleeCells  [][2]int           `json:"deployable_melee_cells,omitempty"`
+	DeployableRangedCells [][2]int           `json:"deployable_ranged_cells,omitempty"`
+	NonDeployGroundCells  [][2]int           `json:"non_deploy_ground_cells,omitempty"`
 	// Includes all talent candidates, all skill levels, token phases/skills and
 	// module phases, so locked evidence remains distinguishable from selected data.
 	Evidence    map[string]json.RawMessage `json:"evidence"`

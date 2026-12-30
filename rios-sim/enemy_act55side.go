@@ -646,16 +646,21 @@ func act55HasSummonArmorAlive(enemies []*enemy) bool {
 	return false
 }
 
-// act55FilterDamage handles Boss 70% DR when 殆因/惘核 is present, and blksnk P1 Undying Skill2Hp0.
-func act55FilterDamage(e *enemy, amount float64, src *operator) float64 {
+// act55FilterDamage handles Boss 70% DR when 殆因/惘核 is present.
+func act55FilterDamage(e *enemy, amount float64, dmgType string, src *operator) float64 {
 	if e == nil || e.act55 == nil || amount <= 0 {
 		return amount
 	}
 	st := e.act55
-	if st.isBoss && e.sim != nil && e.sim.enemies != nil && act55HasSummonArmorAlive(*e.sim.enemies) {
+	if isPhysOrArtsDamage(dmgType) && st.isBoss && e.sim != nil && e.sim.enemies != nil && act55HasSummonArmorAlive(*e.sim.enemies) {
 		amount *= 0.30
 	}
-	if st.kind == act55EnemyBlksnk && !st.isPhase2 && st.hasSkillHp0 && !st.firedHp0 {
+	return amount
+}
+
+func act55InterceptLethal(e *enemy, amount float64) float64 {
+	st := e.act55
+	if st != nil && amount > 0 && st.kind == act55EnemyBlksnk && !st.isPhase2 && st.hasSkillHp0 && !st.firedHp0 {
 		if e.hp-amount <= 0 {
 			st.firedHp0 = true
 			st.blksnkP1Dying = true
@@ -1027,7 +1032,7 @@ func (c *simCtx) tickAct55Enemies(dt, t float64) {
 						}
 						if math.Hypot(en.position[0]-s.Pos[0], en.position[1]-s.Pos[1]) <= s.Radius {
 							dmg := resolveDamage(s.CachedATK, "PHYSICAL", 1.0, en.def(), en.res(), 0)
-							en.take(dmg, nil)
+							en.takeTyped(dmg, "PHYSICAL", nil, false)
 						}
 					}
 				} else {

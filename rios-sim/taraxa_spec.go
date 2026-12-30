@@ -256,7 +256,7 @@ func (taraxaHandler) ModifyAllyDamageFromEnemy(provider *operator, target *opera
 	if provider == nil || target == nil || !provider.alive() || !target.alive() || dmg <= 0 {
 		return dmg
 	}
-	if dmgType != "PHYSICAL" && dmgType != "MAGIC" && dmgType != "ARTS" && dmgType != "" {
+	if !isPhysOrArtsDamage(dmgType) {
 		return dmg
 	}
 	rt, ok := getOperatorState[TaraxaRuntime](provider)

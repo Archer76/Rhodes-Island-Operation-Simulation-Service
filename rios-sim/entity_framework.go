@@ -489,7 +489,7 @@ func interpolateTokenCharStats(raw json.RawMessage, elite, level int) (tokenChar
 	aspd, _ := toFloat(attrs["attackSpeed"])
 	interval := bat
 	if bat > 0 && aspd > 0 {
-		interval = bat * (100.0 / aspd)
+		interval = bat * (100.0 / clampASPD(aspd))
 	}
 	blk, _ := toFloat(attrs["blockCnt"])
 	cost, _ := toFloat(attrs["cost"])

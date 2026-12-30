@@ -264,15 +264,16 @@ func (c *chen3CombatState) TickS2(dt float64, op *operator, enemies []*enemy, ra
 			continue
 		}
 		target := c.S2Target
+		dmgType := "MAGIC"
 		var dmg float64
 		if c.Config.Talent1Weak {
-			dmg, _ = chen3ResolveWeaknessDamage(op.atk(), c.Config.S2AtkScale, 1.0, target, target.def(), target.res(), target.dodgeVs("PHYSICAL"), target.dodgeVs("MAGIC"))
+			dmg, dmgType = chen3ResolveWeaknessDamage(op.atk(), c.Config.S2AtkScale, 1.0, target, target.def(), target.res(), target.dodgeVs("PHYSICAL"), target.dodgeVs("MAGIC"))
 		} else {
 			dmg = resolveDamage(op.atk(), "MAGIC", c.Config.S2AtkScale, target.def(), target.res(), target.dodgeVs("MAGIC"))
 			dmg += target.logosMagicFlat()
 			dmg = applyEnemyMagicFragile(target, "MAGIC", dmg)
 		}
-		dealt := target.take(dmg, op)
+		dealt := target.takeTyped(dmg, dmgType, op, false)
 		c.S2StrikesLeft--
 		if dealt > 0 && verdict != nil {
 			verdict.DamageDealt += dealt

@@ -6,11 +6,11 @@ import (
 
 func TestUlpiaAuditAndUnusedKeys(t *testing.T) {
 	st := &OperatorStats{
-		CharID:    ulpiaCharID,
-		Elite:     2,
-		Level:     60,
-		Potential: 5,
-		Module:    ulpiaModule2ID,
+		CharID:      ulpiaCharID,
+		Elite:       2,
+		Level:       60,
+		Potential:   5,
+		Module:      ulpiaModule2ID,
 		ModuleLevel: 3,
 	}
 	for slot := 1; slot <= 3; slot++ {

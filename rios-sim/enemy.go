@@ -47,7 +47,7 @@ var attrFields = []string{
 
 // topFields 挂在 `enemyData` 顶层（`enemy.py:33`）。
 var topFields = []string{
-	"lifePointReduce", "rangeRadius", "levelType", "motion", "applyWay",
+	"lifePointReduce", "notCountInTotal", "rangeRadius", "levelType", "motion", "applyWay",
 }
 
 // immuneFields 也在 attributes 里，必须一起走合并（`enemy.py:35-39`）。
@@ -84,6 +84,7 @@ type EnemyStats struct {
 	AttackSpeed              *float64                  `json:"attack_speed"`
 	BaseAttackTime           *float64                  `json:"base_attack_time"`
 	Weight                   *float64                  `json:"weight"`
+	NotCountInTotal          bool                      `json:"not_count_in_total,omitempty"`
 	LifePointReduce          *float64                  `json:"life_point_reduce"`
 	RangeRadius              *float64                  `json:"range_radius"`
 	HPRecovery               *float64                  `json:"hp_recovery_per_sec"`
@@ -358,6 +359,7 @@ func LoadEnemyLibrary() (*EnemyLibrary, error) {
 				}
 			}
 			// `enemy.py:985-988` 三条派生
+			st.NotCountInTotal, _ = asBool(merged["notCountInTotal"])
 			st.IsFlying = asString(merged["motion"]) == "FLY"
 			if aw := asString(merged["applyWay"]); aw != "" {
 				st.ApplyWay = aw
@@ -490,40 +492,24 @@ func copyIntMap(m map[string]int) map[string]int {
 	return out
 }
 
-// StatsForSpawn 取一只敌人在某一档的数值 —— **先当它在库里，取不到才走关卡本地定义**。
-//
-// 这是 `frontend/enemy_stats.py:34-55` 那条回退的**唯一** Go 版：
-//
-//	try:  return enemy_at(id, level)
-//	except: local = stage.local_enemies().get(id)
-//	        if not local: raise           ← 本地也没有就**照原样抛**，不静默给空值
-//	        return owner.with_overwrite(id, local, level)
-//
-// ★ 为什么要有它（而不是各处自己写 `lib.At`）：本轮实测，第 14/16/17 章的
-// `easy_14-11`/`main_14-11`/`main_16-08`/`main_17-17` 四关的出怪表**真的引用**了
-// 关卡本地定义（`enemy_1424_lrboom_3` 等）。出怪那条路（`spawns.go` 的 `spawnCtx.locals`）
-// 早就接了，而**闸门**那条路直接调 `lib.At` ⇒ 它对这类敌人**大声失败**。
-// 两条路现在共用这一个入口，免得下次只有一条被修好。
-//
-// ⚠ 与 `EnemiesForStage` 里那段**故意不同**：那一段是按「库里有没有这个 id」
-// （`lib.ByKey`）分支，而这里是按「取不取得到」分支。原版是后者（try/except），
-// 所以这里跟原版；两者的差别只在「id 在库里但这一档不在」这种形状上。
+// StatsForSpawn shares the spawn builder's override policy with the mechanism gate.
 func StatsForSpawn(lib *EnemyLibrary, st *Stage, id string, level int) (*EnemyStats, error) {
-	es, err := lib.At(id, level)
-	if err == nil {
-		return es, nil
+	if st == nil {
+		return lib.At(id, level)
 	}
-	if st != nil {
-		if def, ok := st.LocalEnemies[id]; ok && len(def) > 0 {
-			return lib.WithOverwrite(id, level, def)
-		}
+	return lib.stageStats(id, level, st.LocalEnemies[id])
+}
+
+func (l *EnemyLibrary) stageStats(id string, level int, override map[string]json.RawMessage) (*EnemyStats, error) {
+	if len(override) > 0 {
+		return l.WithOverwrite(id, level, override)
 	}
-	return nil, err
+	return l.At(id, level)
 }
 
 // WithOverwrite 把关卡自带的敌人定义盖到 prefab 档位上（`enemy.py:1038-1122`）。
 //
-// 用在 `useDb: false` 的敌人上：它们的 id **不在属性库里**，整份数据写在关卡里，
+// DB 条目也可能有覆写。对于 `useDb: false` 的敌人，它们的 id **不在属性库里**，整份数据写在关卡里，
 // 只有 `prefabKey` 指向的那个在库里。怀黍离的 `enemy_1398_dhdcr_b`（天桩-甲）
 // 与 `enemy_1399_dhtb_b`（天桩-乙）就是这个形态——不接这条，天桩链在
 // 03/04/07/tr01/tr02 五关里整条走不通。
@@ -592,6 +578,11 @@ func (l *EnemyLibrary) WithOverwrite(id string, level int,
 	out.AttackSpeed = pick("attackSpeed", out.AttackSpeed)
 	out.BaseAttackTime = pick("baseAttackTime", out.BaseAttackTime)
 	out.Weight = pick("massLevel", out.Weight)
+	if v, ok := unwrapCell(overwritten["notCountInTotal"]); ok {
+		if b, valid := asBool(v); valid {
+			out.NotCountInTotal = b
+		}
+	}
 	out.LifePointReduce = pick("lifePointReduce", out.LifePointReduce)
 	out.RangeRadius = pick("rangeRadius", out.RangeRadius)
 	out.HPRecovery = pick("hpRecoveryPerSec", out.HPRecovery)
@@ -653,9 +644,7 @@ type StageEnemyRef struct {
 
 // EnemiesForStage 把一关引用的敌人连同各自那一档取出来。
 //
-// 与 `frontend/enemy_stats.py:37-55` 同口径：**先当它在库里；取不到才走本地覆盖**；
-// 两边都没有就照原样把异常抛出去——静默返回一个空数值会让召唤链
-// 「看起来跑了、其实什么都没算」。
+// Apply the same stage overrides used by the gate and the spawn builder.
 func EnemiesForStage(stageID string) (string, []StageEnemyRef, error) {
 	idx, err := LoadIndex()
 	if err != nil {
@@ -683,7 +672,6 @@ func EnemiesForStage(stageID string) (string, []StageEnemyRef, error) {
 		var r struct {
 			ID              string                     `json:"id"`
 			Level           *int                       `json:"level"`
-			UseDB           *bool                      `json:"useDb"`
 			OverwrittenData map[string]json.RawMessage `json:"overwrittenData"`
 		}
 		if err := json.Unmarshal(rRaw, &r); err != nil || r.ID == "" {
@@ -693,14 +681,7 @@ func EnemiesForStage(stageID string) (string, []StageEnemyRef, error) {
 		if r.Level != nil {
 			lv = *r.Level
 		}
-		var st *EnemyStats
-		if _, ok := lib.ByKey[r.ID]; ok {
-			st, err = lib.At(r.ID, lv)
-		} else if r.UseDB != nil && !*r.UseDB && len(r.OverwrittenData) > 0 {
-			st, err = lib.WithOverwrite(r.ID, lv, r.OverwrittenData)
-		} else {
-			err = fmt.Errorf("敌人库里没有 %q，而它在关卡里也不是 useDb:false 的本地定义", r.ID)
-		}
+		st, err := lib.stageStats(r.ID, lv, r.OverwrittenData)
 		if err != nil {
 			return "", nil, err
 		}

@@ -126,13 +126,14 @@ func TestVictoriaCh13_DthrowDelayedBombAndSummon(t *testing.T) {
 				t.Fatalf("expected zero immediate damage before 4s fuse")
 			}
 
-			// 推进 3.5s 仍未引爆
-			hook.TickEnemies(ctx, 3.5, 4.5)
+			// Two tiles at 8 tiles/s, then the four-second fuse starts.
+			tickEnemyShots(t, ctx, ops, enemies, .25, 1.25, ctx.verdict)
+			hook.TickEnemies(ctx, 3.5, 4.75)
 			if opIn.hp != 3000 {
 				t.Fatalf("expected bomb not yet exploded at 3.5s")
 			}
 			// 再推进 0.5s（共 4.0s）引爆：r=1.1 内造成 100% ATK 物理伤害
-			hook.TickEnemies(ctx, 0.5, 5.0)
+			hook.TickEnemies(ctx, 0.5, 5.25)
 			if math.Abs(opIn.hp-(3000-tc.atk)) > 1e-6 || math.Abs(opSplash.hp-(2000-tc.atk)) > 1e-6 {
 				t.Fatalf("expected %.0f splash physical damage within r=1.1, got opIn=%v opSplash=%v", tc.atk, opIn.hp, opSplash.hp)
 			}
@@ -558,7 +559,7 @@ func TestVictoriaCh13_SpilotChargeUpgradeAndAltarReborn(t *testing.T) {
 		t.Fatalf("expected farther altar2 not yet upgraded")
 	}
 
-	// 被击倒 -> 标记最近活跃祭坛 altar1 进入 20s 重生
+	// 被击倒 -> 标记随机活跃祭坛 进入 20s 重生
 	if d := hook.FilterEnemyDamage(spilot, 40000, opNear); d != 0 {
 		t.Fatalf("expected spilot lethal damage intercepted for altar reborn, got %v", d)
 	}
@@ -566,19 +567,21 @@ func TestVictoriaCh13_SpilotChargeUpgradeAndAltarReborn(t *testing.T) {
 		t.Fatalf("expected spilot invincible and immobile during altar reborn")
 	}
 
-	// 推进 10s 后摧毁 altar1 -> 转移标记至 altar2 并重置 20s
-	hook.TickEnemies(ctx, 10.0, 30.0)
-	victoriaCh13DestroyAltar(ctx, altar1)
-	hook.TickEnemies(ctx, 10.0, 40.0) // 重置后只过了 10s，尚未重生完成
-	if !spilot.invincible {
-		t.Fatalf("expected spilot reborn timer reset to 20s after altar1 destroyed")
+	st := getOrInitVictoriaCh13State(ensureVictoriaCh13Ctx(ctx), spilot)
+	other := altar1
+	if st.SpilotRebornAltar == altar1 {
+		other = altar2
 	}
-	hook.TickEnemies(ctx, 10.0, 50.0) // 共 20s 后在 altar2 满血重生
-	if spilot.invincible || spilot.hp != 30000 {
-		t.Fatalf("expected spilot revived at full HP after 20s, got inv=%v hp=%v", spilot.invincible, spilot.hp)
+	hook.TickEnemies(ctx, 10, 30)
+	victoriaCh13DestroyAltar(ctx, st.SpilotRebornAltar)
+	hook.TickEnemies(ctx, 0.1, 30.1)
+	if st.SpilotRebornAltar != other || st.SpilotRebornRem != 20 {
+		t.Fatal("transfer did not reset timer")
 	}
-	if spilot.position != ([2]float64{8.0, 0.0}) {
-		t.Fatalf("expected spilot revived at altar2 (8,0), got %v", spilot.position)
+	hook.TickEnemies(ctx, 20, 50.1)
+	fresh := enemies[len(enemies)-1]
+	if spilot.alive() || fresh.spec.EnemyID != victoriaCh13Spilot || fresh.hp != 30000 || fresh.position != ([2]float64{float64(other.Cell[0]), 0}) {
+		t.Fatal("expected fresh commander at surviving altar")
 	}
 }
 
@@ -627,6 +630,7 @@ func TestVictoriaCh13_Bmbcar1AndBmbcar2SpCtrlAndExplosion(t *testing.T) {
 			t.Fatalf("expected bmbcar2 damage cancelled to 0, got %v", d)
 		}
 	}
+	hook.TickEnemies(ctx, 0.1, 0.1)
 	if math.Abs(st1.BmbSP-6.0) > 1e-6 || math.Abs(hook.EnemyMoveSpeedMul(bmb1)-0.6) > 1e-6 {
 		t.Fatalf("expected bmbcar1 SP=6 and speedMul=0.6, got sp=%v mul=%v", st1.BmbSP, hook.EnemyMoveSpeedMul(bmb1))
 	}

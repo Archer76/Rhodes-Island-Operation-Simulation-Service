@@ -13,13 +13,14 @@ import (
 
 // VerdictView 是引擎战斗判决的核心展示字段。
 type VerdictView struct {
-	CivilianLosses []json.RawMessage `json:"civilian_losses,omitempty"`
-	Won            bool              `json:"won"`
-	Elapsed        float64           `json:"elapsed"`
-	Kills          int               `json:"kills"`
-	Leaks          int               `json:"leaks"`
-	Life           int               `json:"life"`
-	DamageDealt    float64           `json:"damage_dealt"`
+	CivilianLosses []json.RawMessage  `json:"civilian_losses,omitempty"`
+	Won            bool               `json:"won"`
+	Elapsed        float64            `json:"elapsed"`
+	Kills          int                `json:"kills"`
+	Leaks          int                `json:"leaks"`
+	Life           int                `json:"life"`
+	DamageDealt    float64            `json:"damage_dealt"`
+	ActionTraces   []core.ActionTrace `json:"action_traces,omitempty"`
 }
 
 // StarsOfVerdict 计算战斗判决对应的星级（0/2/3）。
@@ -134,11 +135,12 @@ func (s *Service) ExportMAA(req ExportRequest) (*ExportResult, error) {
 	}
 
 	job, err := maa.ToMaa(*plan, rosterPtr, tbl, db, maa.MaaOptions{
-		StageName:   req.LevelID,
-		Difficulty:  req.Difficulty,
-		Title:       req.StageCode + " " + squad,
-		Details:     note + "由 R.I.O.S. 解算导出；编制要求取自名册，含真实专精与模组。",
-		SupportName: req.Support,
+		StageName:    req.LevelID,
+		Difficulty:   req.Difficulty,
+		Title:        req.StageCode + " " + squad,
+		Details:      note + "由 R.I.O.S. 解算导出；编制要求取自名册，含真实专精与模组。",
+		SupportName:  req.Support,
+		ActionTraces: v.ActionTraces,
 	})
 	if err != nil {
 		return nil, err

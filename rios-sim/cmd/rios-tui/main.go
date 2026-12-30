@@ -175,9 +175,9 @@ func newAppCtx(stages []data.StageRecord, zones []data.ZoneRecord) *appCtx {
 	}
 }
 
-func resolveDataDir() error            { return runtimeenv.ResolveDataDir() }
-func dataDirCandidates() []string      { return runtimeenv.DataDirCandidates() }
-func findDataDir() (string, []string)  { return runtimeenv.FindDataDir() }
+func resolveDataDir() error           { return runtimeenv.ResolveDataDir() }
+func dataDirCandidates() []string     { return runtimeenv.DataDirCandidates() }
+func findDataDir() (string, []string) { return runtimeenv.FindDataDir() }
 
 func printChapters(stages []data.StageRecord, zones []data.ZoneRecord) {
 	for i, c := range data.ListChapters(stages, zones) {

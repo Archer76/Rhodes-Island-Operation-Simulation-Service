@@ -352,7 +352,7 @@ func (demetrHandler) AdjustBoundSkill(out *OperatorOut, _ *OperatorStats, _ Depl
 				act.AttackTiming = &t
 				act.Interval = timingInterval(&t, 0)
 			} else if out.AttackInterval > 0 {
-				act.Interval = math.Max(opsMinInterval, out.AttackInterval*100.0/(100.0+r.s3Aspd))
+				act.Interval = math.Max(opsMinInterval, out.AttackInterval*100.0/clampASPD(100.0+r.s3Aspd))
 			}
 		}
 	}
@@ -542,7 +542,7 @@ func (demetrHandler) OnEnemyAttackSegment(op *operator, _ *enemy, dmgType string
 	if !ok || !r.t2Enabled {
 		return rawDmg, false
 	}
-	if dmgType != "PHYSICAL" && dmgType != "MAGIC" && dmgType != "ARTS" {
+	if !isTypedPhysOrArtsDamage(dmgType) {
 		return rawDmg, false
 	}
 	p := r.t2DodgeProb(t)

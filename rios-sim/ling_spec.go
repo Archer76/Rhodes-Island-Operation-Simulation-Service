@@ -89,7 +89,7 @@ func buildLingSourceSpec(st *OperatorStats, slot, skillLevel int) (*LingSourceSp
 	}
 
 	var char struct {
-		Skills []json.RawMessage `json:"skills"`
+		Skills  []json.RawMessage `json:"skills"`
 		Talents []struct {
 			Candidates []json.RawMessage `json:"candidates"`
 		} `json:"talents"`

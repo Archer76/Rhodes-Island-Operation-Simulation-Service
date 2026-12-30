@@ -540,6 +540,58 @@ func branchIDOf(kb []struct {
 	return ""
 }
 
+// Chapter devices use the same coordinate system as routes and deployed units.
+// Keep raw positions private to this decoder so consumers cannot flip them twice.
+type chapterToken struct {
+	Cell                    [2]int
+	Key                     string
+	Level                   int
+	Direction               any
+	Hidden                  bool
+	Alias                   string
+	OverrideSkillBlackboard []tokenOverride
+}
+
+type tokenOverride struct {
+	Key      string
+	Value    float64
+	ValueStr string
+}
+
+type chapterPredefines struct {
+	Tokens     []chapterToken
+	TokenCards []struct{ Inst struct{ CharacterKey string } }
+}
+
+func parseChapterPredefines(raw json.RawMessage, height int) (chapterPredefines, error) {
+	var pre struct {
+		TokenInsts []struct {
+			Position struct{ Row, Col int }
+			Inst     struct {
+				CharacterKey string
+				Level        int
+			}
+			Direction               any
+			Hidden                  bool
+			Alias                   string
+			OverrideSkillBlackboard []tokenOverride
+		}
+		TokenCards []struct{ Inst struct{ CharacterKey string } }
+	}
+	if err := json.Unmarshal(raw, &pre); err != nil {
+		return chapterPredefines{}, fmt.Errorf("predefines: %w", err)
+	}
+	out := chapterPredefines{TokenCards: pre.TokenCards}
+	for _, tk := range pre.TokenInsts {
+		out.Tokens = append(out.Tokens, chapterToken{
+			Cell: [2]int{tk.Position.Col, height - 1 - tk.Position.Row},
+			Key:  tk.Inst.CharacterKey, Level: tk.Inst.Level, Direction: tk.Direction,
+			Hidden: tk.Hidden, Alias: tk.Alias, OverrideSkillBlackboard: tk.OverrideSkillBlackboard,
+		})
+	}
+	return out, nil
+}
+
 func parseMechDevices(raw map[string]json.RawMessage, height int) ([]mechDevice, error) {
 	var pre struct {
 		TokenInsts []struct {

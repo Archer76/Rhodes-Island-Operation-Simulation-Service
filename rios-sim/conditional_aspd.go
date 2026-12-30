@@ -19,7 +19,7 @@ func validAttackTiming(t *AttackTimingSpec) bool {
 	return t != nil && t.BaseAttackTime > 0 && !math.IsNaN(t.BaseAttackTime) && !math.IsInf(t.BaseAttackTime, 0) && !math.IsNaN(t.ASPD) && !math.IsInf(t.ASPD, 0)
 }
 func timingInterval(t *AttackTimingSpec, bonus float64) float64 {
-	return math.Max(opsMinInterval, t.BaseAttackTime*100/math.Max(opsAspdMin, t.ASPD+bonus))
+	return math.Max(opsMinInterval, t.BaseAttackTime*100/clampASPD(t.ASPD+bonus))
 }
 func (o *operator) freeAttackSpeed() float64 {
 	for _, e := range o.blocking {

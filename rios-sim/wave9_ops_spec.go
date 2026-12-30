@@ -72,8 +72,8 @@ func init() {
 		{
 			charID: "char_181_flower", name: "调香师", sourceKey: "flower_source",
 			claim: PluginClaimSpec{
-				AllowedModules: map[string]bool{},
-				TalentKeys:     map[string]bool{"atk_to_hp_recovery_ratio": true},
+				AllowedModules: map[string]bool{"uniequip_002_flower": true},
+				TalentKeys:     map[string]bool{"atk_to_hp_recovery_ratio": true, "attack@max_target": true},
 				SkillKeys:      map[int]map[string]bool{1: {"atk": true}, 2: {"atk": true, "attack_speed": true}},
 			},
 		},

@@ -183,7 +183,7 @@ func (sakikoHandler) ModifyATK(o *operator, cur float64) float64 {
 func (sakikoHandler) ModifyInterval(o *operator, cur float64) float64 {
 	if o.sakikoState != nil {
 		if extra := o.sakikoState.extraASPD(); extra != 0 {
-			return cur * (100.0 / math.Max(aspdMin, 100.0+extra))
+			return cur * (100.0 / clampASPD(100.0+extra))
 		}
 	}
 	return cur
@@ -555,15 +555,16 @@ func (chen3Handler) Tick(ops []*operator, enemies []*enemy, dt, t float64, spec 
 					if e == nil || !e.alive() || e.leaked || e.offMap {
 						continue
 					}
+					dmgType := "MAGIC"
 					var dmg float64
 					if st.Config.Talent1Weak {
-						dmg, _ = chen3ResolveWeaknessDamage(ev.Damage, 1.0, 1.0, e, e.def(), e.res(), e.dodgeVs("PHYSICAL"), e.dodgeVs("MAGIC"))
+						dmg, dmgType = chen3ResolveWeaknessDamage(ev.Damage, 1.0, 1.0, e, e.def(), e.res(), e.dodgeVs("PHYSICAL"), e.dodgeVs("MAGIC"))
 					} else {
 						dmg = resolveDamage(ev.Damage, "MAGIC", 1.0, e.def(), e.res(), e.dodgeVs("MAGIC"))
 						dmg += e.logosMagicFlat()
 						dmg = applyEnemyMagicFragile(e, "MAGIC", dmg)
 					}
-					dealt := e.take(dmg, op)
+					dealt := e.takeTyped(dmg, dmgType, op, false)
 					if dealt > 0 && verdict != nil {
 						verdict.DamageDealt += dealt
 						verdict.Events = append(verdict.Events, Event{
@@ -717,7 +718,7 @@ func (lingHandler) ModifyInterval(o *operator, cur float64) float64 {
 	// 生产 BuildSpecFull 路径已通过通用键表 attack_speed 在 spec.Active.Interval 中计入 S1 攻速；
 	// 仅在未装配 Active 的手工测试夹具下兜底补偿，严禁重复缩短。
 	if o.spec.Active == nil && o.skillActive && o.lingState.Deployment.Config.Slot == 1 && o.lingState.Deployment.Config.S1ASPD != 0 {
-		cur *= 100.0 / math.Max(aspdMin, 100.0+o.lingState.Deployment.Config.S1ASPD)
+		cur *= 100.0 / clampASPD(100.0+o.lingState.Deployment.Config.S1ASPD)
 	}
 	return cur
 }
@@ -773,7 +774,7 @@ func (lingTokenHandler) ModifyInterval(o *operator, cur float64) float64 {
 	}
 	cfg := o.owner.lingState.Deployment.Config
 	if cfg.Slot == 1 && cfg.S1ASPD != 0 {
-		cur *= 100.0 / math.Max(aspdMin, 100.0+cfg.S1ASPD)
+		cur *= 100.0 / clampASPD(100.0+cfg.S1ASPD)
 	}
 	return cur
 }
@@ -1135,7 +1136,7 @@ func (asclnHandler) ModifyInterval(o *operator, cur float64) float64 {
 		if o.spec.AsclnSource != nil || o.spec.Active != nil {
 			if rt.AdjacentHighground && cfg.T2AttackSpeedAdd != 0 {
 				baseAspd := 100.0 + cfg.T2AttackSpeed
-				cur *= baseAspd / math.Max(aspdMin, baseAspd+cfg.T2AttackSpeedAdd)
+				cur *= clampASPD(baseAspd) / clampASPD(baseAspd+cfg.T2AttackSpeedAdd)
 			}
 		} else {
 			aspdBonus := cfg.T2AttackSpeed
@@ -1143,7 +1144,7 @@ func (asclnHandler) ModifyInterval(o *operator, cur float64) float64 {
 				aspdBonus += cfg.T2AttackSpeedAdd
 			}
 			if aspdBonus != 0 {
-				cur *= 100.0 / math.Max(aspdMin, 100.0+aspdBonus)
+				cur *= 100.0 / clampASPD(100.0+aspdBonus)
 			}
 		}
 	}
@@ -1401,7 +1402,7 @@ func (tockaHandler) ModifyInterval(o *operator, cur float64) float64 {
 	// 仅在未装配 Active 的手工测试夹具下兜底补偿。
 	if o.spec.Active == nil && o.tockaRuntime != nil && o.skillActive && o.tockaRuntime.Config.Slot == 3 {
 		if aspd := o.tockaRuntime.Config.S3AttackSpeed; aspd != 0 {
-			cur *= 100 / math.Max(aspdMin, 100+aspd)
+			cur *= 100 / clampASPD(100+aspd)
 		}
 	}
 	return cur
@@ -2008,7 +2009,7 @@ func (dminonHandler) ModifyInterval(o *operator, cur float64) float64 {
 	// 仅在未装配 Active 的手工测试夹具下兜底补偿；S2 首次开启尚未触发 +30 攻速时剔除提前计入的加成。
 	if o.spec.Active != nil {
 		if cfg.Slot == 2 && !o.dminonRuntime.IsPermanent && cfg.S2AttackSpeed != 0 {
-			cur *= math.Max(aspdMin, 100+cfg.S2AttackSpeed) / 100.0
+			cur *= clampASPD(100+cfg.S2AttackSpeed) / 100.0
 		}
 		return cur
 	}
@@ -2024,7 +2025,7 @@ func (dminonHandler) ModifyInterval(o *operator, cur float64) float64 {
 		aspd = cfg.S3AttackSpeed
 	}
 	if aspd != 0 {
-		cur *= 100 / math.Max(aspdMin, 100+aspd)
+		cur *= 100 / clampASPD(100+aspd)
 	}
 	return cur
 }
@@ -2105,7 +2106,7 @@ func (sbell2Handler) ModifyInterval(o *operator, cur float64) float64 {
 	// 仅在未装配 Active 的手工测试夹具下兜底补偿，杜绝与 Active 重复叠加。
 	if o.spec.Active == nil && o.skillActive && o.sbell2Runtime != nil && o.sbell2Runtime.Config != nil {
 		if o.sbell2Runtime.Config.Slot == 3 && o.sbell2Runtime.Config.S3AttackSpeed != 0 {
-			cur *= 100.0 / math.Max(aspdMin, 100.0+o.sbell2Runtime.Config.S3AttackSpeed)
+			cur *= 100.0 / clampASPD(100.0+o.sbell2Runtime.Config.S3AttackSpeed)
 		}
 	}
 	return cur
@@ -2154,7 +2155,7 @@ func (sbell2Handler) OnSkillActivate(op *operator, t float64, passive bool, verd
 			if cfg.S1AtkScale > 0 {
 				dmg := resolveDamage(atkNow, "MAGIC", cfg.S1AtkScale, target.spec.DEF, target.res(), target.dodgeVs("MAGIC"))
 				dmg *= dmgMult
-				dealt := target.take(dmg, op)
+				dealt := target.takeTyped(dmg, "MAGIC", op, false)
 				if dealt > 0 {
 					rt.TotalMagicDamage += dealt
 					if verdict != nil {
@@ -2490,7 +2491,7 @@ func (tockaHandler) OnHitEnemy(op *operator, target *enemy, dealt, t float64, en
 			if dist <= rRadius {
 				if e != target {
 					splashDmg := resolveDamage(atkNow, dmgType, scaleNow, e.def(), e.res(), e.dodgeVs(dmgType))
-					dealtSplash := e.take(splashDmg, op)
+					dealtSplash := e.takeTyped(splashDmg, dmgType, op, false)
 					if verdict != nil {
 						verdict.DamageDealt += dealtSplash
 						if !e.alive() {

@@ -32,24 +32,24 @@ type UlpiaTalentSource struct {
 // 严格遵循 docs/operator-mechanics-workflow.md：
 // 这里只存 gamedata 原文，不手写任何一个硬编码数值。
 type UlpiaSourceSpec struct {
-	ConsumerImplemented bool                 `json:"consumer_implemented"`
-	Elite               int                  `json:"elite"`
-	Level               int                  `json:"level"`
-	Potential           int                  `json:"potential"`
-	Slot                int                  `json:"slot"`
-	SkillLevel          int                  `json:"skill_level"`
-	Talents             []UlpiaTalentSource  `json:"talents"`
-	OperatorSkill       UlpiaSourceLevel     `json:"operator_skill"`
-	RawSlot             json.RawMessage      `json:"raw_slot"`
-	Module              *UlpiaSourceLevel    `json:"module,omitempty"`
-	ModuleCandidates    []json.RawMessage    `json:"module_candidates,omitempty"`
-	TraitOverride       json.RawMessage      `json:"trait_override,omitempty"`
-	Direction           string               `json:"direction,omitempty"`
-	SkillRangeAbsCells  [][2]int             `json:"skill_range_abs_cells,omitempty"`
-	WalkableCells       [][2]int             `json:"walkable_cells,omitempty"`
-	DeployableCells     [][2]int             `json:"deployable_cells,omitempty"`
+	ConsumerImplemented bool                       `json:"consumer_implemented"`
+	Elite               int                        `json:"elite"`
+	Level               int                        `json:"level"`
+	Potential           int                        `json:"potential"`
+	Slot                int                        `json:"slot"`
+	SkillLevel          int                        `json:"skill_level"`
+	Talents             []UlpiaTalentSource        `json:"talents"`
+	OperatorSkill       UlpiaSourceLevel           `json:"operator_skill"`
+	RawSlot             json.RawMessage            `json:"raw_slot"`
+	Module              *UlpiaSourceLevel          `json:"module,omitempty"`
+	ModuleCandidates    []json.RawMessage          `json:"module_candidates,omitempty"`
+	TraitOverride       json.RawMessage            `json:"trait_override,omitempty"`
+	Direction           string                     `json:"direction,omitempty"`
+	SkillRangeAbsCells  [][2]int                   `json:"skill_range_abs_cells,omitempty"`
+	WalkableCells       [][2]int                   `json:"walkable_cells,omitempty"`
+	DeployableCells     [][2]int                   `json:"deployable_cells,omitempty"`
 	Evidence            map[string]json.RawMessage `json:"evidence"`
-	Unresolved          []string             `json:"unresolved"`
+	Unresolved          []string                   `json:"unresolved"`
 }
 
 func ulpiaRawRecords(table string, ids ...string) (map[string]json.RawMessage, error) {
@@ -148,7 +148,7 @@ func buildUlpiaSourceSpec(st *OperatorStats, slot, skillLevel int) (*UlpiaSource
 	}
 
 	evidence := map[string]json.RawMessage{
-		"character_table:" + ulpiaCharID: charRaw,
+		"character_table:" + ulpiaCharID:  charRaw,
 		"skill_table:" + slotData.SkillID: skillRaw,
 	}
 
@@ -190,8 +190,8 @@ func buildUlpiaSourceSpec(st *OperatorStats, slot, skillLevel int) (*UlpiaSource
 		// 解析 parts: overrideTraitDataBundle 与 addOrOverrideTalentDataBundle
 		var phase struct {
 			Parts []struct {
-				Target                     string `json:"target"`
-				OverrideTraitDataBundle    *struct {
+				Target                  string `json:"target"`
+				OverrideTraitDataBundle *struct {
 					Candidates []json.RawMessage `json:"candidates"`
 				} `json:"overrideTraitDataBundle"`
 				AddOrOverrideTalentDataBundle *struct {

@@ -416,7 +416,7 @@ func (hboundHandler) EnemyHitRateDeltaFor(op *operator, attacker *enemy, dmgType
 	if op == nil || !op.alive() || !hboundEnemyLiveGround(attacker) {
 		return 0
 	}
-	if dmgType != "PHYSICAL" && dmgType != "MAGIC" {
+	if !isTypedPhysOrArtsDamage(dmgType) {
 		return 0
 	}
 	rt, ok := getOperatorState[hboundRuntime](op)

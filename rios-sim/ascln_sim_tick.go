@@ -67,7 +67,7 @@ func asclnSimTick(ops []*operator, enemies []*enemy, dt, t float64, spec *Spec, 
 				if actualDmg < 0.05*dotDmg {
 					actualDmg = 0.05 * dotDmg
 				}
-				dealt := e.take(actualDmg, op)
+				dealt := e.takeTyped(actualDmg, "MAGIC", op, false)
 				rt.TotalDoTDamage += dealt
 				if verdict != nil {
 					verdict.DamageDealt += dealt
@@ -143,4 +143,3 @@ func asclnResolveDeaths(ops []*operator, enemies []*enemy, t float64, verdict *V
 		}
 	}
 }
-
