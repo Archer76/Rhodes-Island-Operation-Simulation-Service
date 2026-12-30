@@ -46,7 +46,8 @@ type victoriaGunCtrlSpec struct {
 }
 
 type mainVictoriaConfig struct {
-	BlordAttackHPRatio float64 `json:"blord_attack_hp_ratio,omitempty"`
+	HighGroundCells    [][2]int `json:"high_ground_cells,omitempty"`
+	BlordAttackHPRatio float64  `json:"blord_attack_hp_ratio,omitempty"`
 
 	Bombs       *heroBombConfig       `json:"hero_bomb,omitempty"`
 	Wdslm       *wdslmConfig          `json:"wdslm,omitempty"`
@@ -204,8 +205,16 @@ func buildMainVictoriaMechSpec(st *Stage, raw map[string]json.RawMessage, diffic
 		BlordAttackHPRatio: ratio,
 		Enabled:            true,
 		Chapter:            ch,
-		StageCode:          st.Code,
-		HardMode:           hard,
+		StageCode:          st.Code, HardMode: hard,
+	}
+	if ch == 9 {
+		for y, row := range st.Map.Tiles {
+			for x, tile := range row {
+				if strings.EqualFold(tile.Height, "HIGHLAND") {
+					cfg.HighGroundCells = append(cfg.HighGroundCells, [2]int{x, y})
+				}
+			}
+		}
 	}
 	if st.Code == "H11-4" {
 		h11, err := buildH11Config(st, raw)
@@ -335,16 +344,16 @@ type victoriaOpEffect struct {
 	BarrierHP  float64
 	BarrierRem float64
 
-	// Ch 9 Mandra PetrifiedRay (-70 ASPD)
-	PetrifyRem float64
+	Ray *victoriaEnemyState
 }
 
 type victoriaCtxState struct {
-	Cfg      mainVictoriaConfig
-	Altars   []*victoriaAltarState
-	Outsets  []*victoriaOutsetState
-	GunCtrls []*victoriaGunCtrlState
-	Pillars  []*victoriaPillarState
+	Destroyed map[[2]int]bool
+	Cfg       mainVictoriaConfig
+	Altars    []*victoriaAltarState
+	Outsets   []*victoriaOutsetState
+	GunCtrls  []*victoriaGunCtrlState
+	Pillars   []*victoriaPillarState
 
 	OpEffects map[*operator]*victoriaOpEffect
 
@@ -399,6 +408,9 @@ type victoriaEnemyState struct {
 	BoostRem       float64
 	BoostPermanent bool
 	ZantetsuSP     int
+	SlashTarget    *operator
+	SlashSeq       int
+	SlashRem       float64
 	HeroBombing    bool
 	Bomb           *steamKnightRuntime
 
@@ -413,11 +425,21 @@ type victoriaEnemyState struct {
 	RebornShotAcc  float64
 	RebornShotIdx  int
 
+	// Ch 9 dugago
+	StoneRem, StoneDEF, StoneRES float64
+
 	// Ch 9 mandra
 	StoneSkin         bool
 	StoneSkinTimer    float64
 	StoneSkinBrokenHP float64
 	PetrifyCD         float64
+
+	RayTarget                           *operator
+	RaySeq                              int
+	RayCell                             [2]int
+	RayElapsed, RayNext                 float64
+	RayRadius, RayDuration, RayInterval float64
+	RayScale, RaySpeed, RayCooldown     float64
 }
 
 func (cs *victoriaCtxState) opEff(op *operator) *victoriaOpEffect {
@@ -887,13 +909,42 @@ func (mainVictoriaBattleHook) OnEnemyInit(e *enemy) {
 		})
 
 	// ---- Ch 9 ----
+	case id == "enemy_1172_dugago" || id == "enemy_1172_dugago_2":
+		e.rebornLeft = 0
+		e.spec.ApplyWay = "MELEE"
+		setEnemyActState(e, mainVictoriaID, &victoriaEnemyState{Kind: "dugago", Phase: 1})
 	case strings.HasPrefix(id, "enemy_1523_mandra"):
-		setEnemyActState(e, mainVictoriaID, &victoriaEnemyState{
-			Kind:      "mandra",
-			Phase:     1,
-			StoneSkin: true,
-			PetrifyCD: 5.0, // cd=15, init=5
-		})
+		st := &victoriaEnemyState{
+			Kind: "mandra", Phase: 1, StoneSkin: true, PetrifyCD: 5,
+			RayRadius: 1.5, RayDuration: 7.1, RayInterval: 1,
+			RayScale: 1, RaySpeed: 0.3, RayCooldown: 15,
+		}
+		if e.spec.Level >= 1 {
+			st.RayRadius = 1.6
+		}
+		if sk, ok := parseAct55SkillsFromRaw(e.spec.RawSources)["PetrifiedRay"]; ok {
+			st.PetrifyCD = sk.InitCooldown
+			bb := sk.Nums
+			if bb["hit_interval"] > 0 {
+				st.RayInterval = bb["hit_interval"]
+			}
+			if bb["range_radius"] > 0 {
+				st.RayRadius = bb["range_radius"]
+			}
+			if bb["atk_scale"] > 0 {
+				st.RayScale = bb["atk_scale"]
+			}
+			if v, ok := bb["attack_speed"]; ok && v > -1 {
+				st.RaySpeed = 1 + v
+			}
+			if bb["mandra_ray[cd].duration"] > 0 {
+				st.RayDuration = bb["mandra_ray[cd].duration"]
+			}
+			if bb["mandra_ray[cd].cooldown"] > 0 {
+				st.RayCooldown = bb["mandra_ray[cd].cooldown"]
+			}
+		}
+		setEnemyActState(e, mainVictoriaID, st)
 	}
 }
 
@@ -1035,7 +1086,7 @@ func (mainVictoriaBattleHook) CustomEnemyMove(e *enemy, dt float64) bool {
 		return false
 	}
 	// 重生、血泉无敌或 HeroBomb 升空瞄准期间暂停寻路移动
-	return st.Reborn || st.BloodFountainOn || st.HeroBombing
+	return st.channeling() || st.Reborn || st.BloodFountainOn || st.HeroBombing
 }
 
 func (mainVictoriaBattleHook) EnemyMoveSpeedMul(e *enemy) float64 {
@@ -1118,9 +1169,7 @@ func (mainVictoriaBattleHook) OperatorAspdDelta(o *operator) float64 {
 	if ef.BloodFogRem > 0 {
 		delta -= 40.0
 	}
-	if ef.PetrifyRem > 0 {
-		delta -= 70.0
-	}
+
 	return delta
 }
 
@@ -1130,6 +1179,10 @@ func (mainVictoriaBattleHook) EnemyStatDeltas(e *enemy) (atkDelta, defDelta, res
 		return 0, 0, 0, 0
 	}
 	switch st.Kind {
+	case "dugago":
+		if st.StoneRem > 0 {
+			return 0, st.StoneDEF, st.StoneRES, 0
+		}
 	case "dseed":
 		// 血珀：确保 def=3000, res=90
 		if e.spec.DEF < 3000 {
@@ -1163,7 +1216,10 @@ func (mainVictoriaBattleHook) EnemyCanTargetOperator(e *enemy, op *operator) boo
 	if !ok {
 		return true
 	}
-	if st.Unrevealed || (st.Knight != nil && e.routePaused) {
+	if st.Kind == "dugago" && st.Phase == 3 && op != nil && ch09FlyingUnit(op) {
+		return false
+	}
+	if st.channeling() || st.Unrevealed || (st.Knight != nil && e.routePaused) {
 		return false
 	}
 	if st.Kind == "mandra" && st.Phase == 1 {
@@ -1183,6 +1239,9 @@ func (mainVictoriaBattleHook) OnEnemyAttack(e *enemy, op *operator, ops []*opera
 	}
 	st, hasSt := getEnemyActState[victoriaEnemyState](e, mainVictoriaID)
 	if hasSt {
+		if st.channeling() || (st.Kind == "stmkgt" && st.Knight == nil && (st.Reborn || st.HeroBombing)) {
+			return true
+		}
 		switch st.Kind {
 		case "stmkgt":
 			if st.Knight != nil {
@@ -1192,12 +1251,7 @@ func (mainVictoriaBattleHook) OnEnemyAttack(e *enemy, op *operator, ops []*opera
 			st.ZantetsuSP++
 			if st.ZantetsuSP >= 4 {
 				st.ZantetsuSP = 0
-				for i := 0; i < 3 && op.alive(); i++ {
-					victoriaApplyOpDamage(cs, op, e.atk()*1.25, "PHYSICAL")
-				}
-				if verdict != nil {
-					verdict.Events = append(verdict.Events, Event{T: t, Kind: "stmkgt_zantetsuken", Who: e.spec.Name})
-				}
+				st.SlashTarget, st.SlashSeq, st.SlashRem = op, op.deploySeq, 4.5
 				return true
 			}
 		case "manfri":
@@ -1227,7 +1281,7 @@ func (mainVictoriaBattleHook) OnEnemyAttack(e *enemy, op *operator, ops []*opera
 			return true
 		case "mandra":
 			if st.Phase == 1 {
-				victoriaApplyOpDamage(cs, op, e.atk(), "ARTS")
+				victoriaApplyOpDamage(cs, op, e.atk(), "MAGIC")
 				return true
 			}
 		}
@@ -1275,7 +1329,13 @@ func (mainVictoriaBattleHook) OnEnemyAttackHit(e *enemy, op *operator, ops []*op
 
 func (mainVictoriaBattleHook) OnOperatorExit(op *operator, reason string, ctx *simCtx, t float64) {
 	cs, ok := getCtxActState[victoriaCtxState](ctx, mainVictoriaID)
-	if !ok || cs.Cfg.BlordAttackHPRatio == 0 {
+	if !ok {
+		return
+	}
+	if ef := cs.OpEffects[op]; ef != nil && ef.Ray != nil {
+		ef.Ray.stopRay(cs, true)
+	}
+	if cs.Cfg.BlordAttackHPRatio == 0 {
 		return
 	}
 	if ef := cs.OpEffects[op]; ef != nil && ef.AttackDotHPRatio > 0 {
@@ -1332,6 +1392,18 @@ func (mainVictoriaBattleHook) FilterEnemyDamage(e *enemy, amount float64, src *o
 			t = *e.sim.time
 		}
 		switch st.Kind {
+		case "dugago":
+			if st.Phase == 1 {
+				st.Phase = 2
+				st.StoneRem, st.StoneDEF, st.StoneRES = 10, 800, 30
+				bb, _ := parseAct56TalentBBFromRaw(e.spec.RawSources)
+				if bb["stone.duration"] > 0 {
+					st.StoneRem, st.StoneDEF, st.StoneRES = bb["stone.duration"], bb["stone.def"], bb["stone.magic_resistance"]
+				}
+				e.hp = e.spec.HP
+				releaseEnemyBlock(e)
+				return 0
+			}
 		case "blord":
 			if !st.IsP2 && !st.BloodFountainOn {
 				// P1 致命伤触发 20s 血泉无敌，每 5s 释放 800 法伤+5s 晕眩十字，结束后自毁
@@ -1397,6 +1469,7 @@ func (mainVictoriaBattleHook) FilterEnemyDamage(e *enemy, amount float64, src *o
 					st.Knight.rebirth(e, st, t)
 					return 0
 				}
+				st.SlashTarget = nil
 				// P1 -> P2: 8s 重生 (100% HP) + 15s 无敌 + 永久 Boost + DEF-1500/2000, RES-40
 				st.Phase = 2
 				st.Reborn = true
@@ -1422,6 +1495,7 @@ func (mainVictoriaBattleHook) FilterEnemyDamage(e *enemy, amount float64, src *o
 			}
 		case "mandra":
 			if st.Phase == 1 {
+				st.stopRay(cs, false)
 				// P1 -> P2: 5s 重生 -> 3s 无敌 + 恢复石盾 + 浮空
 				st.Phase = 2
 				st.Reborn = true
@@ -1568,6 +1642,7 @@ func (mainVictoriaBattleHook) OnEnemyDamagedTyped(e *enemy, dealt float64, dmgTy
 				st.Knight.ascend(e, st, t)
 				return
 			}
+			st.SlashTarget = nil
 			st.Bomb.ascend(e, st, t)
 		}
 
@@ -1604,6 +1679,8 @@ func (mainVictoriaBattleHook) OnEnemyDeath(e *enemy, ctx *simCtx, life *int, t f
 	if !ok {
 		return
 	}
+	st.stopRay(cs, false)
+	st.SlashTarget = nil
 	switch st.Kind {
 	case "bmbcar":
 		if !st.BmbExploded {
@@ -1641,9 +1718,7 @@ func (mainVictoriaBattleHook) TickEnemies(ctx *simCtx, dt, t float64) {
 		if ef.BloodFogRem > 0 {
 			ef.BloodFogRem = math.Max(0, ef.BloodFogRem-dt)
 		}
-		if ef.PetrifyRem > 0 {
-			ef.PetrifyRem = math.Max(0, ef.PetrifyRem-dt)
-		}
+
 		if ef.BarrierRem > 0 {
 			ef.BarrierRem -= dt
 			if ef.BarrierRem <= 0 {
@@ -1836,6 +1911,16 @@ func (mainVictoriaBattleHook) TickEnemies(ctx *simCtx, dt, t float64) {
 			}
 		case "wdslm":
 			tickVictoriaWdslm(ctx, cs, e, st, dt, t)
+		case "dugago":
+			if st.StoneRem > 0 {
+				st.StoneRem -= dt
+				if st.StoneRem <= 1e-9 {
+					st.StoneRem, st.Phase = 0, 3
+					releaseEnemyBlock(e)
+					e.spec.IsFlying, e.spec.Unblockable = true, true
+					e.spec.ApplyWay, e.spec.DamageType, e.spec.AttackRange = "RANGED", "MAGIC", 1.6
+				}
+			}
 		case "stmkgt":
 			tickVictoriaStmkgt(ctx, cs, e, st, dt, t)
 		case "manfri":
@@ -2064,6 +2149,18 @@ func tickVictoriaStmkgt(ctx *simCtx, cs *victoriaCtxState, e *enemy, st *victori
 		st.Knight.tick(ctx, e, st, t)
 		return
 	}
+	if op := st.SlashTarget; op != nil {
+		st.SlashRem -= dt
+		if !e.alive() || st.Reborn || st.HeroBombing || !op.alive() || op.deploySeq != st.SlashSeq {
+			st.SlashTarget = nil
+		} else if st.SlashRem <= 1e-9 {
+			st.SlashTarget = nil
+			for i := 0; i < 3 && op.alive(); i++ {
+				victoriaApplyOpDamage(cs, op, e.atk()*1.25, "PHYSICAL")
+			}
+			steamEvent(ctx, t, "stmkgt_zantetsuken", e.spec.Name)
+		}
+	}
 	// P1 -> P2 重生 (8s)
 	if st.Reborn {
 		st.RebornEl += dt
@@ -2196,23 +2293,70 @@ func tickVictoriaMandra(ctx *simCtx, cs *victoriaCtxState, e *enemy, st *victori
 		if ctx.ops != nil {
 			for _, op := range *ctx.ops {
 				if op != nil && op.alive() && victoriaDist(e.position, op.cell) <= 1.7 {
-					victoriaApplyOpDamage(cs, op, e.atk()*0.30*dt, "ARTS")
+					victoriaApplyOpDamage(cs, op, e.atk()*0.30*dt, "MAGIC")
 				}
 			}
 		}
 	}
 
-	// PetrifiedRay (cd=15/init=5): 锁定 r=1.5 内最高攻击力干员，造成 100% ATK 法术伤害 + -70 ASPD
 	st.PetrifyCD -= dt
-	if st.PetrifyCD <= 0 {
-		st.PetrifyCD = 15.0
-		if target := victoriaPickTargetOp(ctx, e, 1.5, true, t); target != nil {
-			victoriaApplyOpDamage(cs, target, e.atk(), "ARTS")
-			ef := cs.opEff(target)
-			ef.PetrifyRem = math.Max(ef.PetrifyRem, 5.0)
-			if ctx.verdict != nil {
-				ctx.verdict.Events = append(ctx.verdict.Events, Event{T: t, Kind: "mandra_petrified_ray", Who: target.spec.Name})
+	if st.RayTarget == nil && st.PetrifyCD <= 1e-9 {
+		target := victoriaPickTargetOp(ctx, e, st.RayRadius, true, t)
+		if target == nil {
+			return
+		}
+		st.PetrifyCD = st.RayCooldown
+		st.RayTarget, st.RaySeq, st.RayCell = target, target.deploySeq, mrOpCell(target)
+		st.RayElapsed, st.RayNext = 0, st.RayInterval
+		cs.opEff(target).Ray = st
+		steamEvent(ctx, t, "mandra_petrified_ray", target.spec.Name)
+		return
+	}
+	if target := st.RayTarget; target != nil {
+		if !target.alive() || target.deploySeq != st.RaySeq {
+			st.stopRay(cs, true)
+			return
+		}
+		st.RayElapsed += dt
+		for st.RayNext <= math.Min(st.RayElapsed, st.RayDuration)+1e-9 {
+			st.RayNext += st.RayInterval
+			victoriaApplyOpDamage(cs, target, e.atk()*st.RayScale, "MAGIC")
+			if !target.alive() {
+				st.stopRay(cs, true)
+				return
 			}
 		}
+		if st.RayElapsed >= st.RayDuration-1e-9 {
+			st.stopRay(cs, false)
+		}
 	}
+}
+
+func (st *victoriaEnemyState) channeling() bool {
+	return st.StoneRem > 0 || st.SlashTarget != nil || st.RayTarget != nil
+}
+
+func (st *victoriaEnemyState) stopRay(cs *victoriaCtxState, destroy bool) {
+	if st.RayTarget == nil {
+		return
+	}
+	if destroy {
+		if cs.Destroyed == nil {
+			cs.Destroyed = map[[2]int]bool{}
+		}
+		cs.Destroyed[st.RayCell] = true
+	}
+	if ef := cs.OpEffects[st.RayTarget]; ef != nil && ef.Ray == st {
+		ef.Ray = nil
+	}
+	st.RayTarget = nil
+}
+
+func victoriaRayInterval(op *operator, interval float64) float64 {
+	if cs, ok := getCtxActState[victoriaCtxState](op.sim, mainVictoriaID); ok {
+		if ef := cs.OpEffects[op]; ef != nil && ef.Ray != nil && ef.Ray.RaySeq == op.deploySeq {
+			return interval / ef.Ray.RaySpeed
+		}
+	}
+	return interval
 }

@@ -538,6 +538,69 @@ func (victoriaCh09BattleHook) FilterEnemyDamage(e *enemy, amount float64, src *o
 	return amount
 }
 
+func (victoriaCh09BattleHook) ValidateOperatorDeploy(ctx *simCtx, op *operator, cell [2]int, t float64) ActivityDeployDecision {
+	if cs, ok := getCtxActState[victoriaCtxState](ctx, mainVictoriaID); ok && cs.Destroyed[cell] {
+		return ActivityDeployDecision{RejectReason: "tile_destroyed_by_petrified_ray"}
+	}
+	return ActivityDeployDecision{}
+}
+
+// Friendly aerial units are represented by summon IDs, not terrain height.
+func ch09FlyingUnit(op *operator) bool {
+	switch op.spec.CharID {
+	case "token_10005_mgllan_drone1", "token_10005_mgllan_drone2", "token_10005_mgllan_drone3", "trap_726_cdrone", "trap_727_cdronea", "trap_728_cdroneb":
+		return true
+	}
+	return false
+}
+
+func ch09Obstacle(id string) bool {
+	return id == "trap_001_crate" || id == "trap_043_dupilr"
+}
+
+func ch09FlameContact(ctx *simCtx, e *enemy, ops []*operator, enemies []*enemy) bool {
+	if e.blockedBy != nil && e.blockedBy.alive() {
+		return true
+	}
+	inside := func(pos [2]float64) bool {
+		return math.Abs(e.position[0]-pos[0]) <= 0.5 && math.Abs(e.position[1]-pos[1]) <= 0.5
+	}
+	cs, _ := getCtxActState[victoriaCtxState](ctx, mainVictoriaID)
+	for _, op := range ops {
+		if op == nil || !op.alive() || !inside(op.cell) || ch09FlyingUnit(op) {
+			continue
+		}
+		if ch09Obstacle(op.spec.CharID) {
+			return true
+		}
+		high := false
+		if cs != nil {
+			for _, cell := range cs.Cfg.HighGroundCells {
+				if mrOpCell(op) == cell {
+					high = true
+					break
+				}
+			}
+		}
+		if !high {
+			return true
+		}
+	}
+	for _, other := range enemies {
+		if other != nil && other.alive() && !other.leaked && !other.offMap && !other.spec.IsFlying && ch09Obstacle(other.spec.EnemyID) && inside(other.position) {
+			return true
+		}
+	}
+	if cs != nil {
+		for _, p := range cs.Pillars {
+			if !p.Toppled && inside([2]float64{float64(p.Cell[0]), float64(p.Cell[1])}) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func (victoriaCh09BattleHook) TickEnemies(ctx *simCtx, dt, t float64) {
 	if ctx == nil || dt <= 0 || ctx.enemies == nil {
 		return
@@ -726,18 +789,7 @@ func (victoriaCh09BattleHook) TickEnemies(ctx *simCtx, dt, t float64) {
 				e.legU = 0
 			}
 			st.FireballAge += dt
-			// 检测 1×1 正方形内是否存在低地我方单位（BlockCnt > 0）
-			var trigger *operator
-			for _, op := range ops {
-				if op == nil || !op.alive() || op.spec.BlockCnt <= 0 {
-					continue
-				}
-				if math.Abs(e.position[0]-op.cell[0]) <= 0.55 && math.Abs(e.position[1]-op.cell[1]) <= 0.55 {
-					trigger = op
-					break
-				}
-			}
-			if trigger != nil {
+			if ch09FlameContact(ctx, e, ops, snapshot) {
 				st.FireballExploded = true
 				curATK := e.atk()
 				rng := e.spec.AttackRange
@@ -748,7 +800,7 @@ func (victoriaCh09BattleHook) TickEnemies(ctx *simCtx, dt, t float64) {
 					if op == nil || !op.alive() {
 						continue
 					}
-					if op == trigger || math.Hypot(e.position[0]-op.cell[0], e.position[1]-op.cell[1]) <= rng {
+					if !ch09FlyingUnit(op) && (op == e.blockedBy || math.Hypot(e.position[0]-op.cell[0], e.position[1]-op.cell[1]) <= rng) {
 						victoriaCh09ApplyArtsAndBurn(op, curATK, curATK, t, ctx.verdict)
 					}
 				}

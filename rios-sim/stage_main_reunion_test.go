@@ -382,10 +382,10 @@ func TestMainReunionCh6FrostNovaAndFrostTrap(t *testing.T) {
 		Operators:  []OperatorSpec{op},
 		Deploys:    []DeploySpec{{Time: 0, Index: 0, CharID: "char_test_fn_op"}},
 		Spawns: []SpawnSpec{
-			// 6-17 特殊霜星每秒流失 2000 HP：HP=10000 -> 5s 进入 10s 重生 -> 15s P2 -> 20s 自行耗尽阵亡
+			// 6-17 特殊霜星 S（enemy_1510_frstar2_s）无普攻、无重生，每秒流失 2000 HP：HP=34000 -> 17s 自行耗尽阵亡（覆盖 15s 冰晶脉冲）
 			{
 				Time: 0.2, Name: "霜星·冬痕", EnemyID: "enemy_1510_frstar2_s",
-				HP: 10000, ATK: 600, DEF: 200, RES: 50, MoveSpeed: 0.01, Interval: 4.0,
+				HP: 34000, ATK: 600, DEF: 200, RES: 50, MoveSpeed: 0.01, Interval: 4.0,
 				AttackRange: 2.5, ApplyWay: "RANGED", DamageType: "ARTS", Weight: 5, LifeCost: 2,
 				Legs: []LegSpec{{Kind: "walk", Points: [][2]float64{{3, 2}, {2, 2}}, Length: 1.0}},
 			},
@@ -396,17 +396,17 @@ func TestMainReunionCh6FrostNovaAndFrostTrap(t *testing.T) {
 	if err != nil {
 		t.Fatalf("runSimContext: %v", err)
 	}
-	if !mrHasEvent(v, "main_reunion_frstar2_reborn") {
-		t.Fatalf("expected enemy_1510_frstar2_s HP drain to trigger 10s reborn")
+	if mrHasEvent(v, "main_reunion_frstar2_reborn") {
+		t.Fatalf("enemy_1510_frstar2_s must not trigger reborn (P0-02)")
 	}
-	if !mrHasEvent(v, "main_reunion_frstar2_p2") {
-		t.Fatalf("expected enemy_1510_frstar2_s to enter P2")
+	if mrHasEvent(v, "main_reunion_frstar2_p2") {
+		t.Fatalf("enemy_1510_frstar2_s must not enter P2 (P0-02)")
 	}
 	if !mrHasEvent(v, "main_reunion_frosts_pulse") {
 		t.Fatalf("expected trap_010_frosts pulse at 15s")
 	}
 	if v.Kills < 1 {
-		t.Fatalf("expected enemy_1510_frstar2_s to die from HP drain in P2, kills=%d", v.Kills)
+		t.Fatalf("expected enemy_1510_frstar2_s to die from HP drain without reborn, kills=%d", v.Kills)
 	}
 }
 

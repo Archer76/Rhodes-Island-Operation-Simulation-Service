@@ -46,6 +46,7 @@ type mainReunionTrapSpec struct {
 }
 
 type mainReunionMechConfig struct {
+	SingerStops     [][2]int              `json:"singer_stops,omitempty"`
 	FlameGroups     [][][2]int            `json:"flame_groups,omitempty"`
 	Enabled         bool                  `json:"enabled"`
 	StageCode       string                `json:"stage_code,omitempty"`
@@ -146,6 +147,22 @@ func buildMainReunionMechSpec(st *Stage, raw map[string]json.RawMessage, difficu
 		MapW:       st.Map.Width,
 		MapH:       st.Map.Height,
 	}
+	// GroundPath inserts pathfinding vertices between actual MOVE checkpoints.
+	for _, spawn := range st.Spawns {
+		if spawn.EnemyID != mrBossSmephi || spawn.RouteIndex < 0 || spawn.RouteIndex >= len(st.Routes) {
+			continue
+		}
+		route := st.Routes[spawn.RouteIndex]
+		for _, cp := range route.Checkpoints {
+			if cp.Type == "MOVE" && cp.Position != nil {
+				cfg.SingerStops = append(cfg.SingerStops, *cp.Position)
+			}
+		}
+		if len(cfg.SingerStops) == 0 || cfg.SingerStops[len(cfg.SingerStops)-1] != route.End {
+			cfg.SingerStops = append(cfg.SingerStops, route.End)
+		}
+		break
+	}
 	for y := 0; y < st.Map.Height && y < len(st.Map.Tiles); y++ {
 		for x := 0; x < st.Map.Width && x < len(st.Map.Tiles[y]); x++ {
 			tile := st.Map.Tiles[y][x]
@@ -241,6 +258,7 @@ type mainReunionTrapRuntime struct {
 }
 
 type mainReunionCtxState struct {
+	SingerStops     [][2]int
 	FlameGroups     [][][2]int
 	MapW            int
 	MapH            int
@@ -286,6 +304,11 @@ type mainReunionEnemyState struct {
 	DanceFireTimer  float64
 
 	// 梅菲斯特·歌者 (enemy_1514_smephi)
+	BlinkCD, BlinkPeriod, BlinkRem     float64
+	BlinkStop                          int
+	BlinkImmunities                    map[string]bool
+	BlinkInvincible, BlinkUntargetable bool
+
 	PoisonStacks  []float64 // 每层独立 30s 计时，最多 5 层
 	PoisonTick    float64
 	NextThreshold float64 // 血线阈值：P1 每 20%，P3 每 15%
@@ -313,9 +336,10 @@ type mainReunionEnemyState struct {
 	OrigMoveSpeed float64
 
 	// 霜星·冬痕 / 霜星 Ch4 (enemy_1510_frstar2 / enemy_1505_frstar)
-	IceBurstTimer    float64
-	IceShieldTimer   float64
-	ArcticBlastTimer float64
+	IceBurstCD, IceShieldCD, BloodDamage float64
+	IceBurstTimer                        float64
+	IceShieldTimer                       float64
+	ArcticBlastTimer                     float64
 
 	// 梅菲斯特 Ch5 (enemy_1507_mephi)
 	MephiHealTimer float64
@@ -582,8 +606,9 @@ func (mainReunionBattleHook) OnBattleStart(ctx *simCtx, spec *Spec) {
 	}
 
 	cs := &mainReunionCtxState{
-		Enabled: true,
-		MapW:    cfg.MapW, MapH: cfg.MapH, FlameGroups: cfg.FlameGroups, HardMode: cfg.StageCode == "H8-4" || strings.EqualFold(cfg.Difficulty, "FOUR_STAR") || strings.EqualFold(cfg.Difficulty, "HARD"),
+		SingerStops: cfg.SingerStops,
+		Enabled:     true,
+		MapW:        cfg.MapW, MapH: cfg.MapH, FlameGroups: cfg.FlameGroups, HardMode: cfg.StageCode == "H8-4" || strings.EqualFold(cfg.Difficulty, "FOUR_STAR") || strings.EqualFold(cfg.Difficulty, "HARD"),
 		HighGroundCells: make(map[[2]int]bool, len(cfg.HighGroundCells)),
 		DeployableCells: make(map[[2]int]bool, len(cfg.DeployableCells)),
 		SealedCells:     map[[2]int]bool{},
@@ -651,6 +676,13 @@ func (mainReunionBattleHook) OnEnemyInit(e *enemy) {
 	case mrBossSmephi:
 		e.spec.Unblockable = true
 		e.rebornLeft = 0 // 由本钩子完整管理三形态循环
+		st.BlinkCD, st.BlinkPeriod = 30, 15
+		if e.spec.Level >= 1 {
+			st.BlinkCD, st.BlinkPeriod = 90, 60
+		}
+		if sk, ok := parseAct55SkillsFromRaw(e.spec.RawSources)["blink"]; ok {
+			st.BlinkCD, st.BlinkPeriod = sk.InitCooldown, sk.Cooldown
+		}
 		st.NextThreshold = 0.8
 		st.HealTimer = 0 // init=0, cd=10
 	case mrBossBsnake:
@@ -666,6 +698,24 @@ func (mainReunionBattleHook) OnEnemyInit(e *enemy) {
 		e.rebornLeft = 0 // 由本钩子完整管理 10s 重生
 		st.IceBurstTimer = 10.5
 		st.IceShieldTimer = 35.0
+		st.IceBurstCD, st.IceShieldCD = 10.5, 35
+		if st.IsFrostNovaS {
+			e.spec.SkillAtkNoNormal = true
+			st.BloodDamage = 2000
+			bb, _ := parseAct56TalentBBFromRaw(e.spec.RawSources)
+			if v, ok := bb["blood.damage"]; ok {
+				st.BloodDamage = v
+			}
+			st.IceBurstTimer, st.IceShieldTimer = 16, 23
+			st.IceBurstCD, st.IceShieldCD = 1000, 1000
+			skills := parseAct55SkillsFromRaw(e.spec.RawSources)
+			if sk, ok := skills["IceBurst"]; ok {
+				st.IceBurstTimer, st.IceBurstCD = sk.InitCooldown, sk.Cooldown
+			}
+			if sk, ok := skills["IceShield"]; ok {
+				st.IceShieldTimer, st.IceShieldCD = sk.InitCooldown, sk.Cooldown
+			}
+		}
 	case mrBossMephi:
 		st.MephiHealTimer = 6.0
 	case mrBossFaust:
@@ -795,14 +845,8 @@ func (mainReunionBattleHook) CustomEnemyMove(e *enemy, dt float64) bool {
 	if !ok {
 		return false
 	}
-	// 重生中、梅菲斯特·歌者休眠态、不死的黑蛇全屏黑火期间停止移动
-	if st.Reborning || st.ScreenActive {
-		return true
-	}
-	if st.BossKind == mrBossSmephi && st.Phase == 2 {
-		return true
-	}
-	return false
+	// 重生中、梅菲斯特·歌者（仅闪现移动）、不死的黑蛇全屏黑火期间停止移动
+	return st.Reborning || st.ScreenActive || st.BossKind == mrBossSmephi
 }
 
 func (mainReunionBattleHook) EnemyMoveSpeedMul(e *enemy) float64 {
@@ -929,7 +973,7 @@ func (mainReunionBattleHook) EnemyCanTargetOperator(e *enemy, op *operator) bool
 	if !ok {
 		return true
 	}
-	if st.Reborning || st.ScreenActive {
+	if st.IsFrostNovaS || st.BlinkRem > 0 || st.Reborning || st.ScreenActive {
 		return false
 	}
 	if st.BossKind == mrBossSmephi && st.Phase == 2 {
@@ -950,7 +994,7 @@ func (mainReunionBattleHook) OnEnemyAttack(e *enemy, op *operator, ops []*operat
 	if !ok || st.BossKind == "" {
 		return false
 	}
-	if st.Reborning || st.ScreenActive || (st.BossKind == mrBossSmephi && st.Phase == 2) {
+	if st.IsFrostNovaS || st.BlinkRem > 0 || st.Reborning || st.ScreenActive || (st.BossKind == mrBossSmephi && st.Phase == 2) {
 		return true
 	}
 	atk := computeEnemyAttackATK(e, ops)
@@ -1079,7 +1123,7 @@ func (mainReunionBattleHook) FilterEnemyDamage(e *enemy, amount float64, src *op
 	if !ok {
 		return amount
 	}
-	if st.Reborning || st.ScreenActive {
+	if st.BlinkRem > 0 || st.Reborning || st.ScreenActive {
 		return 0
 	}
 
@@ -1153,7 +1197,7 @@ func (mainReunionBattleHook) FilterEnemyDamage(e *enemy, amount float64, src *op
 			}
 
 		case mrBossFrstar2:
-			if st.Phase == 1 {
+			if !st.IsFrostNovaS && st.Phase == 1 {
 				st.Reborning = true
 				st.RebornRem = 10.0
 				st.PendingNext = 2
@@ -1618,6 +1662,67 @@ func (cs *mainReunionCtxState) tickTalula(ctx *simCtx, e *enemy, st *mainReunion
 	}
 }
 
+// Blink owns route progress. Legacy specs without MOVE metadata use the
+// next polyline vertex. The skill delay is internal to the 2.42s absence.
+func (cs *mainReunionCtxState) tickSingerBlink(e *enemy, st *mainReunionEnemyState, dt float64) bool {
+	st.BlinkCD -= dt
+	if st.BlinkRem > 0 {
+		st.BlinkRem -= dt
+		if st.BlinkRem > 1e-9 {
+			return true
+		}
+		st.BlinkRem = 0
+		e.invincible = st.BlinkInvincible
+		if !st.BlinkUntargetable {
+			e.targetFree &^= tfUntargetable
+		}
+		e.spec.Immunities = st.BlinkImmunities
+		for e.legIndex < len(e.spec.Legs) {
+			leg := e.spec.Legs[e.legIndex]
+			if leg.Kind != "walk" {
+				e.nextLeg()
+				continue
+			}
+			dist := 0.0
+			for i := 1; i < len(leg.Points); i++ {
+				a, b := leg.Points[i-1], leg.Points[i]
+				dist += math.Hypot(b[0]-a[0], b[1]-a[1])
+				if dist <= e.legU+1e-9 {
+					continue
+				}
+				if st.BlinkStop < len(cs.SingerStops) && victoriaDistCell(b, cs.SingerStops[st.BlinkStop]) > 1e-6 && i < len(leg.Points)-1 {
+					continue
+				}
+				e.progress += dist - e.legU
+				e.position, e.legU = b, dist
+				st.BlinkStop++
+				if i == len(leg.Points)-1 || (leg.Length > 0 && dist >= leg.Length-1e-9) {
+					e.nextLeg()
+				}
+				return true
+			}
+			e.nextLeg()
+		}
+		return true
+	}
+	if st.BlinkCD > 1e-9 || e.legIndex >= len(e.spec.Legs) || e.spec.Legs[e.legIndex].Kind == "static" {
+		return false
+	}
+	st.BlinkCD += st.BlinkPeriod
+	st.BlinkRem = 2.42
+	st.BlinkInvincible, st.BlinkUntargetable = e.invincible, e.targetFree&tfUntargetable != 0
+	st.BlinkImmunities = e.spec.Immunities
+	e.spec.Immunities = make(map[string]bool, len(st.BlinkImmunities)+1)
+	for k, v := range st.BlinkImmunities {
+		e.spec.Immunities[k] = v
+	}
+	e.spec.Immunities["unbalancedImmune"] = true
+	e.invincible = true
+	e.targetFree |= tfUntargetable
+	releaseEnemyBlock(e)
+	return true
+}
+
 func (cs *mainReunionCtxState) tickSmephi(ctx *simCtx, e *enemy, st *mainReunionEnemyState, ops []*operator, enemies []*enemy, dt, t float64) {
 	// 1. 毒粉结算（最多 5 层，每层 30s，每秒每层 50 / Lv1 80 真实伤害）
 	if len(st.PoisonStacks) > 0 {
@@ -1703,6 +1808,9 @@ func (cs *mainReunionCtxState) tickSmephi(ctx *simCtx, e *enemy, st *mainReunion
 		}
 	}
 
+	if cs.tickSingerBlink(e, st, dt) {
+		return
+	}
 	// 4. 治疗技能 (cd=10 / init=0)
 	st.HealTimer -= dt
 	if st.HealTimer <= 0 {
@@ -1978,19 +2086,8 @@ func (cs *mainReunionCtxState) tickFrstar2(ctx *simCtx, e *enemy, st *mainReunio
 
 	// 6-17 特殊体 (enemy_1510_frstar2_s)：每秒流失 2000 HP
 	if st.IsFrostNovaS {
-		e.hp -= 2000.0 * dt
-		if e.hp <= 0 {
-			if st.Phase == 1 {
-				st.Reborning = true
-				st.RebornRem = 10.0
-				st.PendingNext = 2
-				e.hp = 1
-				e.invincible = true
-				e.spec.Unblockable = true
-				releaseEnemyBlock(e)
-				mrEmitEvent(ctx, t, "main_reunion_frstar2_reborn", e.spec.Name)
-				return
-			}
+		e.hp -= st.BloodDamage * dt
+		if e.hp <= 1e-9 {
 			e.hp = 0
 			e.deathTime = t
 			releaseEnemyBlock(e)
@@ -1998,10 +2095,15 @@ func (cs *mainReunionCtxState) tickFrstar2(ctx *simCtx, e *enemy, st *mainReunio
 		}
 	}
 
-	// IceBurst (cd=10.5/init=10.5, P1 r=2.0 / P2 r=3.3)
+	// Preserve the original non-S frame boundary.
+	tolerance := 0.0
+	if st.IsFrostNovaS {
+		tolerance = 1e-9
+	}
+	// IceBurst (P1 r=2.0 / P2 r=3.3)
 	st.IceBurstTimer -= dt
-	if st.IceBurstTimer <= 0 {
-		st.IceBurstTimer += 10.5
+	if st.IceBurstTimer <= tolerance {
+		st.IceBurstTimer += st.IceBurstCD
 		r := 2.0
 		if st.Phase >= 2 {
 			r = 3.3
@@ -2024,12 +2126,12 @@ func (cs *mainReunionCtxState) tickFrstar2(ctx *simCtx, e *enemy, st *mainReunio
 		mrEmitEvent(ctx, t, "main_reunion_ice_burst", e.spec.Name)
 	}
 
-	// IceShield (cd=35/init=35)：封锁半径 2.0 内 2/3 个可部署地块并直接击倒其上干员
+	// IceShield：封锁半径 2.0 内 2/3 个可部署地块并直接击倒其上干员
 	st.IceShieldTimer -= dt
-	if st.IceShieldTimer <= 0 {
-		st.IceShieldTimer += 35.0
+	if st.IceShieldTimer <= tolerance {
+		st.IceShieldTimer += st.IceShieldCD
 		sealCnt := 2
-		if st.Phase >= 2 {
+		if st.IsFrostNovaS || st.Phase >= 2 {
 			sealCnt = 3
 		}
 		cs.sealTilesAround(ctx, e.position, 2.0, sealCnt, ops, t, e.spec.Name)

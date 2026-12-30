@@ -4244,6 +4244,7 @@ func operatorsAttackMode(ops []*operator, enemies []*enemy, dt, t float64, spec 
 		if op.skillActive && op.spec.CharID == sariaID {
 			interval = sariaInterval(op, interval)
 		}
+		interval = victoriaRayInterval(op, interval)
 		if frameMode && !op.skillActive {
 			interval = timing.AttackInterval(interval)
 		} else if op.skillActive {
