@@ -637,7 +637,7 @@ func act56WitchAuraRadius(phase int) float64 {
 }
 
 // act56FilterDamage 处理 act56side 敌人的受击减伤、屏障吸收与受击触发（DropShell / hurt_stack）。
-func act56FilterDamage(e *enemy, amount float64, src *operator) float64 {
+func act56FilterDamage(e *enemy, amount float64, dmgType string, src *operator) float64 {
 	if e == nil || amount <= 0 {
 		return amount
 	}
@@ -649,34 +649,36 @@ func act56FilterDamage(e *enemy, amount float64, src *operator) float64 {
 		return 0
 	}
 	// 1. 邪恶巫婆光环的外部减伤（自身及光环内敌人对光环外伤害减免，随巫婆移速提高，上限 0.9）
-	if st.witchInAuraTimer > 0 && st.witchInAuraOuterDR > 0 && src != nil {
-		// 判断来源是否在光环内（若未在光环内则吃减伤）
-		dr := math.Min(0.9, math.Max(0, st.witchInAuraOuterDR))
-		amount *= (1.0 - dr)
-	}
-	// 2. dctles 正面减伤（默认 80%）
-	if st.kind == act56EnemyDctles {
-		if src != nil && e.blockedBy == src {
-			dr := st.lesDR
-			if dr <= 0 {
-				dr = 0.8
+	if isPhysOrArtsDamage(dmgType) {
+		if st.witchInAuraTimer > 0 && st.witchInAuraOuterDR > 0 && src != nil {
+			// 判断来源是否在光环内（若未在光环内则吃减伤）
+			dr := math.Min(0.9, math.Max(0, st.witchInAuraOuterDR))
+			amount *= (1.0 - dr)
+		}
+		// 2. dctles 正面减伤（默认 80%）
+		if st.kind == act56EnemyDctles {
+			if src != nil && e.blockedBy == src {
+				dr := st.lesDR
+				if dr <= 0 {
+					dr = 0.8
+				}
+				amount *= (1.0 - math.Min(1.0, dr))
 			}
-			amount *= (1.0 - math.Min(1.0, dr))
 		}
-	}
-	// 3. dctpmg 引导召唤期间减伤（默认 50%，EX-7 FOUR_STAR 经 enemy_skill_blackb_mul 提升至 90%）
-	if st.kind == act56EnemyDctpmg && st.pmgChannelLeft > 0 {
-		dr := math.Min(1.0, math.Max(0.0, st.pmgDamageResistance))
-		amount *= (1.0 - dr)
-	}
-	// 4. 屏障吸收
-	if st.barrierHP > 0 {
-		if st.barrierHP >= amount {
-			st.barrierHP -= amount
-			return 0
+		// 3. dctpmg 引导召唤期间减伤（默认 50%，EX-7 FOUR_STAR 经 enemy_skill_blackb_mul 提升至 90%）
+		if st.kind == act56EnemyDctpmg && st.pmgChannelLeft > 0 {
+			dr := math.Min(1.0, math.Max(0.0, st.pmgDamageResistance))
+			amount *= (1.0 - dr)
 		}
-		amount -= st.barrierHP
-		st.barrierHP = 0
+		// 4. 屏障吸收
+		if st.barrierHP > 0 {
+			if st.barrierHP >= amount {
+				st.barrierHP -= amount
+				return 0
+			}
+			amount -= st.barrierHP
+			st.barrierHP = 0
+		}
 	}
 	// 5. dctles 受击叠层 (cap 10)
 	if st.kind == act56EnemyDctles {

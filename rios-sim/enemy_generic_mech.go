@@ -201,7 +201,7 @@ func (genericEnemyMechBattleHook) FilterEnemyDamageTyped(e *enemy, amount float6
 	if e == nil || amount <= 0 || e.spec.DmgResRatio <= 0 {
 		return amount
 	}
-	if dmgType == "PHYSICAL" || dmgType == "MAGIC" {
+	if isPhysOrArtsDamage(dmgType) {
 		scale := math.Max(0.0, 1.0-e.spec.DmgResRatio)
 		return amount * scale
 	}

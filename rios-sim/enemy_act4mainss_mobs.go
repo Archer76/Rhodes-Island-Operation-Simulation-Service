@@ -834,7 +834,7 @@ func (act4MainMobsBattleHook) FilterEnemyDamageTyped(e *enemy, amount float64, d
 		return amount
 	}
 	// 【战争护盾】：仅作用于物理/法术伤害（真伤直接穿透不破盾）
-	if strings.EqualFold(dmgType, "PHYSICAL") || strings.EqualFold(dmgType, "MAGIC") {
+	if isPhysOrArtsDamage(strings.ToUpper(dmgType)) {
 		if amount < act4MainMuwizShieldMaxDmg {
 			return 0
 		}

@@ -26,7 +26,7 @@ func applyEnemyFragile(e *enemy, amount float64, src *operator) float64 {
 
 // applyEnemyMagicFragile 对法术伤害结算【法术脆弱】。
 func applyEnemyMagicFragile(e *enemy, dmgType string, dmg float64) float64 {
-	if e == nil || dmgType != "MAGIC" || !e.magicFragile.Active() {
+	if e == nil || canonicalDamageType(dmgType) != "MAGIC" || !e.magicFragile.Active() {
 		return dmg
 	}
 	return e.magicFragile.Apply(dmg)

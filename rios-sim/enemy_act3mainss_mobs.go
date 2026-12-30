@@ -719,7 +719,7 @@ func (act3MainMobsBattleHook) FilterEnemyDamageTyped(e *enemy, amount float64, d
 	switch {
 	case isAct3MainMobUashld(id):
 		// 受<指挥官指令>影响时，物理与法术伤害 -40%
-		if !strings.EqualFold(dmgType, "TRUE") && act3MainHasCommanderOrder(e.sim) {
+		if isPhysOrArtsDamage(strings.ToUpper(dmgType)) && act3MainHasCommanderOrder(e.sim) {
 			return amount * 0.60
 		}
 
@@ -737,14 +737,14 @@ func (act3MainMobsBattleHook) FilterEnemyDamageTyped(e *enemy, amount float64, d
 					return amount
 				}
 			}
-			if !strings.EqualFold(dmgType, "TRUE") {
+			if isPhysOrArtsDamage(strings.ToUpper(dmgType)) {
 				return amount * 0.50
 			}
 		}
 
 	case isAct3MainMobRkmbst(id):
 		// 异质裂兽特殊屏障存在期间：物/法伤 -50%
-		if st.HasSpecialShield && !strings.EqualFold(dmgType, "TRUE") {
+		if st.HasSpecialShield && isPhysOrArtsDamage(strings.ToUpper(dmgType)) {
 			return amount * 0.50
 		}
 	}

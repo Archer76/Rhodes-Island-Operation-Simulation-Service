@@ -404,7 +404,7 @@ func (act3MainBattleHook) FilterEnemyDamageTyped(e *enemy, amount float64, dmgTy
 			return 0
 		}
 		// 狂暴物法减伤：P1 50%，P2 狂暴期内 60%
-		if !strings.EqualFold(dmgType, "TRUE") {
+		if isPhysOrArtsDamage(strings.ToUpper(dmgType)) {
 			if st.Phase == 1 {
 				amount *= 0.50
 			} else if st.Phase == 2 && st.FrenzyRem > 0 {
@@ -427,31 +427,42 @@ func (act3MainBattleHook) FilterEnemyDamageTyped(e *enemy, amount float64, dmgTy
 		if st.Reborning {
 			return 0
 		}
-		// P1->P2 转阶段：1.8s 无敌重生 + 处决在场干员（再部署冷却 -80%）
-		if st.Phase == 1 && amount >= e.hp {
-			st.Phase = 2
-			st.Reborning = true
-			st.RebornRem = 1.8
-			e.hp = 1
-			e.invincible = true
-			releaseEnemyBlock(e)
-			if e.sim != nil && e.sim.ops != nil {
-				cs, hasCs := getCtxActState[act3MainCtxState](e.sim, act3MainID)
-				for _, u := range *e.sim.ops {
-					if u == nil || !u.alive() {
-						continue
-					}
-					if hasCs {
-						if _, exists := cs.SavedRedeploy[u.spec.CharID]; !exists {
-							cs.SavedRedeploy[u.spec.CharID] = u.spec.RedeployTime
-						}
-						u.spec.RedeployTime = cs.SavedRedeploy[u.spec.CharID] * 0.20
-					}
-					u.takeWithMeta(u.hp+999999, "TRUE", nil, 0)
+	}
+	return amount
+}
+
+func (act3MainBattleHook) FilterEnemyDamage(e *enemy, amount float64, src *operator) float64 {
+	if e == nil || amount <= 0 || amount < e.hp {
+		return amount
+	}
+	st, ok := getEnemyActState[act3MainEnemyState](e, act3MainID)
+	if !ok || st.Kind != "folchr" {
+		return amount
+	}
+	// P1->P2 转阶段：1.8s 无敌重生 + 处决在场干员（再部署冷却 -80%）
+	if st.Phase == 1 {
+		st.Phase = 2
+		st.Reborning = true
+		st.RebornRem = 1.8
+		e.hp = 1
+		e.invincible = true
+		releaseEnemyBlock(e)
+		if e.sim != nil && e.sim.ops != nil {
+			cs, hasCs := getCtxActState[act3MainCtxState](e.sim, act3MainID)
+			for _, u := range *e.sim.ops {
+				if u == nil || !u.alive() {
+					continue
 				}
+				if hasCs {
+					if _, exists := cs.SavedRedeploy[u.spec.CharID]; !exists {
+						cs.SavedRedeploy[u.spec.CharID] = u.spec.RedeployTime
+					}
+					u.spec.RedeployTime = cs.SavedRedeploy[u.spec.CharID] * 0.20
+				}
+				u.takeWithMeta(u.hp+999999, "TRUE", nil, 0)
 			}
-			return 0
 		}
+		return 0
 	}
 	return amount
 }

@@ -488,7 +488,7 @@ func TestAct55EnemiesAndDoubleBossMechanics(t *testing.T) {
 		_ = mset.Start(ctx)
 
 		// 1. 殆因 in field -> Boss takes 30% damage
-		if dmg := act55FilterDamage(blk2, 1000, opInKingdom); math.Abs(dmg-300) > 1e-6 {
+		if dmg := act55FilterDamage(blk2, 1000, "", opInKingdom); math.Abs(dmg-300) > 1e-6 {
 			t.Fatalf("expected 30%% damage (300) while 殆因 alive, got %.1f", dmg)
 		}
 		// 2. Holy Stupid spawns 2 kingdoms -> opInKingdom gets -70 ASPD

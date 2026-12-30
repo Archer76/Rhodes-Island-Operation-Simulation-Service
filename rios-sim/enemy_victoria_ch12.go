@@ -1006,8 +1006,9 @@ func (victoriaCh12BattleHook) TickEnemies(ctx *simCtx, dt, t float64) {
 const wdslmID = "enemy_1542_wdslm"
 
 type wdslmConfig struct {
-	Fixed float64
-	Hard  *wdslmBranch
+	SyncSummonCooldown float64
+	Fixed              float64
+	Hard               *wdslmBranch
 }
 type wdslmBranch struct {
 	Threshold float64
@@ -1037,6 +1038,9 @@ func buildWdslmConfig(st *Stage, ref victoriaRef, refs []victoriaRef, lib *Enemy
 	cfg := &wdslmConfig{}
 	for _, s := range append(skills, ref.OverwrittenData.Skills...) {
 		if s.PrefabKey == "syncAttackWithSummon" {
+			if s.Cooldown > 0 {
+				cfg.SyncSummonCooldown = s.Cooldown
+			}
 			for _, v := range s.Blackboard {
 				if v.Key != "fixedValueDamage" || v.ValueStr != "" {
 					return nil, fmt.Errorf("wdslm: invalid syncAttackWithSummon %s", v.Key)

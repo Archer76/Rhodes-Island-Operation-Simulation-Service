@@ -5769,7 +5769,7 @@ func resolveEnemyAttackHits(
 
 		// 赤刃明霄陈第二天赋/技2闪避判定
 		if op.spec.CharID == chen3CharID && op.chen3State != nil {
-			isPhysOrMagic := (dmgType == "PHYSICAL" || dmgType == "MAGIC")
+			isPhysOrMagic := isTypedPhysOrArtsDamage(dmgType)
 			if op.chen3State.CheckAndConsumeDodgeWithRNG(isPhysOrMagic, op.ensureProbRNG()) {
 				if verdict != nil {
 					verdict.Events = append(verdict.Events, Event{
@@ -5781,7 +5781,7 @@ func resolveEnemyAttackHits(
 		}
 
 		// 通用插件干员敌人命中率削减钩子（如旅骨天赋「潜水作业」）
-		if e != nil && (dmgType == "PHYSICAL" || dmgType == "MAGIC") {
+		if e != nil && isTypedPhysOrArtsDamage(dmgType) {
 			hitRateDelta := 0.0
 			var hitRateProvider *operator
 			for _, other := range ops {
@@ -6373,6 +6373,24 @@ func (e *enemy) takeWithFlags(amount float64, src *operator, ignoresSleep bool) 
 	return e.takeTyped(amount, "", src, ignoresSleep)
 }
 
+// Untyped legacy enemy hits participate in physical/Arts mitigation.
+// They have no specific affinity and must not count as either hit type.
+func isPhysOrArtsDamage(dmgType string) bool {
+	return dmgType == "" || isTypedPhysOrArtsDamage(dmgType)
+}
+
+// Operator hit triggers require an explicit damage type.
+func isTypedPhysOrArtsDamage(dmgType string) bool {
+	return dmgType == "PHYSICAL" || canonicalDamageType(dmgType) == "MAGIC"
+}
+
+func canonicalDamageType(dmgType string) string {
+	if dmgType == "ARTS" {
+		return "MAGIC"
+	}
+	return dmgType
+}
+
 func (e *enemy) takeTyped(amount float64, dmgType string, src *operator, ignoresSleep bool) float64 {
 	// Enemy and map damage has no operator source and still applies.
 	if src != nil && e.civilian {
@@ -6409,12 +6427,13 @@ func (e *enemy) takeTyped(amount float64, dmgType string, src *operator, ignores
 		}
 	}
 	amount = applyEnemyFragile(e, amount, src)
-	amount = act56FilterDamage(e, amount, src)
-	amount = act55FilterDamage(e, amount, src)
+	dmgType = canonicalDamageType(dmgType)
+	amount = act56FilterDamage(e, amount, dmgType, src)
+	amount = act55FilterDamage(e, amount, dmgType, src)
+	// Finish typed mitigation and redirects before any phase changes.
+	amount = dispatchActivityFilterEnemyDamageTyped(e, amount, dmgType, src)
 	amount = dispatchActivityFilterEnemyDamage(e, amount, src)
-	if len(registeredActivityBattleHooks) > 0 {
-		amount = dispatchActivityFilterEnemyDamageTyped(e, amount, dmgType, src)
-	}
+	amount = act55InterceptLethal(e, amount)
 	dealt := math.Min(e.hp, math.Max(0, amount))
 	if dealt > 0 && dealt == e.hp && (e.juWound != nil || src != nil && src.spec.CharID == juCharID) {
 		dealt = juLethal(e, src, dealt)
@@ -6874,10 +6893,11 @@ func (o *operator) rollTalentDodge(dmgType string) bool {
 
 func (o *operator) takeWithMeta(amount float64, dmgType string, srcOp *operator, fromSkillSlot int) float64 {
 	// Typed enemy skills can have no individual attacker (e.g. pollution).
-	return o.takeHit(amount, dmgType, srcOp, fromSkillSlot, nil, srcOp == nil && (dmgType == "MAGIC" || dmgType == "ARTS" || dmgType == "PHYSICAL" || dmgType == "TRUE"))
+	return o.takeHit(amount, dmgType, srcOp, fromSkillSlot, nil, srcOp == nil && (isTypedPhysOrArtsDamage(dmgType) || dmgType == "TRUE"))
 }
 
 func (o *operator) takeHit(amount float64, dmgType string, srcOp *operator, fromSkillSlot int, attacker *enemy, hostile bool) float64 {
+	dmgType = canonicalDamageType(dmgType)
 	if o.dozeTimer > 0 {
 		return 0
 	}
@@ -6901,10 +6921,10 @@ func (o *operator) takeHit(amount float64, dmgType string, srcOp *operator, from
 	// `ShuRuntimeConfig.Unresolved`，只有行为证据能定死）。
 	pProtect := o.sownProtect()
 	bubbles, bubble := harukaSelfBubble(o)
-	if bubble != nil && (dmgType == "MAGIC" || dmgType == "ARTS" || dmgType == "PHYSICAL") {
+	if bubble != nil && isTypedPhysOrArtsDamage(dmgType) {
 		pProtect = max(pProtect, bubbles.effectiveShelter(o))
 	}
-	if o.sim != nil && o.sim.hasFlwr2 && (dmgType == "MAGIC" || dmgType == "PHYSICAL") {
+	if o.sim != nil && o.sim.hasFlwr2 && isTypedPhysOrArtsDamage(dmgType) {
 		pProtect = max(pProtect, flwr2Protection(o))
 	}
 	if p := pProtect; p > 0 {
@@ -6979,7 +6999,7 @@ func (o *operator) takeHit(amount float64, dmgType string, srcOp *operator, from
 	if im, ok := operatorHandlerFor(o.spec.CharID).(IncomingDamageModifier); ok {
 		amount = math.Max(0, im.ModifyIncomingDamage(o, amount))
 	}
-	if o.spec.CharID != gladyCharID && o.sim != nil && o.sim.ops != nil && isAbyssalHunter(o) && (dmgType == "MAGIC" || dmgType == "PHYSICAL") {
+	if o.spec.CharID != gladyCharID && o.sim != nil && o.sim.ops != nil && isAbyssalHunter(o) && isTypedPhysOrArtsDamage(dmgType) {
 		for _, ally := range *o.sim.ops {
 			if ally != nil && ally.spec.CharID == gladyCharID && ally.alive() {
 				amount = (gladyHandler{}).ModifyIncomingDamageTyped(ally, amount, dmgType, nil, 0, nil)

@@ -1317,39 +1317,12 @@ func (mainVictoriaBattleHook) FilterEnemyDamage(e *enemy, amount float64, src *o
 		return amount
 	}
 
-	// Ch 13 blord_2 HpAura: r=1.7 内其他敌人获得 90% 减伤
-	if cs.Cfg.Chapter == 13 && e.sim.enemies != nil {
-		for _, other := range *e.sim.enemies {
-			if other == nil || other == e || !other.alive() {
-				continue
-			}
-			if ost, ok := getEnemyActState[victoriaEnemyState](other, mainVictoriaID); ok && ost.Kind == "blord" && ost.IsP2 && ost.HpAuraDisabledRem <= 0 {
-				if victoriaDist(e.position, other.position) <= 1.7 {
-					amount *= 0.10
-					break
-				}
-			}
-		}
-	}
-
 	st, ok := getEnemyActState[victoriaEnemyState](e, mainVictoriaID)
 	if !ok {
 		return amount
 	}
 	if st.Reborn || st.BloodFountainOn || st.HeroBombing {
 		return 0
-	}
-
-	// Ch 11 stmkgt Boost 30% DR
-	if st.Kind == "stmkgt" && (st.BoostActive || st.BoostPermanent) {
-		resistance := 0.30
-		if k := st.Knight; k != nil {
-			resistance = k.cfg.BoostResistance
-			if st.BoostPermanent {
-				resistance = k.cfg.RebornResistance
-			}
-		}
-		amount *= 1 - resistance
 	}
 
 	// 致命伤害拦截（转阶段 / 血泉）
@@ -1468,12 +1441,42 @@ func (mainVictoriaBattleHook) FilterEnemyDamageTyped(e *enemy, amount float64, d
 	if e == nil || e.sim == nil || amount <= 0 {
 		return amount
 	}
+	cs, hasCtx := getCtxActState[victoriaCtxState](e.sim, mainVictoriaID)
+	// Ch 13 blord_2 HpAura: r=1.7 内其他敌人获得 90% 减伤
+	if hasCtx && cs.Cfg.Enabled && cs.Cfg.Chapter == 13 && e.sim.enemies != nil {
+		for _, other := range *e.sim.enemies {
+			if other == nil || other == e || !other.alive() {
+				continue
+			}
+			if ost, ok := getEnemyActState[victoriaEnemyState](other, mainVictoriaID); ok && ost.Kind == "blord" && ost.IsP2 && ost.HpAuraDisabledRem <= 0 {
+				if victoriaDist(e.position, other.position) <= 1.7 {
+					amount *= 0.10
+					break
+				}
+			}
+		}
+	}
+
 	st, ok := getEnemyActState[victoriaEnemyState](e, mainVictoriaID)
 	if !ok {
 		return amount
 	}
-	isPhysOrArts := dmgType == "PHYSICAL" || dmgType == "ARTS" || dmgType == ""
-	if !isPhysOrArts {
+	if st.Reborn || st.BloodFountainOn || st.HeroBombing {
+		return 0
+	}
+	// Ch 11 stmkgt Boost 30% DR
+	if st.Kind == "stmkgt" && (st.BoostActive || st.BoostPermanent) {
+		resistance := 0.30
+		if k := st.Knight; k != nil {
+			resistance = k.cfg.BoostResistance
+			if st.BoostPermanent {
+				resistance = k.cfg.RebornResistance
+			}
+		}
+		amount *= 1 - resistance
+	}
+
+	if !isPhysOrArtsDamage(dmgType) {
 		return amount
 	}
 
@@ -1486,7 +1489,7 @@ func (mainVictoriaBattleHook) FilterEnemyDamageTyped(e *enemy, amount float64, d
 			amount *= (1.0 - dr)
 		}
 	case "manfri":
-		// Shield: 80% 物理与法术闪避（被城防副炮命中后关闭 30s）
+		// Shield: 80% 物理与法术闪避（被城防副炮命中后关闭 30s by default）
 		if st.DodgeDisabled <= 0 {
 			st.DodgeSeq++
 			// 确定性 80% 闪避周期（每 5 次命中 1 次、闪避 4 次）
@@ -1498,7 +1501,7 @@ func (mainVictoriaBattleHook) FilterEnemyDamageTyped(e *enemy, amount float64, d
 		// StoneSkin: 60% (Lv1 65%) 物理/法术减伤
 		if st.StoneSkin {
 			dr := 0.60
-			if cs, ok := getCtxActState[victoriaCtxState](e.sim, mainVictoriaID); ok && cs.Cfg.HardMode {
+			if hasCtx && cs.Cfg.HardMode {
 				dr = 0.65
 			}
 			amount *= (1.0 - dr)
@@ -1759,7 +1762,10 @@ func (mainVictoriaBattleHook) TickEnemies(ctx *simCtx, dt, t float64) {
 					for _, e := range *ctx.enemies {
 						if e != nil && e.alive() && victoriaDist(e.position, center) <= splashR {
 							if est, ok := getEnemyActState[victoriaEnemyState](e, mainVictoriaID); ok && est.Kind == "manfri" {
-								est.DodgeDisabled = 30.0
+								est.DodgeDisabled = e.spec.ManfredDisableDuration
+								if est.DodgeDisabled <= 0 {
+									est.DodgeDisabled = 30
+								}
 								e.applyStun(8.0)
 								if ctx.verdict != nil {
 									ctx.verdict.Events = append(ctx.verdict.Events, Event{T: t, Kind: "manfri_gunctrl_break", Who: e.spec.Name})
@@ -2016,11 +2022,14 @@ func tickVictoriaWdslm(ctx *simCtx, cs *victoriaCtxState, e *enemy, st *victoria
 		}
 	}
 
-	// P2 syncAttackWithSummon (cd=50/init=0): 375 法术 AoE + 十字
+	// P2 syncAttackWithSummon (base cd=50/init=0): 375 法术 AoE + 十字
 	if st.Phase == 2 && !st.IsWdslmFragment {
 		st.SyncSummonAtkCD -= dt
 		if st.SyncSummonAtkCD <= 0 {
-			st.SyncSummonAtkCD = 50.0
+			st.SyncSummonAtkCD = 50
+			if c := cs.Cfg.Wdslm; c != nil && c.SyncSummonCooldown > 0 {
+				st.SyncSummonAtkCD = c.SyncSummonCooldown
+			}
 			if target := victoriaPickTargetOp(ctx, e, 0, false, t); target != nil && ctx.ops != nil {
 				for _, op := range *ctx.ops {
 					if op != nil && op.alive() && victoriaSameOrCross(op.cell, target.cell) {

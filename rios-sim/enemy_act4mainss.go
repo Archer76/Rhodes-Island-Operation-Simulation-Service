@@ -283,7 +283,7 @@ func (act4MainBattleHook) FilterEnemyDamageTyped(e *enemy, amount float64, dmgTy
 	}
 
 	// 防火墙：物法伤害 90% 减伤（真实伤害穿透；开启缺口时减伤归零）
-	if st.HasFirewall && !strings.EqualFold(dmgType, "TRUE") {
+	if st.HasFirewall && isPhysOrArtsDamage(strings.ToUpper(dmgType)) {
 		breached := st.FirewallBreachRem > 0 || (hasCs && cs.FirewallBreachRem > 0)
 		if !breached {
 			dr := 0.9
@@ -294,8 +294,19 @@ func (act4MainBattleHook) FilterEnemyDamageTyped(e *enemy, amount float64, dmgTy
 		}
 	}
 
+	return amount
+}
+
+func (act4MainBattleHook) FilterEnemyDamage(e *enemy, amount float64, src *operator) float64 {
+	if e == nil || amount <= 0 || amount < e.hp {
+		return amount
+	}
+	st, ok := getEnemyActState[act4MainEnemyState](e, act4MainID)
+	if !ok {
+		return amount
+	}
 	// AMa-10异构体 双子假死判定
-	if st.Kind == "mutwin" && amount >= e.hp && e.sim != nil && e.sim.enemies != nil {
+	if st.Kind == "mutwin" && e.sim != nil && e.sim.enemies != nil {
 		var other *enemy
 		var otherSt *act4MainEnemyState
 		for _, cand := range *e.sim.enemies {
@@ -329,7 +340,6 @@ func (act4MainBattleHook) FilterEnemyDamageTyped(e *enemy, amount float64, dmgTy
 			return 0
 		}
 	}
-
 	return amount
 }
 

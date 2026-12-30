@@ -821,7 +821,7 @@ func (act2MainMobsBattleHook) FilterEnemyDamageTyped(e *enemy, amount float64, d
 		if st.Form == mpplaiFormOriginal {
 			// 原始形态：取消伤害并记录物理/法术受击次数
 			if !st.Morphing {
-				switch dmgType {
+				switch canonicalDamageType(dmgType) {
 				case "PHYSICAL":
 					st.PhyHitCount++
 					if st.PhyHitCount >= 4 {

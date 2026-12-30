@@ -353,7 +353,7 @@ func (pedroHandler) PerformAttack(op *operator, _ []*operator, enemies []*enemy,
 // OnEnemyDamaged 兑现 S1「标记射击」的触发型效果：
 // 持有标记的敌人受到任意来源的法术伤害（dealt > 0）时，消耗标记并额外受到相当于佩德洛 S1DebuffAtkScale 攻击力的法术伤害。
 func (pedroHandler) OnEnemyDamaged(listener *operator, e *enemy, dealt float64, dmgType string, _ *operator, t float64, verdict *Verdict) {
-	if listener == nil || !listener.alive() || e == nil || dealt <= 0 || dmgType != "MAGIC" {
+	if listener == nil || !listener.alive() || e == nil || dealt <= 0 || canonicalDamageType(dmgType) != "MAGIC" {
 		return
 	}
 	rt, ok := getOperatorState[pedroRuntime](listener)

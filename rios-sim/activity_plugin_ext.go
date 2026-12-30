@@ -102,6 +102,7 @@ type ActivityEnemyAttackHitHook interface {
 	OnEnemyAttackHit(e *enemy, op *operator, ops []*operator, verdict *Verdict, t float64)
 }
 
+// Runs after typed filters. Apply any local modifiers before checking lethality.
 type ActivityEnemyDamageFilter interface {
 	ActivityBattleHook
 	FilterEnemyDamage(e *enemy, amount float64, src *operator) float64
@@ -119,6 +120,8 @@ type ActivityEnemyStatModifier interface {
 }
 
 // ActivityEnemyTypedDamageHook 提供按伤害类型的敌人受击前过滤与扣血后回调。
+// FilterEnemyDamageTyped resolves mitigation and redirects only. Other typed
+// hooks may still reduce or cancel this hit before FilterEnemyDamage runs.
 type ActivityEnemyTypedDamageHook interface {
 	ActivityBattleHook
 	FilterEnemyDamageTyped(e *enemy, amount float64, dmgType string, src *operator) float64

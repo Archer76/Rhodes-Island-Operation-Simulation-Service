@@ -1141,7 +1141,7 @@ func (mainReunionBattleHook) FilterEnemyDamage(e *enemy, amount float64, src *op
 		case mrBossPatrt:
 			if st.Phase == 1 {
 				st.Reborning = true
-				st.RebornRem = 60.0
+				st.RebornRem = patriotRebornDuration(e)
 				st.PendingNext = 2
 				st.ImmoTimer = 0.8
 				e.hp = 1
@@ -1877,8 +1877,15 @@ func (cs *mainReunionCtxState) tickBsnake(ctx *simCtx, e *enemy, st *mainReunion
 	}
 }
 
+func patriotRebornDuration(e *enemy) float64 {
+	if d := e.spec.PatriotRebornDuration; d > 0 {
+		return d
+	}
+	return 60
+}
+
 func (cs *mainReunionCtxState) tickPatriot(ctx *simCtx, e *enemy, st *mainReunionEnemyState, ops []*operator, dt, t float64) {
-	// 重生中（60s）与 P2 均每 0.8s 触发 Immo[Rage]
+	// 重生中与 P2 均每 0.8s 触发 Immo[Rage]
 	if st.Reborning || st.Phase >= 2 {
 		st.ImmoTimer -= dt
 		if st.ImmoTimer <= 0 {
@@ -1900,8 +1907,8 @@ func (cs *mainReunionCtxState) tickPatriot(ctx *simCtx, e *enemy, st *mainReunio
 	}
 
 	if st.Reborning {
-		// 60s 内逐步回满血
-		e.hp = math.Min(e.spec.HP, e.hp+e.spec.HP*(dt/60.0))
+		// 重生期间逐步回满血
+		e.hp = math.Min(e.spec.HP, e.hp+e.spec.HP*(dt/patriotRebornDuration(e)))
 		st.RebornRem -= dt
 		if st.RebornRem <= 0 {
 			st.Reborning = false

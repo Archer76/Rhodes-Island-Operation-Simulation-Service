@@ -340,6 +340,7 @@ func LoadStageFromPack(packPath string, stageID string, difficulty string, enemy
 			CountVisibility: &CountVisibility{Hidden: false, Camouflage: false},
 		}
 		if stats != nil {
+			sp.PatriotRebornDuration, sp.ManfredDisableDuration = bossTalentDurations(stats)
 			sp.IsFlying = stats.IsFlying
 			sp.AttackSpeed = stats.AttackSpeed
 			sp.TauntLevel = int(stats.TauntLevel)

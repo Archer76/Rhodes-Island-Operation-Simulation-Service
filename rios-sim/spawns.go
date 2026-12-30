@@ -356,6 +356,17 @@ func ViewFields() []string {
 
 // ---------------------------------------------------------------- 敌人视图
 
+// Only carry the relevant merged talent value across the spawn wire.
+func bossTalentDurations(es *EnemyStats) (patriot, manfred float64) {
+	switch es.EnemyID {
+	case mrBossPatrt:
+		patriot, _ = toFloat(es.TalentBlackboard["reborn.duration"])
+	case "enemy_1528_manfri":
+		manfred, _ = toFloat(es.TalentBlackboard["Shield.disable_duration"])
+	}
+	return
+}
+
 // enemyView 是 `enemy_view`（`frontend/enemy_view.py:46`）里**被真正读到**的
 // 那一半字段，外加 `_view` 挂在后面的 P3R 那几个。
 //
@@ -364,11 +375,12 @@ func ViewFields() []string {
 // 把两个函数的 `e.<attr>` / `mark.<attr>` 读取点全抽出来，逐条核对这份结构
 // 覆盖了它——权威哪天多读一个字段，判据会红，而不是这里静默给零值。
 type enemyView struct {
-	IntrinsicCountVisibility *IntrinsicCountVisibility
-	RawSources               []EnemyRawSource
-	Name                     string
-	EnemyID                  string
-	Level                    int
+	PatriotRebornDuration, ManfredDisableDuration float64
+	IntrinsicCountVisibility                      *IntrinsicCountVisibility
+	RawSources                                    []EnemyRawSource
+	Name                                          string
+	EnemyID                                       string
+	Level                                         int
 
 	MaxHP              float64
 	Atk                float64
@@ -470,6 +482,7 @@ type enemyView struct {
 func viewOf(es *EnemyStats, enemyID string, level int, legs []RouteLeg,
 	route [][2]float64, lib *EnemyLibrary, p3rArmed bool) *enemyView {
 	v := &enemyView{EnemyID: enemyID, Level: level, RawSources: cloneEnemySources(es.RawSources), IntrinsicCountVisibility: intrinsicCountSource(&EnemyStats{EnemyID: enemyID, Level: level, RawSources: es.RawSources})}
+	v.PatriotRebornDuration, v.ManfredDisableDuration = bossTalentDurations(es)
 	v.Name = es.Name
 	if v.Name == "" {
 		v.Name = lib.Name(enemyID)
@@ -691,6 +704,12 @@ func unitSpecOf(v *enemyView, t float64, reborn []map[string]any) map[string]any
 		"pm2_invincible":  v.Pm2Invincible,
 
 		"legs": legsSpec(v.Legs),
+	}
+	if v.PatriotRebornDuration > 0 {
+		out["patriot_reborn_duration"] = v.PatriotRebornDuration
+	}
+	if v.ManfredDisableDuration > 0 {
+		out["manfred_disable_duration"] = v.ManfredDisableDuration
 	}
 	if v.AttackSpeed != nil && *v.AttackSpeed != 100 {
 		out["attack_speed"] = *v.AttackSpeed

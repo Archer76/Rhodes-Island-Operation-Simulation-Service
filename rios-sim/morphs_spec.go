@@ -782,7 +782,7 @@ func (morphsHandler) ModifyIncomingDamageTyped(op *operator, amount float64, dmg
 		return amount
 	}
 	// S3 仅转移物理和法术伤害（不转移真实/元素/生命流失）
-	if dmgType != "PHYSICAL" && dmgType != "MAGIC" {
+	if !isTypedPhysOrArtsDamage(dmgType) {
 		return amount
 	}
 	// 选择生命值最低的卡尔顿（不检查所属；同血量优先仇恨值更高者）

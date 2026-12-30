@@ -406,7 +406,7 @@ func (act54BattleHook) FilterEnemyDamageTyped(e *enemy, amount float64, dmgType 
 	if st.BossRecovering {
 		return 0
 	}
-	slot := strings.ToUpper(dmgType)
+	slot := canonicalDamageType(strings.ToUpper(dmgType))
 	if slot == "PHYSICAL" || slot == "MAGIC" || slot == "ELEMENT" {
 		aff := st.effectiveAffinity(slot)
 		if aff == act54AffinityImmune || aff == act54AffinityReflect {
@@ -420,7 +420,7 @@ func (act54BattleHook) FilterEnemyDamageTyped(e *enemy, amount float64, dmgType 
 		}
 	}
 	// pppmag 25% 屏障吸收物/法伤害
-	if st.BarrierHP > 0 && (slot == "PHYSICAL" || slot == "MAGIC") {
+	if st.BarrierHP > 0 && isPhysOrArtsDamage(slot) {
 		if amount <= st.BarrierHP {
 			st.BarrierHP -= amount
 			return 0
@@ -428,8 +428,19 @@ func (act54BattleHook) FilterEnemyDamageTyped(e *enemy, amount float64, dmgType 
 		amount -= st.BarrierHP
 		st.BarrierHP = 0
 	}
+	return amount
+}
+
+func (act54BattleHook) FilterEnemyDamage(e *enemy, amount float64, src *operator) float64 {
+	if e == nil || amount <= 0 || amount < e.hp {
+		return amount
+	}
+	st, ok := getEnemyActState[act54EnemyState](e, act54ID)
+	if !ok {
+		return amount
+	}
 	// 首领首次致命伤拦截进入 10.33s 恢复模式
-	if st.IsBoss && !st.BossRebornDone && amount >= e.hp {
+	if st.IsBoss && !st.BossRebornDone {
 		st.BossRebornDone = true
 		st.BossRecovering = true
 		st.BossRecoverRem = 10.33
@@ -453,7 +464,7 @@ func (act54BattleHook) OnEnemyDamagedTyped(e *enemy, dealt float64, dmgType stri
 	if !ok || !st.HasP3R || act54WeakSuppressed(e, st) {
 		return
 	}
-	slot := strings.ToUpper(dmgType)
+	slot := canonicalDamageType(strings.ToUpper(dmgType))
 	if slot != "PHYSICAL" && slot != "MAGIC" {
 		return
 	}

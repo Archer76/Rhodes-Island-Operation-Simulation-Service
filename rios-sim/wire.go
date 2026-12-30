@@ -633,6 +633,8 @@ type RebornSummonSpec struct {
 // 「按 id 再查一次」就等于在 Go 侧重写一遍 `_build_enemy`，而它里面有关卡乘区、
 // 难度档位、召唤体默认档这些东西——多一处就会漂。
 type SpawnSpec struct {
+	PatriotRebornDuration    float64                   `json:"patriot_reborn_duration,omitempty"`
+	ManfredDisableDuration   float64                   `json:"manfred_disable_duration,omitempty"`
 	AfterSteamWave           bool                      `json:"after_steam_wave,omitempty"`
 	BlackSnakeWave           int                       `json:"black_snake_wave,omitempty"`
 	IntrinsicCountVisibility *IntrinsicCountVisibility `json:"intrinsic_count_visibility,omitempty"`

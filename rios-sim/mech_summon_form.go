@@ -1525,7 +1525,7 @@ func (f *MechFormState) ModifyIncomingDamage(amount float64, dmgType string) flo
 		return amount
 	}
 	// Dollkeeper resistance applies to PHYSICAL and MAGIC damage, not TRUE/ELEMENTAL.
-	if dmgType == "" || dmgType == "PHYSICAL" || dmgType == "MAGIC" {
+	if isPhysOrArtsDamage(dmgType) {
 		if dr >= 1 {
 			return 0
 		}

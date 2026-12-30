@@ -542,7 +542,7 @@ func (demetrHandler) OnEnemyAttackSegment(op *operator, _ *enemy, dmgType string
 	if !ok || !r.t2Enabled {
 		return rawDmg, false
 	}
-	if dmgType != "PHYSICAL" && dmgType != "MAGIC" && dmgType != "ARTS" {
+	if !isTypedPhysOrArtsDamage(dmgType) {
 		return rawDmg, false
 	}
 	p := r.t2DodgeProb(t)

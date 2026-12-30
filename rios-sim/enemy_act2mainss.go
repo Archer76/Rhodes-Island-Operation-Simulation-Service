@@ -391,21 +391,6 @@ func (act2MainBattleHook) FilterEnemyDamageTyped(e *enemy, amount float64, dmgTy
 		if st.Reborning {
 			return 0
 		}
-		if amount >= e.hp {
-			// PRTS 存活时进入至多 50s 重生
-			if prts, _ := act2MainFindEnemy(e.sim, "mpprts"); prts != nil {
-				st.Reborning = true
-				st.RebornRem = 50.0
-				st.Hovering = false
-				st.HoverRem = 0
-				e.spec.IsFlying = false
-				e.spec.Interval = st.BaseInterval
-				e.hp = 1
-				e.invincible = true
-				releaseEnemyBlock(e)
-				return 0
-			}
-		}
 	case "mpascl":
 		if !st.ShieldBroken {
 			if st.ShieldHP > amount {
@@ -420,6 +405,31 @@ func (act2MainBattleHook) FilterEnemyDamageTyped(e *enemy, amount float64, dmgTy
 		if e.spec.HP > 0 {
 			return e.spec.HP * 0.11
 		}
+	}
+	return amount
+}
+
+func (act2MainBattleHook) FilterEnemyDamage(e *enemy, amount float64, src *operator) float64 {
+	if e == nil || amount <= 0 || amount < e.hp {
+		return amount
+	}
+	st, ok := getEnemyActState[act2MainEnemyState](e, act2MainID)
+	if !ok || st.Kind != "mpprme" {
+		return amount
+	}
+
+	// PRTS 存活时进入至多 50s 重生
+	if prts, _ := act2MainFindEnemy(e.sim, "mpprts"); prts != nil {
+		st.Reborning = true
+		st.RebornRem = 50.0
+		st.Hovering = false
+		st.HoverRem = 0
+		e.spec.IsFlying = false
+		e.spec.Interval = st.BaseInterval
+		e.hp = 1
+		e.invincible = true
+		releaseEnemyBlock(e)
+		return 0
 	}
 	return amount
 }

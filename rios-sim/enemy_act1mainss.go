@@ -391,27 +391,36 @@ func (act1MainBattleHook) FilterEnemyDamageTyped(e *enemy, amount float64, dmgTy
 		if src != nil && act1MainRayCrossesDust(e, st, src) {
 			amount *= 0.10
 		}
-		// P1 -> P2 (10s reborn) / P2 -> P3 (5s reborn -> 13s invincible -> victory)
-		if amount >= e.hp {
-			if st.Phase == 1 {
-				st.Phase = 2
-				st.Reborning = true
-				st.RebornRem = 10.0
-				e.hp = 1
-				e.invincible = true
-				releaseEnemyBlock(e)
-				return 0
-			}
-			if st.Phase == 2 {
-				st.Phase = 3
-				st.Reborning = true
-				st.RebornRem = 5.0
-				e.hp = 1
-				e.invincible = true
-				releaseEnemyBlock(e)
-				return 0
-			}
-		}
+	}
+	return amount
+}
+
+func (act1MainBattleHook) FilterEnemyDamage(e *enemy, amount float64, src *operator) float64 {
+	if e == nil || amount <= 0 || amount < e.hp {
+		return amount
+	}
+	st, ok := getEnemyActState[act1MainEnemyState](e, act1MainID)
+	if !ok || st.Kind != "lrtsia" {
+		return amount
+	}
+	// P1 -> P2 (10s reborn) / P2 -> P3 (5s reborn -> 13s invincible -> victory)
+	if st.Phase == 1 {
+		st.Phase = 2
+		st.Reborning = true
+		st.RebornRem = 10.0
+		e.hp = 1
+		e.invincible = true
+		releaseEnemyBlock(e)
+		return 0
+	}
+	if st.Phase == 2 {
+		st.Phase = 3
+		st.Reborning = true
+		st.RebornRem = 5.0
+		e.hp = 1
+		e.invincible = true
+		releaseEnemyBlock(e)
+		return 0
 	}
 	return amount
 }
