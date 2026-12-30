@@ -2442,13 +2442,18 @@ func (pool *lnsBatch) addSeed(st *Stage, sd scoredState, baseCands, fallbackCand
 	gap := buildOpeningGapCandidates(st, sd, roles, leakIdx, roster, pool.maxOps)
 	queue(len(gap), gap)
 	queue(10, hiddenCrossings(st, sd, roles, altSkills, leakIdx, roster, pool.maxOps))
+	support := ""
+	if leakIdx != nil {
+		support = leakIdx.support
+	}
 	if sd.v != nil {
 		enc := buildEncounterFromVerdict(sd.v)
 		for _, b := range ResolveBossStrategies(enc) {
-			if b.Family != FamilyBarrageEscort {
-				continue
+			budget := max(q.finisher*2, 12)
+			if b.Family == FamilyBarrageEscort {
+				budget = 36
 			}
-			var barrageMoves []tacticalCandidate
+			var strategyMoves []tacticalCandidate
 			b.Strategy.Propose(SearchView{
 				Stage:       st,
 				Seed:        sd,
@@ -2458,13 +2463,14 @@ func (pool *lnsBatch) addSeed(st *Stage, sd scoredState, baseCands, fallbackCand
 				AllyPool:    allyPool,
 				Roster:      roster,
 				MaxOps:      pool.maxOps,
+				Support:     support,
 				Targets:     b.Targets,
-				Budget:      36,
+				Budget:      budget,
 			}, func(m Move) bool {
-				barrageMoves = append(barrageMoves, m.Candidate)
-				return len(barrageMoves) < 36
+				strategyMoves = append(strategyMoves, m.Candidate)
+				return len(strategyMoves) < budget
 			})
-			queue(36, barrageMoves)
+			queue(budget, strategyMoves)
 		}
 	}
 	queue(2, releaseEscorts(sd))
@@ -2481,10 +2487,6 @@ func (pool *lnsBatch) addSeed(st *Stage, sd scoredState, baseCands, fallbackCand
 	}
 	if sd.v != nil && len(sd.v.deviceCells) > 0 && starsOf(sd.v) < 3 {
 		queue(4, buildDeviceSkillCandidates(st, sd, 8))
-	}
-	support := ""
-	if leakIdx != nil {
-		support = leakIdx.support
 	}
 	if zeroLeakBossTimeout || (nearBossTimeout && sd.v.Leaks <= 1) {
 		queue(q.finisher*2, buildZeroLeakRemnantRedeployCandidates(st, sd, baseCands, roles, respawnByOp, roster, pool.maxOps, min(pool.limit, q.finisher*2), support))
@@ -2597,6 +2599,27 @@ func bossEliteSeeds(best scoredState, batch []scoredState, used map[string]bool)
 	bestSig := lnsSeedSignature(best)
 	picked := map[string]bool{bestSig: true}
 	bestFirstLeak := extractVerdictFacts(best.v).firstLeakTime
+	strategyProgress := func(v *Verdict) float64 {
+		if v == nil {
+			return 0
+		}
+		enc := buildEncounterFromVerdict(v)
+		bestP := 0.0
+		matched := false
+		for _, b := range ResolveBossStrategies(enc) {
+			pk := b.Strategy.Progress(Trace{Verdict: v}, b.Targets)
+			if pk.PrimaryProgress > 0 || pk.Bucket > 0 {
+				matched = true
+				if pk.PrimaryProgress > bestP {
+					bestP = pk.PrimaryProgress
+				}
+			}
+		}
+		if matched {
+			return bestP
+		}
+		return v.bossNetProgress()
+	}
 
 	var leakAlt, progAlt, cycleAlt scoredState
 	var bestProg float64
@@ -2619,16 +2642,16 @@ func bossEliteSeeds(best scoredState, batch []scoredState, used map[string]bool)
 				leakAlt, bestLeakCount, bestLeakFirst = sc, sc.v.Leaks, fl
 			}
 		}
-		// Lane 3: primary boss net-progress lane
+		// Lane 3: primary boss net-progress lane (consumes BossStrategy.Progress when matched)
 		if !(sc.v.Leaks > best.v.Leaks+1 && sc.key.bossProgressBucket <= best.key.bossProgressBucket) {
-			p := sc.v.bossNetProgress()
+			p := strategyProgress(sc.v)
 			if p > bestProg {
 				progAlt, bestProg = sc, p
 			}
 		}
 		// Lane 4: cycle-diversity lane (plan with timed retreat/redeploy cycle)
 		if sc.plan != nil && best.plan != nil && len(sc.plan.Retreats) > len(best.plan.Retreats) && sc.v.Leaks <= best.v.Leaks+1 {
-			if cycleAlt.v == nil || sc.v.bossNetProgress() > cycleAlt.v.bossNetProgress() {
+			if cycleAlt.v == nil || strategyProgress(sc.v) > strategyProgress(cycleAlt.v) {
 				cycleAlt = sc
 			}
 		}
@@ -3152,41 +3175,7 @@ func buildZeroLeakRemnantRedeployCandidates(
 		return nil
 	}
 	var out []tacticalCandidate
-	enc := buildEncounterFromVerdict(sd.v)
-	if bindings := ResolveBossStrategies(enc); len(bindings) > 0 {
-		sup := ""
-		if len(support) > 0 {
-			sup = support[0]
-		}
-		for _, b := range bindings {
-			if b.Family == FamilyBarrageEscort {
-				continue
-			}
-			rem := limit - len(out)
-			if rem <= 0 {
-				break
-			}
-			b.Strategy.Propose(SearchView{
-				Stage:       st,
-				Seed:        sd,
-				BaseCands:   baseCands,
-				Roles:       roles,
-				RespawnByOp: respawnByOp,
-				Roster:      roster,
-				MaxOps:      maxOps,
-				Support:     sup,
-				Targets:     b.Targets,
-				Budget:      min(rem, 6),
-			}, func(m Move) bool {
-				if len(out) >= limit {
-					return false
-				}
-				out = append(out, m.Candidate)
-				return len(out) < limit
-			})
-		}
-	}
-	if sd.v.Won || sd.v.Leaks > 1 || len(sd.v.CivilianLosses) > 0 || len(out) >= limit {
+	if sd.v.Won || sd.v.Leaks > 1 || len(sd.v.CivilianLosses) > 0 {
 		return out
 	}
 	facts := extractVerdictFacts(sd.v)

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"math"
 	"slices"
@@ -14,7 +15,6 @@ type FamilyID string
 
 const (
 	FamilyPRTSLinkedRebirth FamilyID = "prts_linked_rebirth"
-	FamilyCardSealAvoidance FamilyID = "card_seal_avoidance"
 	FamilyBarrageEscort     FamilyID = "barrage_escort"
 )
 
@@ -25,10 +25,8 @@ type Encounter struct {
 	HasLinkedRebirth  bool
 	HasOnHitCounter   bool
 	HasVulnWindows    bool
-	HasCardSeal       bool
 	HasScreenBarrage  bool
 	HasCivilianLosses bool
-	CardSeals         []CardSealWindow
 	BossTargets       map[int]EncounterTarget
 }
 
@@ -54,6 +52,7 @@ type Loadout struct {
 	Skill        int
 	BossCycleDmg float64
 	BossPenRatio float64
+	EffectiveDPH float64
 	Burst        bool
 	DeployCost   int
 	Respawn      float64
@@ -123,11 +122,6 @@ type Binding struct {
 
 var bossStrategyRegistry = []Registration{
 	{
-		Family: FamilyCardSealAvoidance,
-		Match:  matchCardSealAvoidance,
-		New:    newCardSealAvoidanceStrategy,
-	},
-	{
 		Family: FamilyBarrageEscort,
 		Match:  matchBarrageEscort,
 		New:    newBarrageEscortStrategy,
@@ -149,10 +143,6 @@ func buildEncounterFromVerdict(v *Verdict) Encounter {
 		return enc
 	}
 	enc.HasVulnWindows = len(v.VulnerabilityWindows) > 0
-	if len(v.CardSealWindows) > 0 {
-		enc.HasCardSeal = true
-		enc.CardSeals = slices.Clone(v.CardSealWindows)
-	}
 	if barrageProgress(v).waves > 0 {
 		enc.HasScreenBarrage = true
 	}
@@ -163,6 +153,9 @@ func buildEncounterFromVerdict(v *Verdict) Encounter {
 		}
 		if bt.conditionalRebirth {
 			enc.HasLinkedRebirth = true
+		}
+		if bt.onHitCounter {
+			enc.HasOnHitCounter = true
 		}
 		enc.BossTargets[idx] = EncounterTarget{
 			EnemyIndex:         idx,
@@ -197,148 +190,6 @@ func ResolveBossStrategies(enc Encounter) []Binding {
 		}
 	}
 	return out
-}
-
-// --- Card-Seal Avoidance Strategy Family (CardBoom / 源石封印) ---
-
-func matchCardSealAvoidance(enc Encounter) bool {
-	return enc.HasCardSeal && len(enc.CardSeals) > 0
-}
-
-func newCardSealAvoidanceStrategy(enc Encounter) BossStrategy {
-	return cardSealAvoidanceStrategy{seals: slices.Clone(enc.CardSeals)}
-}
-
-type cardSealAvoidanceStrategy struct {
-	seals []CardSealWindow
-}
-
-func (cardSealAvoidanceStrategy) Targets(Encounter) TargetSet           { return TargetSet{} }
-func (cardSealAvoidanceStrategy) Bias(Loadout, TargetSet) MatchDelta    { return MatchDelta{} }
-func (cardSealAvoidanceStrategy) Progress(Trace, TargetSet) ProgressKey { return ProgressKey{} }
-
-// nextUnsealedTime returns the earliest time >= at that does not fall inside any
-// CardSealWindow for opName (adding a 0.5s post-unseal safety buffer).
-func nextUnsealedTime(opName string, at float64, seals []CardSealWindow) float64 {
-	t := at
-	for changed := true; changed; {
-		changed = false
-		for _, w := range seals {
-			if w.Operator != opName {
-				continue
-			}
-			if t >= w.Start-0.5 && t < w.End+0.5 {
-				t = math.Ceil((w.End+0.5)*10) / 10
-				changed = true
-			}
-		}
-	}
-	return t
-}
-
-// deferSealedDeploys moves any operator deploy that collides with a CardSealWindow
-// (either an early auto-deploy queued while sealed, or a timed deploy falling
-// inside [Start, End]) out of the locked window and schedules it strictly after
-// the 20s unseal time so locked operators never enter the deployment queue early.
-func deferSealedDeploys(plan core.PlayPlan, v *Verdict, seals []CardSealWindow) (core.PlayPlan, bool) {
-	if len(seals) == 0 || len(plan.Deploys) == 0 {
-		return plan, false
-	}
-	sealsByOp := map[string][]CardSealWindow{}
-	for _, w := range seals {
-		sealsByOp[w.Operator] = append(sealsByOp[w.Operator], w)
-	}
-	history := deploymentHistory(plan, v)
-	landedAt := make(map[int]float64, len(history))
-	for _, a := range history {
-		if a.landed {
-			landedAt[a.index] = a.start
-		}
-	}
-
-	var keptAuto []core.DeployOrder
-	var timed []core.DeployOrder
-	changed := false
-
-	for i, d := range plan.Deploys {
-		ws := sealsByOp[d.Operator]
-		if len(ws) == 0 {
-			if d.Time == nil {
-				keptAuto = append(keptAuto, d)
-			} else {
-				timed = append(timed, d)
-			}
-			continue
-		}
-		if d.Time == nil {
-			// Only defer for the specific seal window this auto-deploy actually
-			// collided with (not later post-rebirth CardBoom windows hundreds of seconds later).
-			landT, ok := landedAt[i]
-			collides := false
-			unlockT := 0.0
-			for _, w := range ws {
-				if (!ok && unlockT == 0) || (ok && landT >= w.Start-0.5 && landT <= w.End+1.5) {
-					collides = true
-					unlockT = math.Ceil((w.End+0.5)*10) / 10
-					break
-				}
-			}
-			if collides && unlockT > 0 {
-				dc := d
-				ut := unlockT
-				dc.Time = &ut
-				timed = append(timed, dc)
-				changed = true
-			} else {
-				keptAuto = append(keptAuto, d)
-			}
-			continue
-		}
-		// Timed deploy: push out of any active seal window.
-		newT := nextUnsealedTime(d.Operator, *d.Time, ws)
-		if newT > *d.Time+1e-6 {
-			dc := d
-			tCopy := newT
-			dc.Time = &tCopy
-			timed = append(timed, dc)
-			changed = true
-		} else {
-			timed = append(timed, d)
-		}
-	}
-	if !changed {
-		return plan, false
-	}
-	out := clonePlan(plan)
-	out.Deploys = keptAuto
-	for _, td := range timed {
-		out.Deploys = insertTimedDeployOrdered(out.Deploys, td)
-	}
-	return out, true
-}
-
-func (s cardSealAvoidanceStrategy) Propose(view SearchView, emit func(Move) bool) {
-	if view.Budget <= 0 || view.Seed.plan == nil || view.Seed.v == nil {
-		return
-	}
-	seals := s.seals
-	if len(view.Seed.v.CardSealWindows) > 0 {
-		seals = view.Seed.v.CardSealWindows
-	}
-	if len(seals) == 0 {
-		return
-	}
-	p, changed := deferSealedDeploys(*view.Seed.plan, view.Seed.v, seals)
-	if !changed || p.Validate() != nil {
-		return
-	}
-	cand := tacticalCandidate{
-		state:         slices.Clone(view.Seed.state),
-		plan:          p,
-		label:         "策略避开锁卡期(解锁后入队)",
-		allowSameCell: true,
-	}
-	emit(Move{Candidate: cand})
 }
 
 // --- Screen-Barrage Civilian Escort Strategy Family (Black Snake Fireball Barrage) ---
@@ -432,10 +283,12 @@ func matchPRTSLinkedRebirth(enc Encounter) bool {
 	return hasPrimary
 }
 
-type prtsLinkedRebirthStrategy struct{}
+type prtsLinkedRebirthStrategy struct {
+	hasOnHitCounter bool
+}
 
-func newPRTSLinkedRebirthStrategy(_ Encounter) BossStrategy {
-	return prtsLinkedRebirthStrategy{}
+func newPRTSLinkedRebirthStrategy(enc Encounter) BossStrategy {
+	return prtsLinkedRebirthStrategy{hasOnHitCounter: enc.HasOnHitCounter}
 }
 
 func (prtsLinkedRebirthStrategy) Targets(enc Encounter) TargetSet {
@@ -457,19 +310,32 @@ func (prtsLinkedRebirthStrategy) Targets(enc Encounter) TargetSet {
 	return ts
 }
 
-func (prtsLinkedRebirthStrategy) Bias(l Loadout, ts TargetSet) MatchDelta {
+func (s prtsLinkedRebirthStrategy) Bias(l Loadout, ts TargetSet) MatchDelta {
 	if len(ts.PrimaryIndices) == 0 {
 		return MatchDelta{}
 	}
-	bonus := 0.0
-	if l.Tags["true_dmg"] || l.Tags["elemental"] || l.Tags["weakness_dmg"] {
-		bonus += 18.0
+	// Cycle damage and penetration already contribute to the general DPS score.
+	// A hit-limited window needs actual single-hit damage, even for bypass skills.
+	if s.hasOnHitCounter && (l.EffectiveDPH < 2200 || l.BossCycleDmg < 18000) {
+		if l.EffectiveDPH > 0 && l.EffectiveDPH < 1500 && l.BossPenRatio < 0.25 && !l.Tags["true_dmg"] && !l.Tags["elemental"] && !l.Tags["weakness_dmg"] {
+			return MatchDelta{Bonus: -10, Reason: "低穿透低单发"}
+		}
+		return MatchDelta{}
 	}
-	if l.BossPenRatio >= 0.45 && l.Burst {
-		bonus += 14.0
+	bonus := 0.0
+	hasBypass := l.Tags["true_dmg"] || l.Tags["elemental"] || l.Tags["weakness_dmg"]
+	// Only reward bypass damage tags on real boss-capable carries (not low-DPS utility ops).
+	if hasBypass && (l.BossCycleDmg >= 18000 || (l.BossCycleDmg == 0 && l.Burst)) {
+		bonus += 10.0
+	}
+	if l.BossPenRatio >= 0.45 && l.Burst && l.BossCycleDmg >= 18000 {
+		bonus += 8.0
 	}
 	if l.BossCycleDmg >= 25000 {
-		bonus += 10.0
+		bonus += 6.0
+	}
+	if s.hasOnHitCounter {
+		bonus += 6
 	}
 	if bonus == 0 {
 		return MatchDelta{}
@@ -491,10 +357,143 @@ func (prtsLinkedRebirthStrategy) Progress(tr Trace, _ TargetSet) ProgressKey {
 	}
 }
 
-// Propose generates bounded interior-window and two-window compound moves for
-// linked-rebirth vulnerability encounters using observed windows, map legality,
-// and operator capability descriptors (zero stage/operator/coordinate hardcoding).
-func (prtsLinkedRebirthStrategy) Propose(view SearchView, emit func(Move) bool) {
+func stripOpDeploys(plan core.PlayPlan, opName string) core.PlayPlan {
+	out := clonePlan(plan)
+	kept := out.Deploys[:0]
+	for _, d := range out.Deploys {
+		if d.Operator == opName {
+			continue
+		}
+		kept = append(kept, d)
+	}
+	out.Deploys = kept
+	return out
+}
+
+func removeOpFromPlanAndState(plan core.PlayPlan, state []CandidateRow, opName string) (core.PlayPlan, []CandidateRow) {
+	out := stripOpDeploys(plan, opName)
+	keptRet := out.Retreats[:0]
+	for _, r := range out.Retreats {
+		if r.Operator == opName {
+			continue
+		}
+		keptRet = append(keptRet, r)
+	}
+	out.Retreats = keptRet
+	nextState := make([]CandidateRow, 0, len(state))
+	for _, c := range state {
+		if c.Operator == opName {
+			continue
+		}
+		nextState = append(nextState, c)
+	}
+	return out, nextState
+}
+
+type windowSkill struct {
+	wait, duration float64
+	damage         bossDamageEstimate
+}
+
+func (sk windowSkill) fits(at, close float64) bool {
+	return close-at >= max(12, sk.wait+6)
+}
+
+func (sk windowSkill) burstEnd(open, close, at float64) float64 {
+	if sk.duration <= 0 {
+		return close + 0.5
+	}
+	return min(close, max(open, at+sk.wait)+sk.duration) + 0.5
+}
+
+// Estimate the selected slot only. The general matcher otherwise takes the
+// maximum across all trained skills, which may have different startup times.
+func windowSkills(st *Stage, roster *core.RosterRead, rows []CandidateRow) map[string]map[int]windowSkill {
+	out := map[string]map[int]windowSkill{}
+	if roster == nil {
+		return out
+	}
+	var subset core.RosterRead
+	for _, c := range rows {
+		if out[c.Operator] == nil {
+			out[c.Operator] = map[int]windowSkill{}
+			subset.Entries = append(subset.Entries, rosterForCandidate(c, roster))
+		}
+	}
+	table, _ := loadSkillTableSnapshot()
+	profile := analyzeStageProfile(st, nil, st.Difficulty)
+	for _, op := range buildRosterCandidatesForMatcher(&subset) {
+		for _, c := range rows {
+			if c.Operator != op.entry.Name || c.Skill <= 0 || c.Skill > len(op.meta.Skills) {
+				continue
+			}
+			slots := out[c.Operator]
+			if _, ok := slots[c.Skill]; ok {
+				continue
+			}
+			id := op.meta.Skills[c.Skill-1].SkillID
+			level := c.SkillLevel
+			if level == 0 {
+				level, _, _ = core.ResolveSkillTraining(core.DeployOrder{Operator: c.Operator, Skill: c.Skill}, &op.entry, id)
+			}
+			meta, err := SkillMetaFor(id, level)
+			if err != nil {
+				continue
+			}
+			sk := windowSkill{wait: max(0, meta.SPCost-meta.InitSP)}
+			if meta.Duration != nil {
+				sk.duration = *meta.Duration
+			}
+			sk.damage = estimateOpBossDamage(op, profile, map[string]json.RawMessage{id: table[id]})
+			slots[c.Skill] = sk
+		}
+	}
+	return out
+}
+
+// staggerWindowReturn drops only a repeated timed visit to a boss tile.
+// Keep the first visit and any operator with lane or manual skill duties.
+func staggerWindowReturn(p *core.PlayPlan, a deploymentStint) {
+	if math.IsInf(a.end, 1) {
+		return
+	}
+	for _, sk := range p.Skills {
+		if sk.Operator == a.name {
+			return
+		}
+	}
+	earlier := false
+	visit := -1
+	for i, d := range p.Deploys {
+		if d.Operator != a.name {
+			continue
+		}
+		if d.Time == nil || d.Position != a.cell {
+			return
+		}
+		if actionFrame(*d.Time) == actionFrame(a.start) {
+			visit = i
+		}
+		if *d.Time < a.start-1.0/gameLogicFPS {
+			earlier = true
+		}
+	}
+	if !earlier || visit < 0 {
+		return
+	}
+	for i, r := range p.Retreats {
+		if r.Operator == a.name && actionFrame(r.Time) == actionFrame(a.end) {
+			p.Deploys = slices.Delete(p.Deploys, visit, visit+1)
+			p.Retreats = slices.Delete(p.Retreats, i, i+1)
+			return
+		}
+	}
+}
+
+// Propose generates 3-tier bounded moves for linked-rebirth vulnerability
+// encounters using observed windows, map legality, landed-operator accounting,
+// and high-DPH operator descriptors (zero stage/operator/coordinate hardcoding).
+func (s prtsLinkedRebirthStrategy) Propose(view SearchView, emit func(Move) bool) {
 	if view.Budget <= 0 || view.Stage == nil || view.Seed.plan == nil || view.Seed.v == nil {
 		return
 	}
@@ -508,14 +507,14 @@ func (prtsLinkedRebirthStrategy) Propose(view SearchView, emit func(Move) bool) 
 	}
 
 	type vulnWin struct {
-		open      float64
-		close     float64
-		cell      [2]int
-		dependent bool
+		open  float64
+		close float64
+		cell  [2]int
+		box   bossHitbox
 	}
 	var primaryWins, stalledDepWins []vulnWin
 	for _, w := range sd.v.VulnerabilityWindows {
-		if w.Close == nil || *w.Close <= w.Open+12 {
+		if w.Close == nil || *w.Close < w.Open+12 {
 			continue
 		}
 		if w.Open <= 20 || w.Open >= sd.v.Elapsed-15 {
@@ -523,12 +522,13 @@ func (prtsLinkedRebirthStrategy) Propose(view SearchView, emit func(Move) bool) 
 		}
 		isPrimary := len(primarySet) == 0 || primarySet[w.EnemyIndex]
 		if isPrimary {
-			primaryWins = append(primaryWins, vulnWin{open: w.Open, close: *w.Close, cell: w.Cell})
+			win := vulnWin{open: w.Open, close: *w.Close, cell: w.Cell}
+			if b := sd.v.bossTargets[w.EnemyIndex]; b != nil {
+				win.box = b.windowBoxes[w.Occurrence]
+			}
+			primaryWins = append(primaryWins, win)
 		} else if *w.Close >= sd.v.Elapsed-5 && *w.Close-w.Open >= 40 {
-			// A dependent conditional-rebirth target that stays vulnerable until
-			// timeout blocks the primary boss from re-opening; clearing it unlocks
-			// subsequent primary windows.
-			stalledDepWins = append(stalledDepWins, vulnWin{open: w.Open, close: *w.Close, cell: w.Cell, dependent: true})
+			stalledDepWins = append(stalledDepWins, vulnWin{open: w.Open, close: *w.Close, cell: w.Cell})
 		}
 	}
 	if len(primaryWins) == 0 && len(stalledDepWins) == 0 {
@@ -539,46 +539,29 @@ func (prtsLinkedRebirthStrategy) Propose(view SearchView, emit func(Move) bool) 
 
 	history := deploymentHistory(*sd.plan, sd.v)
 	var lastAuto float64
-	for _, a := range history {
-		if a.landed && sd.plan.Deploys[a.index].Time == nil {
-			lastAuto = max(lastAuto, a.start)
-		}
-	}
-	cellFreeWindow := func(pos [2]int, start, end float64) bool {
-		if sd.v.replaceCells[pos] {
-			return true
-		}
-		sf := actionFrame(start)
-		infEnd := math.IsInf(end, 1)
-		var ef int64
-		if !infEnd {
-			ef = actionFrame(end)
-		}
-		for _, a := range history {
-			if a.cell != pos || math.IsInf(a.start, 1) {
-				continue
-			}
-			if (infEnd || actionFrame(a.start) <= ef) && (math.IsInf(a.end, 1) || actionFrame(a.end) >= sf) {
-				return false
-			}
-		}
-		return true
-	}
-
-	usedOps := map[string]bool{}
-	for _, d := range sd.plan.Deploys {
-		usedOps[d.Operator] = true
-	}
-	// Compute earliest redeploy availability for already-deployed operators
-	// that died or retreated before battle end.
+	landedOps := map[string]bool{}
+	opLandedAt := map[string]float64{}
 	opReadyAt := map[string]float64{}
 	opStillAlive := map[string]bool{}
 	for _, a := range history {
+		if !a.landed || a.index < 0 || a.index >= len(sd.plan.Deploys) {
+			continue
+		}
 		opName := sd.plan.Deploys[a.index].Operator
+		landedOps[opName] = true
+		if sd.plan.Deploys[a.index].Time == nil {
+			lastAuto = max(lastAuto, a.start)
+		}
+		if prev, ok := opLandedAt[opName]; !ok || a.start < prev {
+			opLandedAt[opName] = a.start
+		}
 		if math.IsInf(a.end, 1) {
 			opStillAlive[opName] = true
 		} else if a.end > 0 {
-			cd := view.RespawnByOp[opName]
+			cd := a.cooldown
+			if cd <= 0 {
+				cd = view.RespawnByOp[opName]
+			}
 			if cd <= 0 {
 				cd = 70
 			}
@@ -589,230 +572,662 @@ func (prtsLinkedRebirthStrategy) Propose(view SearchView, emit func(Move) bool) 
 		}
 	}
 
-	candSeen := map[string]bool{}
-	var availOps []CandidateRow
+	inPlanOps := map[string]bool{}
+	for _, d := range sd.plan.Deploys {
+		inPlanOps[d.Operator] = true
+	}
+
+	skills := windowSkills(view.Stage, view.Roster, view.BaseCands)
+	opBossScore := func(c CandidateRow) float64 {
+		sk := skills[c.Operator][c.Skill]
+		d := sk.damage
+		sc := c.Value + d.CycleDmg/(100+5*sk.wait) + 100*d.PenRatio
+		if view.Roles[c.Operator].Burst {
+			sc += 150
+		}
+		if s.hasOnHitCounter {
+			sc += d.EffectiveDPH * 0.45
+		}
+		return sc
+	}
+
+	sortByBossPriority := func(list []CandidateRow) {
+		sort.SliceStable(list, func(i, j int) bool {
+			a, b := list[i], list[j]
+			if view.Support != "" && (a.Operator == view.Support) != (b.Operator == view.Support) {
+				return a.Operator == view.Support
+			}
+			sa, sb := opBossScore(a), opBossScore(b)
+			if sa != sb {
+				return sa > sb
+			}
+			return a.Operator < b.Operator
+		})
+	}
+
+	// Deduplicate BaseCands by operator keeping the highest-value entry per op.
+	bestCandByOp := map[string]CandidateRow{}
 	for _, c := range view.BaseCands {
-		if candSeen[c.Operator] {
-			continue
+		if prev, ok := bestCandByOp[c.Operator]; !ok || opBossScore(c) > opBossScore(prev) {
+			bestCandByOp[c.Operator] = c
 		}
-		r := view.Roles[c.Operator]
-		if r.IsVanguard || r.Profession == "MEDIC" {
-			continue
+	}
+
+	cellFreeWindow := func(pos [2]int, start, end float64, extraRetreatOp string, extraRetreatAt float64) bool {
+		if sd.v.replaceCells[pos] {
+			return true
 		}
-		if usedOps[c.Operator] {
-			// Already-deployed operator can be cycled only if it left the field
-			// (died or retreated) and is not still alive at battle end.
-			if opStillAlive[c.Operator] || opReadyAt[c.Operator] <= 0 || opReadyAt[c.Operator] >= sd.v.Elapsed-15 {
+		sf := actionFrame(start)
+		infEnd := math.IsInf(end, 1)
+		var ef int64
+		if !infEnd {
+			ef = actionFrame(end)
+		}
+		for _, a := range history {
+			if !a.landed || a.cell != pos || math.IsInf(a.start, 1) {
 				continue
 			}
-		} else if len(usedOps) >= view.MaxOps {
-			continue
+			aEnd := a.end
+			if extraRetreatOp != "" && a.index >= 0 && a.index < len(sd.plan.Deploys) &&
+				sd.plan.Deploys[a.index].Operator == extraRetreatOp && math.IsInf(aEnd, 1) {
+				aEnd = extraRetreatAt
+			}
+			if (infEnd || actionFrame(a.start) <= ef) && (math.IsInf(aEnd, 1) || actionFrame(aEnd) >= sf) {
+				return false
+			}
 		}
-		candSeen[c.Operator] = true
-		availOps = append(availOps, c)
+		return true
 	}
-	sort.SliceStable(availOps, func(i, j int) bool {
-		a, b := availOps[i], availOps[j]
-		if view.Support != "" && (a.Operator == view.Support) != (b.Operator == view.Support) {
-			return a.Operator == view.Support
-		}
-		if a.Value != b.Value {
-			return a.Value > b.Value
-		}
-		return view.Roles[a.Operator].DeployCost > view.Roles[b.Operator].DeployCost
-	})
 
 	rangedSpots := view.Stage.Map.RangedSpots()
 	meleeSpots := view.Stage.Map.MeleeSpots()
-	emitted := 0
-
-	pickBestSpot := func(spots [][2]int, rr loadoutRanges, cell [2]int, at, retreat float64) ([2]int, string, bool) {
+	pickBestSpot := func(spots [][2]int, rr loadoutRanges, w vulnWin, at, retreat float64, extraRetreatOp string, extraRetreatAt float64) ([2]int, string, bool) {
 		bestPos, bestDir, bestScore := [2]int{}, "", -1e9
 		for _, pos := range spots {
-			if !cellFreeWindow(pos, at, retreat) {
+			if !cellFreeWindow(pos, at, retreat, extraRetreatOp, extraRetreatAt) {
 				continue
 			}
-			dir, hits := bestPathFacing(rr.active, pos, [][2]int{cell})
-			if hits <= 0 {
-				continue
-			}
-			baseHits := 0
-			if len(rr.basic) > 0 {
-				if fp, err := Footprint(rr.basic, dir, pos[0], pos[1]); err == nil {
-					for _, c := range fp {
-						if c == cell {
-							baseHits = 1
-							break
+			hits := func(rel []Cell, dir string) bool {
+				fp, err := Footprint(rel, dir, pos[0], pos[1])
+				if err != nil {
+					return false
+				}
+				for _, c := range fp {
+					if w.box != (bossHitbox{}) {
+						if w.box.covers(c) {
+							return true
 						}
+					} else if c == w.cell {
+						return true
 					}
 				}
+				return false
 			}
-			sc := float64(hits)*10 + float64(baseHits)*15 - math.Hypot(float64(pos[0]-cell[0]), float64(pos[1]-cell[1]))*1.5
-			if sc > bestScore {
-				bestPos, bestDir, bestScore = pos, dir, sc
+			for _, dir := range cardinalDirections {
+				if !hits(rr.active, dir) {
+					continue
+				}
+				sc := -math.Hypot(float64(pos[0]-w.cell[0]), float64(pos[1]-w.cell[1]))
+				if hits(rr.basic, dir) {
+					sc += 15
+				}
+				if sc > bestScore {
+					bestPos, bestDir, bestScore = pos, dir, sc
+				}
 			}
 		}
 		return bestPos, bestDir, bestScore > -1e8
 	}
 
-	// First, if a dependent target is stalled open until timeout, propose
-	// clearing it so the primary boss can re-open.
-	for _, bc := range availOps {
-		if emitted >= view.Budget {
+	emitted := 0
+	stopped := false
+	emitPlan := func(p core.PlayPlan, nextState []CandidateRow, label string) bool {
+		if emitted >= view.Budget || stopped {
+			return false
+		}
+		// A failed automatic order can still occupy a distinct plan row.
+		// Free stale entries only when adding a new member would exceed MaxOps.
+		if len(nextState) > view.MaxOps {
+			for _, d := range sd.plan.Deploys {
+				if len(nextState) <= view.MaxOps {
+					break
+				}
+				if !landedOps[d.Operator] && d.Time == nil && slices.Contains(p.Deploys, d) {
+					p, nextState = removeOpFromPlanAndState(p, nextState, d.Operator)
+				}
+			}
+		}
+		if len(nextState) > view.MaxOps || p.Validate() != nil {
+			return true
+		}
+		emitted++
+		if !emit(Move{Candidate: tacticalCandidate{
+			state:         nextState,
+			plan:          p,
+			label:         label,
+			allowSameCell: true,
+		}}) {
+			stopped = true
+			return false
+		}
+		return emitted < view.Budget
+	}
+
+	resolveRange := func(bc CandidateRow) loadoutRanges {
+		rr := resolvedRanges(bc, view.Roster)
+		if len(rr.active) == 0 && len(bc.activeCells) > 0 {
+			active := make([]Cell, len(bc.activeCells))
+			for i, c := range bc.activeCells {
+				active[i] = Cell(c)
+			}
+			basic := make([]Cell, len(bc.baseCells))
+			for i, c := range bc.baseCells {
+				basic[i] = Cell(c)
+			}
+			rr = loadoutRanges{basic: basic, active: active}
+		}
+		return rr
+	}
+
+	// Only schedule into a free field slot. Squad size and field capacity
+	// are independent, and an operator who dies late may still fill an early slot.
+	fieldLimit := view.Stage.Options.CharacterLimit
+	nextEntry := func(op string, at float64, vacated string, vacatedAt float64) float64 {
+		for {
+			next := at
+			for _, seal := range sd.v.CardSealWindows {
+				if seal.Operator == op && at >= seal.Start && at < seal.End {
+					next = max(next, math.Ceil((seal.End+0.1)*10)/10)
+				}
+			}
+			count, exit := 0, math.Inf(1)
+			for _, a := range history {
+				if !a.landed || a.start > at || a.end <= at || (a.name == vacated && at >= vacatedAt) {
+					continue
+				}
+				count++
+				exit = min(exit, a.end)
+			}
+			if fieldLimit > 0 && count >= fieldLimit {
+				next = max(next, math.Ceil((exit+0.1)*10)/10)
+			}
+			if next == at || next >= sd.v.Elapsed {
+				return next
+			}
+			at = next
+		}
+	}
+
+	scheduleWindows := func(
+		basePlan core.PlayPlan,
+		baseState []CandidateRow,
+		bc CandidateRow,
+		minReady float64,
+		extraRetreatOp string,
+		extraRetreatAt float64,
+		labelPrefix string,
+	) {
+		spots := rangedSpots
+		if view.Roles[bc.Operator].IsMelee {
+			spots = meleeSpots
+		}
+		rr := resolveRange(bc)
+		cd := view.RespawnByOp[bc.Operator]
+		if cd <= 0 {
+			cd = 70
+		}
+		sk := skills[bc.Operator][bc.Skill]
+		// Identify landed specialist stints by their actual skill footprints.
+		// A lane operator's automatic deployment is never a candidate for removal.
+		busy := make([][]deploymentStint, len(primaryWins))
+		if s.hasOnHitCounter {
+			for _, a := range history {
+				if !a.landed || a.name == bc.Operator || a.name == extraRetreatOp {
+					continue
+				}
+				d := sd.plan.Deploys[a.index]
+				other, ok := bestCandByOp[a.name]
+				if !ok || d.Time == nil {
+					continue
+				}
+				other.Skill, other.Mastery = d.Skill, d.Mastery
+				if d.SkillLevel != nil {
+					other.SkillLevel = *d.SkillLevel
+				}
+				fp, _ := Footprint(resolveRange(other).active, d.Direction, a.cell[0], a.cell[1])
+				for k, w := range primaryWins {
+					if a.start >= w.close || a.end <= w.open {
+						continue
+					}
+					for _, cell := range fp {
+						if (w.box != (bossHitbox{}) && w.box.covers(cell)) || (w.box == (bossHitbox{}) && cell == w.cell) {
+							busy[k] = append(busy[k], a)
+							break
+						}
+					}
+				}
+			}
+		}
+		for wi, w := range primaryWins {
+			if emitted >= view.Budget || stopped {
+				return
+			}
+			pre := math.Ceil(max(minReady, w.open-min(sk.wait, 12))*10) / 10
+			// Include a wider lead for seals that start just before skill readiness.
+			timings := []float64{pre, math.Ceil(max(minReady, w.open-10)), math.Ceil(max(minReady, w.open+.5)*10) / 10}
+			if w.open <= lastAuto {
+				timings = append(timings, math.Ceil((w.open+w.close)*5)/10)
+			}
+			seen := map[float64]bool{}
+			for _, proposed := range timings {
+				at := nextEntry(bc.Operator, proposed, extraRetreatOp, extraRetreatAt)
+				if seen[at] || at < minReady || !sk.fits(at, w.close) {
+					continue
+				}
+				seen[at] = true
+				p := clonePlan(basePlan)
+				bcCopy := bc
+				var bestPos [2]int
+				var conflicts []deploymentStint
+				// Fast redeploys can hold the window without losing the next one.
+				early := sk.duration > 0 && cd > w.close-w.open
+				ready := at
+				for k := wi; k < len(primaryWins); k++ {
+					win := primaryWins[k]
+					if k > wi && len(busy[k]) > 0 && len(busy[wi]) == 0 && k+1 < len(primaryWins) {
+						continue
+					}
+					land := ready
+					if k > wi {
+						lead := min(sk.wait, 12)
+						if !early {
+							lead = -.5
+						}
+						land = nextEntry(bc.Operator, math.Ceil(max(ready, win.open-lead)*10)/10, extraRetreatOp, extraRetreatAt)
+					}
+					if !sk.fits(land, win.close) {
+						continue
+					}
+					end := win.close + .5
+					if early {
+						end = sk.burstEnd(win.open, win.close, land)
+					} else if k+1 < len(primaryWins) {
+						end = min(end, land+55)
+					}
+					pos, dir, ok := pickBestSpot(spots, rr, win, land, end, extraRetreatOp, extraRetreatAt)
+					if !ok {
+						if k == wi {
+							break
+						}
+						continue
+					}
+					if k == wi {
+						bestPos = pos
+					}
+					conflicts = append(conflicts, busy[k]...)
+					bcCopy.Position, bcCopy.Direction = pos, dir
+					ord := planFromState(basePlan.Stage, []CandidateRow{bcCopy}, view.Roster).Deploys[0]
+					ord.Time = &land
+					p.Deploys = insertTimedDeployOrdered(p.Deploys, ord)
+					p.Retreats = append(p.Retreats, core.RetreatOrder{Operator: bc.Operator, Time: end})
+					ready = math.Ceil((end+cd+.1)*10) / 10
+				}
+				if len(p.Deploys) == len(basePlan.Deploys) {
+					continue
+				}
+				// With no reachable return there is no cooldown benefit to retreating.
+				// Hold across the remaining windows when the tile stays free.
+				last := len(p.Retreats) - 1
+				if early || p.Retreats[last].Time >= sd.v.Elapsed-10 {
+					p.Retreats = p.Retreats[:last]
+				}
+				for _, a := range conflicts {
+					staggerWindowReturn(&p, a)
+				}
+				nextState := slices.Clone(baseState)
+				hasInState := false
+				for _, sRow := range nextState {
+					if sRow.Operator == bcCopy.Operator {
+						hasInState = true
+						break
+					}
+				}
+				if !hasInState {
+					nextState = append(nextState, bcCopy)
+				}
+				if !emitPlan(p, nextState, fmt.Sprintf("%s %s@%v@%.1fs", labelPrefix, bcCopy.Operator, bestPos, at)) {
+					return
+				}
+
+			}
+		}
+	}
+
+	// --- Tier 1: Vacant / Unlanded / Off-Field Window Entry ---
+	var tier1Ops []CandidateRow
+	for _, c := range bestCandByOp {
+		r := view.Roles[c.Operator]
+		if r.IsVanguard || r.Profession == "MEDIC" {
+			continue
+		}
+		if !landedOps[c.Operator] {
+			if len(landedOps) < view.MaxOps {
+				tier1Ops = append(tier1Ops, c)
+			}
+		} else if !opStillAlive[c.Operator] && opReadyAt[c.Operator] > 0 && opReadyAt[c.Operator] < sd.v.Elapsed-15 {
+			tier1Ops = append(tier1Ops, c)
+		}
+	}
+	sortByBossPriority(tier1Ops)
+
+	// Clear stalled dependent targets first if they are blocking primary windows.
+	for _, bc := range tier1Ops {
+		if emitted >= view.Budget || stopped {
 			return
 		}
 		spots := rangedSpots
 		if view.Roles[bc.Operator].IsMelee {
 			spots = meleeSpots
 		}
-		rr := resolvedRanges(bc, view.Roster)
+		rr := resolveRange(bc)
 		minReady := lastAuto + 1.0
-		if usedOps[bc.Operator] && opReadyAt[bc.Operator] > minReady {
+		if landedOps[bc.Operator] && opReadyAt[bc.Operator] > minReady {
 			minReady = opReadyAt[bc.Operator]
 		}
+		basePlan := *sd.plan
+		if inPlanOps[bc.Operator] && !landedOps[bc.Operator] {
+			basePlan = stripOpDeploys(basePlan, bc.Operator)
+		}
 		for _, w := range stalledDepWins {
-			if emitted >= view.Budget {
+			if emitted >= view.Budget || stopped {
 				return
 			}
-			at := nextUnsealedTime(bc.Operator, math.Ceil(max(minReady, w.open+0.5)*10)/10, sd.v.CardSealWindows)
-			if at >= sd.v.Elapsed-15 {
+			at := math.Ceil(max(minReady, w.open+0.5)*10) / 10
+			if !skills[bc.Operator][bc.Skill].fits(at, w.close) {
 				continue
 			}
-			bestPos, bestDir, ok := pickBestSpot(spots, rr, w.cell, at, math.Inf(1))
+			bestPos, bestDir, ok := pickBestSpot(spots, rr, w, at, math.Inf(1), "", 0)
 			if !ok {
 				continue
 			}
 			bcCopy := bc
 			bcCopy.Position, bcCopy.Direction = bestPos, bestDir
-			ord := planFromState(sd.plan.Stage, []CandidateRow{bcCopy}, view.Roster).Deploys[0]
+			ord := planFromState(basePlan.Stage, []CandidateRow{bcCopy}, view.Roster).Deploys[0]
 			t1 := at
 			ord.Time = &t1
-			p := clonePlan(*sd.plan)
+			p := clonePlan(basePlan)
 			p.Deploys = insertTimedDeployOrdered(p.Deploys, ord)
-			if p.Validate() != nil {
-				continue
-			}
 			nextState := slices.Clone(sd.state)
-			if !usedOps[bc.Operator] {
+			if !inPlanOps[bc.Operator] {
 				nextState = append(nextState, bcCopy)
 			}
-			cand := tacticalCandidate{
-				state:         nextState,
-				plan:          p,
-				label:         fmt.Sprintf("策略清理联动目标 %s@%v@%.1fs", bcCopy.Operator, bestPos, at),
-				allowSameCell: true,
-			}
-			emitted++
-			if !emit(Move{Candidate: cand}) {
+			if !emitPlan(p, nextState, fmt.Sprintf("策略清理联动目标 %s@%v@%.1fs", bcCopy.Operator, bestPos, at)) {
 				return
 			}
 		}
 	}
 
-	// Probe pre-window SP-charge entry (w.open - 10s while boss is invulnerable)
-	// and interior entry (35% of window), keeping the operator for the full
-	// window before retreating and scheduling second-window re-entry.
-	for _, bc := range availOps {
-		if emitted >= view.Budget {
+	for _, bc := range tier1Ops {
+		if emitted >= view.Budget || stopped {
 			return
 		}
-		spots := rangedSpots
-		if view.Roles[bc.Operator].IsMelee {
-			spots = meleeSpots
+		minReady := opReadyAt[bc.Operator]
+		basePlan := *sd.plan
+		if inPlanOps[bc.Operator] && !landedOps[bc.Operator] {
+			basePlan = stripOpDeploys(basePlan, bc.Operator)
 		}
-		rr := resolvedRanges(bc, view.Roster)
-		cd := view.RespawnByOp[bc.Operator]
-		if cd <= 0 {
-			cd = 70
+		scheduleWindows(basePlan, sd.state, bc, minReady, "", 0, "策略空位切窗")
+	}
+
+	if emitted >= view.Budget || stopped {
+		return
+	}
+
+	// Safety guards for Tier 2 & Tier 3: never vacate sole live medic or sole live stable blocker.
+	liveMedics := 0
+	liveMainBlockers := 0
+	liveVanguards := 0
+	isStableMainBlocker := func(r opRoleInfo) bool {
+		return r.IsMelee && r.Block >= 2 && !r.IsVanguard && !r.NoGroundBlockOnSkill
+	}
+	for op := range opStillAlive {
+		r := view.Roles[op]
+		if r.Profession == "MEDIC" {
+			liveMedics++
 		}
-		minReady := lastAuto + 1.0
-		if usedOps[bc.Operator] && opReadyAt[bc.Operator] > minReady {
-			minReady = opReadyAt[bc.Operator]
+		if isStableMainBlocker(r) {
+			liveMainBlockers++
 		}
-		for _, w := range primaryWins {
-			if emitted >= view.Budget {
+		if r.IsVanguard {
+			liveVanguards++
+		}
+	}
+	isProtected := func(op string) bool {
+		r := view.Roles[op]
+		if r.Profession == "MEDIC" && liveMedics <= 1 {
+			return true
+		}
+		if isStableMainBlocker(r) && liveMainBlockers <= 1 {
+			return true
+		}
+		return false
+	}
+
+	// --- Tier 2: Full-Field Vacate & Pivot ---
+	if len(landedOps) >= view.MaxOps || (view.Stage.Options.CharacterLimit > 0 && len(landedOps) >= view.Stage.Options.CharacterLimit) {
+		// Priority A: Vacate a live DP vanguard deployed >= 45s to bring in an unlanded/bench high-DPH op.
+		var benchOrUnlanded []CandidateRow
+		for _, c := range bestCandByOp {
+			r := view.Roles[c.Operator]
+			if r.IsVanguard || r.Profession == "MEDIC" || landedOps[c.Operator] {
+				continue
+			}
+			benchOrUnlanded = append(benchOrUnlanded, c)
+		}
+		sortByBossPriority(benchOrUnlanded)
+
+		var liveVgs []string
+		for op := range landedOps {
+			if view.Roles[op].IsVanguard && !isProtected(op) {
+				liveVgs = append(liveVgs, op)
+			}
+		}
+		sort.SliceStable(liveVgs, func(i, j int) bool {
+			if opLandedAt[liveVgs[i]] == opLandedAt[liveVgs[j]] {
+				return liveVgs[i] < liveVgs[j]
+			}
+			return opLandedAt[liveVgs[i]] < opLandedAt[liveVgs[j]]
+		})
+
+		for _, vg := range liveVgs {
+			if emitted >= view.Budget || stopped {
 				return
 			}
-			span := w.close - w.open
-			timings := []float64{}
-			if pre := math.Ceil(max(minReady, w.open-10.0)*10) / 10; pre < w.open-1.0 && pre > 20 {
-				timings = append(timings, pre)
-			}
-			interior := math.Ceil(max(minReady, w.open+span*0.35)*10) / 10
-			timings = append(timings, interior)
-			for _, at := range timings {
-				if emitted >= view.Budget {
+			for _, bc := range benchOrUnlanded {
+				if emitted >= view.Budget || stopped {
 					return
 				}
-				at = nextUnsealedTime(bc.Operator, at, sd.v.CardSealWindows)
-				if at < minReady || at >= w.close-6.0 || at >= sd.v.Elapsed-15 {
-					continue
-				}
-				retreat := w.close + 0.5
-				if retreat > at+55.0 {
-					retreat = at + 55.0
-				}
-				if retreat >= sd.v.Elapsed-10 {
-					continue
-				}
-				bestPos, bestDir, ok := pickBestSpot(spots, rr, w.cell, at, retreat)
-				if !ok {
-					continue
-				}
-				bcCopy := bc
-				bcCopy.Position, bcCopy.Direction = bestPos, bestDir
-				ord := planFromState(sd.plan.Stage, []CandidateRow{bcCopy}, view.Roster).Deploys[0]
-				at1 := at
-				ord.Time = &at1
-				p := clonePlan(*sd.plan)
-				p.Deploys = insertTimedDeployOrdered(p.Deploys, ord)
-				p.Retreats = append(p.Retreats, core.RetreatOrder{Operator: ord.Operator, Time: retreat})
-
-				// Schedule second-window continuation (supports mid-window re-entry).
-				readyAt := math.Ceil((retreat+cd+0.5)*10) / 10
-				for _, w2 := range primaryWins {
-					at2 := math.Ceil(w2.open*10) / 10
-					if at2 < readyAt {
-						if readyAt < w2.close-6.0 {
-							at2 = readyAt
-						} else {
+				for _, w := range primaryWins {
+					if emitted >= view.Budget || stopped {
+						return
+					}
+					if w.open-opLandedAt[vg] < 45.0 {
+						continue
+					}
+					retVg := math.Ceil(max(opLandedAt[vg]+45.0, w.open-11.0)*10) / 10
+					if !opStillAlive[vg] {
+						active := false
+						for _, a := range history {
+							if a.landed && a.name == vg && retVg >= a.start+45 && retVg < a.end {
+								active = true
+								break
+							}
+						}
+						if !active {
 							continue
 						}
 					}
-					ret2 := w2.close + 0.5
-					if ret2 > at2+55.0 {
-						ret2 = at2 + 55.0
-					}
-					if !cellFreeWindow(bestPos, at2, ret2) {
+					if retVg >= w.close-8.0 || retVg >= sd.v.Elapsed-15 {
 						continue
 					}
-					ord2 := ord
-					t2 := at2
-					ord2.Time = &t2
-					p.Deploys = insertTimedDeployOrdered(p.Deploys, ord2)
-					if ret2 < sd.v.Elapsed-10 {
-						p.Retreats = append(p.Retreats, core.RetreatOrder{Operator: ord2.Operator, Time: ret2})
+					basePlan := clonePlan(*sd.plan)
+					if inPlanOps[bc.Operator] && !landedOps[bc.Operator] {
+						basePlan = stripOpDeploys(basePlan, bc.Operator)
 					}
+					basePlan.Retreats = append(basePlan.Retreats, core.RetreatOrder{Operator: vg, Time: retVg})
+					scheduleWindows(basePlan, sd.state, bc, max(lastAuto+1.0, retVg+0.5), vg, retVg, fmt.Sprintf("策略撤先锋%s腾位切窗", vg))
 					break
-				}
-				if p.Validate() != nil {
-					continue
-				}
-				nextState := slices.Clone(sd.state)
-				if !usedOps[bc.Operator] {
-					nextState = append(nextState, bcCopy)
-				}
-				cand := tacticalCandidate{
-					state:         nextState,
-					plan:          p,
-					label:         fmt.Sprintf("策略双窗复合 %s@%v@%.1fs->%.1fs", bcCopy.Operator, bestPos, at, retreat),
-					allowSameCell: true,
-				}
-				emitted++
-				if !emit(Move{Candidate: cand}) {
-					return
 				}
 			}
 		}
+
+		// Priority B: Proactively retreat an unprotected live on-field high-DPH op
+		// cd+1.5s ahead of a primary window so it can pivot onto the primary target.
+		var pivotOps []CandidateRow
+		for op := range opStillAlive {
+			r := view.Roles[op]
+			if isProtected(op) || r.IsVanguard || r.Profession == "MEDIC" {
+				continue
+			}
+			if bc, ok := bestCandByOp[op]; ok {
+				pivotOps = append(pivotOps, bc)
+			}
+		}
+		sortByBossPriority(pivotOps)
+
+		for _, bc := range pivotOps {
+			if emitted >= view.Budget || stopped {
+				return
+			}
+			cd := view.RespawnByOp[bc.Operator]
+			if cd <= 0 {
+				cd = 70
+			}
+			for _, w := range primaryWins {
+				if emitted >= view.Budget || stopped {
+					return
+				}
+				retEarly := math.Floor((w.open-cd-1.5)*10) / 10
+				if retEarly <= opLandedAt[bc.Operator]+20.0 || retEarly <= 20.0 {
+					continue
+				}
+				basePlan := clonePlan(*sd.plan)
+				basePlan.Retreats = append(basePlan.Retreats, core.RetreatOrder{Operator: bc.Operator, Time: retEarly})
+				readyAt := math.Ceil((retEarly+cd+0.5)*10) / 10
+				scheduleWindows(basePlan, sd.state, bc, max(lastAuto+1.0, readyAt), bc.Operator, retEarly, "策略主动撤退转场")
+			}
+		}
 	}
+
+	if emitted >= view.Budget || stopped {
+		return
+	}
+
+	// --- Tier 3: 1-for-1 Bench Swap-In ---
+	var benchOps []CandidateRow
+	for _, c := range bestCandByOp {
+		r := view.Roles[c.Operator]
+		if r.IsVanguard || r.Profession == "MEDIC" || inPlanOps[c.Operator] {
+			continue
+		}
+		benchOps = append(benchOps, c)
+	}
+	if len(benchOps) == 0 {
+		return
+	}
+	sortByBossPriority(benchOps)
+
+	// Pick replaceable plan victims: unlanded orders first, then redundant unprotected slots.
+	var victims []string
+	seenVictim := map[string]bool{}
+	for _, d := range sd.plan.Deploys {
+		if !landedOps[d.Operator] && !seenVictim[d.Operator] {
+			seenVictim[d.Operator] = true
+			victims = append(victims, d.Operator)
+		}
+	}
+	if len(victims) == 0 {
+		var redundant []CandidateRow
+		for op := range landedOps {
+			if isProtected(op) {
+				continue
+			}
+			r := view.Roles[op]
+			if r.IsVanguard && liveVanguards < 2 {
+				continue
+			}
+			if bc, ok := bestCandByOp[op]; ok {
+				redundant = append(redundant, bc)
+			} else {
+				redundant = append(redundant, CandidateRow{Operator: op})
+			}
+		}
+		sort.SliceStable(redundant, func(i, j int) bool {
+			if opBossScore(redundant[i]) == opBossScore(redundant[j]) {
+				return redundant[i].Operator < redundant[j].Operator
+			}
+			return opBossScore(redundant[i]) < opBossScore(redundant[j])
+		})
+		for _, r := range redundant {
+			if !seenVictim[r.Operator] {
+				seenVictim[r.Operator] = true
+				victims = append(victims, r.Operator)
+			}
+		}
+	}
+
+	for _, victim := range victims {
+		if emitted >= view.Budget || stopped {
+			return
+		}
+		swappedPlan, swappedState := removeOpFromPlanAndState(*sd.plan, sd.state, victim)
+		for _, bc := range benchOps {
+			if emitted >= view.Budget || stopped {
+				return
+			}
+			scheduleWindows(swappedPlan, swappedState, bc, 0, victim, 0, fmt.Sprintf("策略板凳替换%s切窗", victim))
+		}
+	}
+}
+
+// finalWindowExtensions only moves the last retreat of a timed attacker.
+// Leave cooldown-dependent returns intact. Try individual changes before
+// combining them because more hits can also shorten a vulnerability window.
+func finalWindowExtensions(p core.PlayPlan, v *Verdict) []core.PlayPlan {
+	enc := buildEncounterFromVerdict(v)
+	if !matchPRTSLinkedRebirth(enc) {
+		return nil
+	}
+	// History is sorted by observed start, not by the plan's order index.
+	last := map[string]deploymentStint{}
+	for _, a := range deploymentHistory(p, v) {
+		last[a.name] = a
+	}
+	var plans []core.PlayPlan
+	combined := clonePlan(p)
+	for i := len(p.Retreats) - 1; i >= 0 && len(plans) < 4; i-- {
+		r := p.Retreats[i]
+		a, ok := last[r.Operator]
+		if !ok || p.Deploys[a.index].Time == nil {
+			continue
+		}
+		if !a.landed || math.IsInf(a.end, 1) || actionFrame(a.end) != actionFrame(r.Time) {
+			continue
+		}
+		for _, w := range v.VulnerabilityWindows {
+			target, ok := enc.BossTargets[w.EnemyIndex]
+			if !ok || target.ConditionalRebirth || w.Close == nil || w.Open > r.Time || *w.Close <= r.Time+1 {
+				continue
+			}
+			candidate := clonePlan(p)
+			candidate.Retreats[i].Time = *w.Close + 0.5
+			combined.Retreats[i] = candidate.Retreats[i]
+			plans = append(plans, candidate)
+			break
+		}
+	}
+	if len(plans) > 1 {
+		plans = append(plans, combined)
+	}
+	return plans
 }

@@ -1025,8 +1025,9 @@ type HealEventDetail struct {
 
 // Solver-only snapshots keyed by spawn index, shared with vulnerability windows.
 type bossTargetProgress struct {
-	maxHP, effectiveHP             float64
-	frozen, conditionalRebirth     bool
-	rebirthCount                   int
-	killedByPlayer, timeoutPenalty bool
+	windowBoxes                              map[int]bossHitbox
+	maxHP, effectiveHP                       float64
+	frozen, conditionalRebirth, onHitCounter bool
+	rebirthCount                             int
+	killedByPlayer, timeoutPenalty           bool
 }

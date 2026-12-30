@@ -1346,6 +1346,24 @@ func MatchSquadForStage(st *Stage, inputs *buildInputs, roster *core.RosterRead,
 	crowdStage := prof.TotalEnemies >= 40 || prof.GoalCount >= 2
 	multiBlockNeed := prof.GoalCount >= 2 || prof.HasSpyDisguise || prof.SurvivalPressure == "extreme"
 
+	// 机制级 BossStrategy.Bias 接入（零关卡/干员硬编码）
+	strategyEnc := Encounter{
+		HasOnHitCounter:  prof.BossHasOnHitCounter,
+		HasScreenBarrage: prof.HasGlobalHazard,
+		BossTargets:      map[int]EncounterTarget{},
+	}
+	if prof.BossCount > 0 && prof.BossHasOnHitCounter {
+		strategyEnc.HasLinkedRebirth = true
+		strategyEnc.HasVulnWindows = true
+		strategyEnc.BossTargets[0] = EncounterTarget{
+			EnemyIndex:         0,
+			ConditionalRebirth: false,
+			EffectiveMaxHP:     max(prof.BossMaxHP, 1),
+			EffectiveHP:        max(prof.BossMaxHP, 1),
+		}
+	}
+	strategyBindings := ResolveBossStrategies(strategyEnc)
+
 	dpsMechanismBonus := func(c scoredRosterOp) float64 {
 		b := 0.0
 		if prof.BossCount > 0 && prof.BossMaxHP > 0 && c.bossDmg.CycleDmg > 0 {
@@ -1412,6 +1430,31 @@ func MatchSquadForStage(st *Stage, inputs *buildInputs, roster *core.RosterRead,
 		// 高硬控免疫关卡：仅对非核心输出的纯控场位降权，避免误伤附带异常效果的高倍率核心输出
 		if controlsResisted(prof, c.tags) && !c.tags["core_carry"] && !c.tags["true_dmg"] && !c.tags["range_aoe"] {
 			b -= 12.0
+		}
+		if len(strategyBindings) > 0 {
+			loadout := Loadout{
+				Operator:     c.entry.Name,
+				CharID:       c.entry.CharID,
+				BossCycleDmg: c.bossDmg.CycleDmg,
+				BossPenRatio: c.bossDmg.PenRatio,
+				EffectiveDPH: c.bossDmg.EffectiveDPH,
+				Burst:        c.tags["burst"] || c.tags["core_carry"],
+				DeployCost:   c.cost,
+				Respawn:      c.redeploy,
+				Tags:         c.tags,
+			}
+			for _, sb := range strategyBindings {
+				if sb.Family == FamilyBarrageEscort {
+					// Already scored by prof.HasGlobalHazard projectile_intercept bonus above.
+					continue
+				}
+				if delta := sb.Strategy.Bias(loadout, sb.Targets); delta.Bonus != 0 {
+					// Keep strategy bias bounded so it complements quantitative bossDmg without displacing core carries.
+					// Use positive affinity only as a tie-breaker. General lane
+					// coverage must not be penalized for weak boss penetration.
+					b += min(0.5, max(0.0, delta.Bonus)/60)
+				}
+			}
 		}
 		return b
 	}

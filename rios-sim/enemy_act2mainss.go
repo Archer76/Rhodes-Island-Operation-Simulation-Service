@@ -179,6 +179,7 @@ func (act2MainBattleHook) OnEnemyInit(e *enemy) {
 	id := e.spec.EnemyID
 	switch {
 	case strings.HasPrefix(id, "enemy_1564_mpprts"):
+		e.sim.markBossOnHitCounter(e)
 		e.spec.Unblockable = true
 		// 巨型单位：受击判定区域为长 2.95 高 4.95 的长方形，游戏内向上偏移 2.0（MAA Y 向下口径为 -2.0）
 		e.hitboxHalfW = 2.95 / 2.0

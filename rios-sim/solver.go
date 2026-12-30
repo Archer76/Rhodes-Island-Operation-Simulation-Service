@@ -227,18 +227,18 @@ type SolveOut struct {
 // 在余命超时残局（TimedOut && Life > 0）中，优先比较剩余残兵数（越少越接近清场 3★），
 // 避免无限刷新召唤物导致的高击杀数掩盖真实清场进度。
 type rankKey struct {
-	negDeaths            int
-	escort               escortProgress
-	stars                int
-	life                 int
-	negClearableRemnants int
-	kills                int
-	leakProgress         float64
-	bossLeakChip         float64 //: 单漏致败（0平民损）时对唯一漏怪的削血比例，排在弹幕进度之后
-	negLost              float64 //: 取负的「漏怪扣命」之和
-	bossProgressBucket   int
-	negSealRejects       int //: 取负的因源石封印(CardBoom)撞锁的干员数，零撞锁严格优于撞锁
-	damage               float64
+	negDeaths                  int
+	escort                     escortProgress
+	stars                      int
+	life                       int
+	negClearableRemnants       int
+	linkedSafe, linkedProgress int
+	kills                      int
+	leakProgress               float64
+	bossLeakChip               float64 //: 单漏致败（0平民损）时对唯一漏怪的削血比例，排在弹幕进度之后
+	negLost                    float64 //: 取负的「漏怪扣命」之和
+	bossProgressBucket         int
+	damage                     float64
 }
 
 // better 是字典序比较：`a` 比 `b` 好吗。
@@ -251,6 +251,12 @@ func (a rankKey) better(b rankKey) bool {
 	}
 	if a.negClearableRemnants != b.negClearableRemnants {
 		return a.negClearableRemnants > b.negClearableRemnants
+	}
+	if a.linkedSafe != b.linkedSafe {
+		return a.linkedSafe > b.linkedSafe
+	}
+	if a.linkedProgress != b.linkedProgress {
+		return a.linkedProgress > b.linkedProgress
 	}
 	if a.kills != b.kills {
 		return a.kills > b.kills
@@ -284,9 +290,6 @@ func (a rankKey) better(b rankKey) bool {
 	}
 	if a.escort.survivors != b.escort.survivors {
 		return a.escort.survivors > b.escort.survivors
-	}
-	if a.negSealRejects != b.negSealRejects {
-		return a.negSealRejects > b.negSealRejects
 	}
 	return cmp.Compare(a.damage, b.damage) > 0
 }
@@ -387,15 +390,34 @@ func rankOf(v *Verdict) rankKey {
 	if !v.Won && len(v.CivilianLosses) == 0 && (v.Leaks == 0 || (v.Leaks <= 1 && v.Elapsed >= 300)) {
 		bucket = int(math.Floor(v.bossNetProgress() * 200))
 	}
-	sealRejectOps := map[string]bool{}
-	for _, r := range v.DeployRejected {
-		if reason, _ := r[2].(string); strings.Contains(reason, "源石封印") {
-			if opName, _ := r[1].(string); opName != "" {
-				sealRejectOps[opName] = true
+	// Timeout executions can clamp both clean and leaky defenses to zero life.
+	// Keep a clean defense ahead of add farming, then compare primary HP.
+	linkedSafe, linkedProgress := 0, 0
+	if !v.Won && len(v.CivilianLosses) == 0 && v.Leaks <= 1 {
+		linked, primary, penalty := false, false, false
+		for _, b := range v.bossTargets {
+			if b == nil {
+				continue
+			}
+			if b.conditionalRebirth {
+				linked = true
+			} else if b.maxHP > 0 {
+				primary = true
+				penalty = penalty || b.timeoutPenalty
+			}
+		}
+		if penalty || (linked && primary) {
+			if v.Leaks == 0 && (penalty || v.TimedOut || v.Elapsed >= 300) {
+				linkedSafe = 1
+			}
+			linkedProgress = bucket
+			if v.Leaks == 1 && v.Elapsed < 300 && (penalty || v.TimedOut) {
+				linkedProgress = int(math.Floor(v.bossNetProgress() * 200))
 			}
 		}
 	}
 	return rankKey{
+		linkedSafe: linkedSafe, linkedProgress: linkedProgress,
 		negDeaths:            -v.OperatorDeaths,
 		escort:               barrageProgress(v),
 		stars:                starsOf(v),
@@ -406,7 +428,6 @@ func rankOf(v *Verdict) rankKey {
 		leakProgress:         singleLeakProgress(v),
 		bossLeakChip:         bossLeakChip(v),
 		bossProgressBucket:   bucket,
-		negSealRejects:       -len(sealRejectOps),
 		damage:               v.DamageDealt,
 	}
 }
@@ -1170,6 +1191,24 @@ func SolveWithProgress(level, path string, q SolveQuery, notify func(progress.Sn
 			out.Note = fmt.Sprintf("%s：%s", p.Title, verdictLine(v, maxLife))
 			snap.Evaluated, snap.BestStars, snap.BestLine = stats.Evaluated, starsOf(v), out.Note
 			emit("refining", out.Note)
+		}
+	}
+	// Recheck final timed withdrawals against the windows of the selected
+	// replay. Earlier tactics may have shifted the dependent's death times.
+	if overall != nil && overall.plan != nil && overall.key.linkedSafe > 0 && searchCtx.Err() == nil {
+		for _, p := range finalWindowExtensions(*overall.plan, overall.v) {
+			if searchCtx.Err() != nil {
+				break
+			}
+			plan, v, why, err := evalPlanWithInputsContext(searchCtx, level, path, q, st, p, inputs)
+			if stats.record("refining", why, v, err) && rankOf(v).better(overall.key) {
+				overall.plan, overall.v, overall.key = plan, v, rankOf(v)
+				out.OK = starsOf(v) == 3
+				out.Note = fmt.Sprintf("延后主目标窗口撤退：%s", verdictLine(v, maxLife))
+				if out.OK {
+					break
+				}
+			}
 		}
 	}
 	out.Evaluated = stats.Evaluated

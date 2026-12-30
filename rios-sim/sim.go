@@ -2571,7 +2571,16 @@ func runSimContext(cancelCtx context.Context, spec *Spec) (*Verdict, error) {
 		intrinsicCountTick(enemies, t)
 		for _, e := range enemies {
 			if e.trackWindow {
+				before := len(verdict.VulnerabilityWindows)
 				observeWindow(e, t, verdict)
+				if len(verdict.VulnerabilityWindows) > before && (e.hitboxHalfW > 0 || e.hitboxHalfH > 0) {
+					if b := ctx.bossTarget(e); b != nil {
+						if b.windowBoxes == nil {
+							b.windowBoxes = make(map[int]bossHitbox)
+						}
+						b.windowBoxes[e.windowPhase] = e.bossHitbox()
+					}
+				}
 			}
 		}
 
@@ -5405,6 +5414,16 @@ func namesOp(list []*operator) []string {
 	return out
 }
 
+type bossHitbox struct{ x, y, halfW, halfH float64 }
+
+func (e *enemy) bossHitbox() bossHitbox {
+	return bossHitbox{e.position[0], e.position[1] + e.hitboxOffsetY, e.hitboxHalfW, e.hitboxHalfH}
+}
+
+func (box bossHitbox) covers(rc [2]int) bool {
+	return math.Abs(float64(rc[0])-box.x) <= box.halfW+0.5 && math.Abs(float64(rc[1])-box.y) <= box.halfH+0.5
+}
+
 func inRangeOf(op *operator, enemies []*enemy) []*enemy {
 	out := make([]*enemy, 0, 8)
 	for _, e := range enemies {
@@ -5412,12 +5431,10 @@ func inRangeOf(op *operator, enemies []*enemy) []*enemy {
 			continue
 		}
 		if e.hitboxHalfW > 0 || e.hitboxHalfH > 0 {
-			cx := e.position[0]
-			cy := e.position[1] + e.hitboxOffsetY
+			box := e.bossHitbox()
 			hit := false
 			for _, rc := range op.targetRange() {
-				if math.Abs(float64(rc[0])-cx) <= e.hitboxHalfW+0.5 &&
-					math.Abs(float64(rc[1])-cy) <= e.hitboxHalfH+0.5 {
+				if box.covers(rc) {
 					hit = true
 					break
 				}
@@ -7469,6 +7486,12 @@ func (c *simCtx) bossTarget(e *enemy) *bossTargetProgress {
 func (c *simCtx) markBossConditionalRebirth(e *enemy) {
 	if b := c.bossTarget(e); b != nil {
 		b.conditionalRebirth = true
+	}
+}
+
+func (c *simCtx) markBossOnHitCounter(e *enemy) {
+	if b := c.bossTarget(e); b != nil {
+		b.onHitCounter = true
 	}
 }
 
