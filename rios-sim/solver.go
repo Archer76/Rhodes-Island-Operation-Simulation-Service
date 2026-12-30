@@ -249,9 +249,6 @@ func (a rankKey) better(b rankKey) bool {
 	if a.life != b.life {
 		return a.life > b.life
 	}
-	if a.negSealRejects != b.negSealRejects {
-		return a.negSealRejects > b.negSealRejects
-	}
 	if a.negClearableRemnants != b.negClearableRemnants {
 		return a.negClearableRemnants > b.negClearableRemnants
 	}
@@ -287,6 +284,9 @@ func (a rankKey) better(b rankKey) bool {
 	}
 	if a.escort.survivors != b.escort.survivors {
 		return a.escort.survivors > b.escort.survivors
+	}
+	if a.negSealRejects != b.negSealRejects {
+		return a.negSealRejects > b.negSealRejects
 	}
 	return cmp.Compare(a.damage, b.damage) > 0
 }
