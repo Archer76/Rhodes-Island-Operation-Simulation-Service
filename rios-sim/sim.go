@@ -80,14 +80,17 @@ type enemy struct {
 	countClock           float64
 	spec                 SpawnSpec
 
-	hp          float64
-	position    [2]float64
-	progress    float64
-	legIndex    int
-	legU        float64
-	offMap      bool
-	routePaused bool
-	blockedBy   *operator
+	hp            float64
+	position      [2]float64
+	progress      float64
+	legIndex      int
+	legU          float64
+	offMap        bool
+	routePaused   bool
+	blockedBy     *operator
+	hitboxHalfW   float64
+	hitboxHalfH   float64
+	hitboxOffsetY float64
 
 	//: ---- 天桩-乙（`spec.Diver`；原版 `_pile_diver_tick`，帧序 3.9）
 	//:
@@ -5343,6 +5346,22 @@ func inRangeOf(op *operator, enemies []*enemy) []*enemy {
 	out := make([]*enemy, 0, 8)
 	for _, e := range enemies {
 		if e.hp <= 0 || e.leaked || e.offMap || e.isNeutralAlly() || e.disguisedNeutral {
+			continue
+		}
+		if e.hitboxHalfW > 0 || e.hitboxHalfH > 0 {
+			cx := e.position[0]
+			cy := e.position[1] + e.hitboxOffsetY
+			hit := false
+			for _, rc := range op.targetRange() {
+				if math.Abs(float64(rc[0])-cx) <= e.hitboxHalfW+0.5 &&
+					math.Abs(float64(rc[1])-cy) <= e.hitboxHalfH+0.5 {
+					hit = true
+					break
+				}
+			}
+			if hit {
+				out = append(out, e)
+			}
 			continue
 		}
 		cell := [2]int{int(math.RoundToEven(e.position[0])), int(math.RoundToEven(e.position[1]))}

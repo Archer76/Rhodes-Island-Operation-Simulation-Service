@@ -50,12 +50,18 @@ import (
 const act2MainMobsID = "act2mainss_mobs"
 
 const (
-	// 主线第 15 章 12 名目标敌人 ID
+	// 主线第 15 章目标敌人 ID
 	act2MainMobMpprhd  = "enemy_10072_mpprhd"
+	act2MainMobMpcata  = "enemy_10074_mpcata"
+	act2MainMobMpcata2 = "enemy_10074_mpcata_2"
 	act2MainMobMpwrj   = "enemy_10075_mpwrj"
 	act2MainMobMpwrj2  = "enemy_10075_mpwrj_2"
+	act2MainMobMpgrou  = "enemy_10076_mpgrou"
+	act2MainMobMpgrou2 = "enemy_10076_mpgrou_2"
 	act2MainMobMpbarr  = "enemy_10077_mpbarr"
 	act2MainMobMpbarr2 = "enemy_10077_mpbarr_2"
+	act2MainMobMprein  = "enemy_10078_mprein"
+	act2MainMobMprein2 = "enemy_10078_mprein_2"
 	act2MainMobMpmage  = "enemy_10079_mpmage"
 	act2MainMobMpmage2 = "enemy_10079_mpmage_2"
 	act2MainMobMpiced  = "enemy_10080_mpiced"
@@ -107,9 +113,18 @@ func init() {
 }
 
 func isAct2MainMobMpprhd(id string) bool { return id == act2MainMobMpprhd }
-func isAct2MainMobMpwrj(id string) bool  { return id == act2MainMobMpwrj || id == act2MainMobMpwrj2 }
+func isAct2MainMobMpcata(id string) bool {
+	return id == act2MainMobMpcata || id == act2MainMobMpcata2
+}
+func isAct2MainMobMpwrj(id string) bool { return id == act2MainMobMpwrj || id == act2MainMobMpwrj2 }
+func isAct2MainMobMpgrou(id string) bool {
+	return id == act2MainMobMpgrou || id == act2MainMobMpgrou2
+}
 func isAct2MainMobMpbarr(id string) bool {
 	return id == act2MainMobMpbarr || id == act2MainMobMpbarr2
+}
+func isAct2MainMobMprein(id string) bool {
+	return id == act2MainMobMprein || id == act2MainMobMprein2
 }
 func isAct2MainMobMpmage(id string) bool {
 	return id == act2MainMobMpmage || id == act2MainMobMpmage2
@@ -125,7 +140,9 @@ func isAct2MainMobMpprss(id string) bool { return id == act2MainMobMpprss }
 func isAct2MainMobTarget(id string) bool {
 	return isAct2MainMobMpprhd(id) ||
 		isAct2MainMobMpwrj(id) ||
+		isAct2MainMobMpgrou(id) ||
 		isAct2MainMobMpbarr(id) ||
+		isAct2MainMobMprein(id) ||
 		isAct2MainMobMpmage(id) ||
 		isAct2MainMobMpiced(id) ||
 		isAct2MainMobMpplai(id) ||
@@ -195,6 +212,7 @@ type act2MainMobsCtxState struct {
 	Enemies        map[*enemy]*act2MainMobState
 	PendingGrabs   []act2MainGrabOrder
 	SealedCards    map[string]float64 // char_id -> remaining seal duration (s)
+	SealedCells    map[[2]int]bool    // 被“寒灾回响”/“风雪中的影子”亡语封印的地块
 	CostLockActive bool
 }
 
@@ -203,14 +221,36 @@ func ensureAct2MainMobsCtx(ctx *simCtx) *act2MainMobsCtxState {
 		return nil
 	}
 	if cs, ok := getCtxActState[act2MainMobsCtxState](ctx, act2MainMobsID); ok && cs != nil {
+		if cs.SealedCells == nil {
+			cs.SealedCells = map[[2]int]bool{}
+		}
 		return cs
 	}
 	cs := &act2MainMobsCtxState{
 		Enemies:     map[*enemy]*act2MainMobState{},
 		SealedCards: map[string]float64{},
+		SealedCells: map[[2]int]bool{},
 	}
 	setCtxActState(ctx, act2MainMobsID, cs)
 	return cs
+}
+
+// sealAct2MainCards 一次性源石封印待部署区中部署费用最高 > 最右侧的至多 count 名干员 duration 秒。
+func sealAct2MainCards(ctx *simCtx, count int, duration float64) []string {
+	if ctx == nil || count <= 0 || duration <= 0 {
+		return nil
+	}
+	cs := ensureAct2MainMobsCtx(ctx)
+	var sealed []string
+	for i := 0; i < count; i++ {
+		cid := act2MainMobPickCardBoomTarget(ctx, cs)
+		if cid == "" {
+			break
+		}
+		cs.SealedCards[cid] = duration
+		sealed = append(sealed, cid)
+	}
+	return sealed
 }
 
 // QueueAct2MainMpprhdGrab 向侵入式调用队列追加一条抓取部署指令（GrabBegin -> GrabEnd）。
@@ -249,8 +289,9 @@ func getOrInitAct2MainMobState(cs *act2MainMobsCtxState, e *enemy) *act2MainMobS
 }
 
 // act2MainMobIsStaticDeviceCandidate 判断侵入式调用将其部署到高地时是否转为静态装置态。
+// PRTS 完整名单：冰镇/加热饮料机、“寒灾回响”/“风雪中的影子”、稳定/活性态萨卡兹术师结晶。
 func act2MainMobIsStaticDeviceCandidate(enemyID string) bool {
-	return isAct2MainMobMpmage(enemyID)
+	return isAct2MainMobMpmage(enemyID) || isAct2MainMobMpcata(enemyID) || isAct2MainMobMpgrou(enemyID)
 }
 
 // act2MainMobCellOccupied 检查目标格是否已被存活我方干员占据。
@@ -519,6 +560,9 @@ func (act2MainMobsBattleHook) OnEnemyInit(e *enemy) {
 			e.spec.AttackRange = 1.5
 		}
 
+	case isAct2MainMobMpgrou(e.spec.EnemyID), isAct2MainMobMpmage(e.spec.EnemyID):
+		e.spec.DamageType = "MAGIC"
+
 	case isAct2MainMobMpiced(e.spec.EnemyID):
 		e.spec.IsFlying = true
 
@@ -558,7 +602,10 @@ func (act2MainMobsBattleHook) ValidateOperatorDeploy(ctx *simCtx, op *operator, 
 		return ActivityDeployDecision{}
 	}
 	if rem, sealed := cs.SealedCards[op.spec.CharID]; sealed && rem > 0 {
-		return ActivityDeployDecision{RejectReason: "源石封印(静滞虚幻)"}
+		return ActivityDeployDecision{RejectReason: "源石封印(静滞虚幻/拟态机械)"}
+	}
+	if cs.SealedCells[cell] {
+		return ActivityDeployDecision{RejectReason: "封印的地面(风雪中的影子)"}
 	}
 	return ActivityDeployDecision{}
 }
@@ -680,6 +727,24 @@ func (act2MainMobsBattleHook) OnEnemyAttack(e *enemy, op *operator, ops []*opera
 		isAct2MainMobMpprss(e.spec.EnemyID):
 		return true
 
+	case isAct2MainMobMprein(e.spec.EnemyID):
+		// 固化/活性源石巨像：普攻对主目标及目标半径 1.5 范围内所有存活我方单位造成 100% ATK 物理溅射伤害
+		if op == nil {
+			return true
+		}
+		center := op.cell
+		atkVal := e.atk()
+		for _, tgt := range ops {
+			if tgt == nil || !tgt.alive() {
+				continue
+			}
+			if tgt == op || math.Hypot(tgt.cell[0]-center[0], tgt.cell[1]-center[1]) <= 1.5+1e-9 {
+				dmg := resolveDamage(atkVal, "PHYSICAL", 1.0, tgt.defense(), tgt.res(), tgt.dodgeVs("PHYSICAL"))
+				tgt.takeWithMeta(dmg, "PHYSICAL", nil, 0)
+			}
+		}
+		return true
+
 	case isAct2MainMobMpplai(e.spec.EnemyID):
 		if e.sim == nil {
 			return true
@@ -761,15 +826,41 @@ func (act2MainMobsBattleHook) OnEnemyDamagedTyped(e *enemy, dealt float64, dmgTy
 }
 
 func (act2MainMobsBattleHook) OnEnemyDeath(e *enemy, ctx *simCtx, life *int, t float64) {
-	if e == nil || ctx == nil || !isAct2MainMobMpmage(e.spec.EnemyID) {
+	if e == nil || ctx == nil {
 		return
 	}
-	cs := ensureAct2MainMobsCtx(ctx)
-	st := getOrInitAct2MainMobState(cs, e)
-	st.StopCostFlying = false
-	st.StopCostFlightRem = 0
-	st.StopCostActive = false
-	st.StopCostActiveRem = 0
+	if isAct2MainMobMpmage(e.spec.EnemyID) {
+		cs := ensureAct2MainMobsCtx(ctx)
+		st := getOrInitAct2MainMobState(cs, e)
+		st.StopCostFlying = false
+		st.StopCostFlightRem = 0
+		st.StopCostActive = false
+		st.StopCostActiveRem = 0
+		return
+	}
+	if isAct2MainMobMpgrou(e.spec.EnemyID) && e.silenceTimer <= 0 {
+		// “寒灾回响”/“风雪中的影子”未被沉默时死亡：若所在地块可部署，清除格上所有我方单位并永久封印该地块
+		cell := [2]int{int(math.RoundToEven(e.position[0])), int(math.RoundToEven(e.position[1]))}
+		deployable := true
+		if mainCS, ok := getCtxActState[act2MainCtxState](ctx, act2MainID); ok && mainCS != nil && len(mainCS.DeployableCells) > 0 {
+			deployable = mainCS.DeployableCells[cell]
+		}
+		if deployable {
+			cs := ensureAct2MainMobsCtx(ctx)
+			cs.SealedCells[cell] = true
+			if ctx.ops != nil {
+				for _, op := range *ctx.ops {
+					if op == nil || !op.alive() {
+						continue
+					}
+					oc := [2]int{int(math.RoundToEven(op.cell[0])), int(math.RoundToEven(op.cell[1]))}
+					if oc == cell {
+						op.take(op.hp + 999999.0)
+					}
+				}
+			}
+		}
+	}
 }
 
 func (act2MainMobsBattleHook) TickEnemies(ctx *simCtx, dt, t float64) {

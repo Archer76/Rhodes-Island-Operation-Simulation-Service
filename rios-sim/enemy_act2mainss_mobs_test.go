@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"math"
 	"testing"
 )
@@ -558,4 +559,127 @@ func TestAct2MainssMobs_Mpprss(t *testing.T) {
 	if st.EffectTriggerCount != 2 || math.Abs(st.LastEffectTime-108.0) > 1e-6 {
 		t.Fatalf("expected 2nd trigger at 108s, got count=%d t=%v", st.EffectTriggerCount, st.LastEffectTime)
 	}
+}
+
+func TestAct2MainAuditSixEnemiesFixes(t *testing.T) {
+	t.Run("mpprme_cardboom_seals_top4_and_magic_dmg", func(t *testing.T) {
+		mainHook := act2MainBattleHook{}
+		mobsHook := act2MainMobsBattleHook{}
+		now := 0.0
+		cost := 50.0
+		cfgBlob, _ := json.Marshal(act2MainMechConfig{Enabled: true, PrtsTimeout: 420})
+		spec := &Spec{MechConfig: map[string]json.RawMessage{act2MainID: cfgBlob}, CostTime: 1, CostMax: 99}
+		ops := []*operator{
+			{spec: OperatorSpec{CharID: "op_low", DeployCost: 8}},
+			{spec: OperatorSpec{CharID: "op_c1", DeployCost: 20}},
+			{spec: OperatorSpec{CharID: "op_c2", DeployCost: 21}},
+			{spec: OperatorSpec{CharID: "op_c3", DeployCost: 22}},
+			{spec: OperatorSpec{CharID: "op_c4", DeployCost: 24}},
+		}
+		ctx := &simCtx{verdict: &Verdict{}, time: &now, cost: &cost, spec: spec, objs: &ops, onField: map[string]*operator{}}
+		mainHook.OnBattleStart(ctx, spec)
+		mobsHook.OnBattleStart(ctx, spec)
+
+		me := &enemy{spec: SpawnSpec{EnemyID: "enemy_1565_mpprme", Name: "拟态机械", HP: 25000, ATK: 600, Interval: 4.0}, hp: 25000, sim: ctx}
+		enemies := []*enemy{me}
+		ctx.enemies = &enemies
+		mainHook.OnEnemyInit(me)
+
+		if me.spec.DamageType != "MAGIC" {
+			t.Fatalf("expected mpprme DamageType=MAGIC, got %q", me.spec.DamageType)
+		}
+		// 5s cast + 1s flight = 6s explodes and seals top 4 highest-cost cards for 20s
+		mainHook.TickEnemies(ctx, 5.0, 5.0)
+		mainHook.TickEnemies(ctx, 1.0, 6.0)
+		for _, cid := range []string{"op_c1", "op_c2", "op_c3", "op_c4"} {
+			dec := mobsHook.ValidateOperatorDeploy(ctx, &operator{spec: OperatorSpec{CharID: cid}}, [2]int{1, 1}, 6.0)
+			if dec.RejectReason == "" {
+				t.Fatalf("expected %s to be sealed by mpprme CardBoom", cid)
+			}
+		}
+		if dec := mobsHook.ValidateOperatorDeploy(ctx, &operator{spec: OperatorSpec{CharID: "op_low"}}, [2]int{1, 1}, 6.0); dec.RejectReason != "" {
+			t.Fatalf("expected lowest-cost op_low NOT sealed, got %q", dec.RejectReason)
+		}
+		// After 20s expires, all 4 unseal
+		mobsHook.TickEnemies(ctx, 20.1, 26.1)
+		if dec := mobsHook.ValidateOperatorDeploy(ctx, &operator{spec: OperatorSpec{CharID: "op_c4"}}, [2]int{1, 1}, 26.1); dec.RejectReason != "" {
+			t.Fatalf("expected op_c4 unsealed after 20s, got %q", dec.RejectReason)
+		}
+	})
+
+	t.Run("mpgrou_magic_and_death_clears_seals_cell", func(t *testing.T) {
+		hook := act2MainMobsBattleHook{}
+		now := 0.0
+		victim := &operator{spec: OperatorSpec{CharID: "op_v", MaxHP: 3000}, hp: 3000, cell: [2]float64{4, 3}}
+		ops := []*operator{victim}
+		ctx := &simCtx{verdict: &Verdict{}, time: &now, ops: &ops}
+		hook.OnBattleStart(ctx, nil)
+
+		g := &enemy{spec: SpawnSpec{EnemyID: act2MainMobMpgrou2, Name: "“风雪中的影子”", HP: 9000, ATK: 450}, hp: 9000, position: [2]float64{4, 3}, sim: ctx}
+		hook.OnEnemyInit(g)
+		if g.spec.DamageType != "MAGIC" {
+			t.Fatalf("expected mpgrou_2 DamageType=MAGIC, got %q", g.spec.DamageType)
+		}
+		hook.OnEnemyDeath(g, ctx, nil, 10.0)
+		if victim.alive() {
+			t.Fatalf("expected operator standing on mpgrou_2 death cell to be cleared")
+		}
+		dec := hook.ValidateOperatorDeploy(ctx, &operator{spec: OperatorSpec{CharID: "op_new"}}, [2]int{4, 3}, 11.0)
+		if dec.RejectReason == "" {
+			t.Fatalf("expected death cell (4,3) to be permanently sealed")
+		}
+		// Silenced mpgrou_2 should NOT seal cell on death
+		gSilenced := &enemy{spec: SpawnSpec{EnemyID: act2MainMobMpgrou2, HP: 9000}, hp: 9000, position: [2]float64{5, 3}, silenceTimer: 5.0, sim: ctx}
+		hook.OnEnemyDeath(gSilenced, ctx, nil, 12.0)
+		if dec2 := hook.ValidateOperatorDeploy(ctx, &operator{spec: OperatorSpec{CharID: "op_new"}}, [2]int{5, 3}, 12.5); dec2.RejectReason != "" {
+			t.Fatalf("silenced mpgrou_2 should not seal cell, got %q", dec2.RejectReason)
+		}
+	})
+
+	t.Run("mprein_physical_splash_and_mpmage_magic", func(t *testing.T) {
+		hook := act2MainMobsBattleHook{}
+		now := 0.0
+		ctx := &simCtx{verdict: &Verdict{}, time: &now}
+		hook.OnBattleStart(ctx, nil)
+
+		mage := &enemy{spec: SpawnSpec{EnemyID: act2MainMobMpmage2, HP: 10000}, hp: 10000, sim: ctx}
+		hook.OnEnemyInit(mage)
+		if mage.spec.DamageType != "MAGIC" {
+			t.Fatalf("expected mpmage_2 DamageType=MAGIC, got %q", mage.spec.DamageType)
+		}
+
+		mainTgt := &operator{spec: OperatorSpec{CharID: "op_a", MaxHP: 5000, DEF: 500}, hp: 5000, cell: [2]float64{5, 5}}
+		nearTgt := &operator{spec: OperatorSpec{CharID: "op_b", MaxHP: 5000, DEF: 500}, hp: 5000, cell: [2]float64{6, 5}}
+		farTgt := &operator{spec: OperatorSpec{CharID: "op_c", MaxHP: 5000, DEF: 500}, hp: 5000, cell: [2]float64{8, 5}}
+		ops := []*operator{mainTgt, nearTgt, farTgt}
+		golem := &enemy{spec: SpawnSpec{EnemyID: act2MainMobMprein2, ATK: 1500, HP: 16000}, hp: 16000, sim: ctx}
+		if !hook.OnEnemyAttack(golem, mainTgt, ops, []*enemy{golem}, ctx.verdict, 1.0) {
+			t.Fatalf("expected mprein_2 OnEnemyAttack handled")
+		}
+		if mainTgt.hp != 4000 || nearTgt.hp != 4000 || farTgt.hp != 5000 {
+			t.Fatalf("expected 1000 splash dmg to main+near only, got hp=(%v, %v, %v)", mainTgt.hp, nearTgt.hp, farTgt.hp)
+		}
+	})
+
+	t.Run("mpprts_giant_hitbox_and_mpprhd_candidates", func(t *testing.T) {
+		mainHook := act2MainBattleHook{}
+		cfgBlob, _ := json.Marshal(act2MainMechConfig{Enabled: true, PrtsTimeout: 420})
+		spec := &Spec{MechConfig: map[string]json.RawMessage{act2MainID: cfgBlob}}
+		ctx := &simCtx{spec: spec}
+		mainHook.OnBattleStart(ctx, spec)
+
+		prts := &enemy{spec: SpawnSpec{EnemyID: "enemy_1564_mpprts", HP: 50000}, hp: 50000, position: [2]float64{1, 7}, sim: ctx}
+		mainHook.OnEnemyInit(prts)
+		// Operator whose range only covers (2, 5) — 1 tile right & 2 tiles up (within 2.95x4.95 box offset y-2.0)
+		op := &operator{spec: OperatorSpec{Range: [][2]int{{2, 5}}}}
+		hits := inRangeOf(op, []*enemy{prts})
+		if len(hits) != 1 {
+			t.Fatalf("expected mpprts giant hitbox hit by (2,5), got %d hits", len(hits))
+		}
+		for _, id := range []string{act2MainMobMpcata, act2MainMobMpcata2, act2MainMobMpgrou, act2MainMobMpgrou2, act2MainMobMpmage, act2MainMobMpmage2} {
+			if !act2MainMobIsStaticDeviceCandidate(id) {
+				t.Fatalf("expected %s to be static device candidate", id)
+			}
+		}
+	})
 }

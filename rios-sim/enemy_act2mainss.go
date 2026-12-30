@@ -20,11 +20,12 @@ func init() {
 }
 
 type act2MainMechConfig struct {
-	Enabled      bool     `json:"enabled"`
-	StageCode    string   `json:"stage_code,omitempty"`
-	WeakNodes    [][2]int `json:"weak_nodes,omitempty"`
-	PrtsTimeout  float64  `json:"prts_timeout,omitempty"` // 默认 420s，测试可覆写
-	AsclShieldHP float64  `json:"ascl_shield_hp,omitempty"`
+	Enabled         bool     `json:"enabled"`
+	StageCode       string   `json:"stage_code,omitempty"`
+	WeakNodes       [][2]int `json:"weak_nodes,omitempty"`
+	DeployableCells [][2]int `json:"deployable_cells,omitempty"`
+	PrtsTimeout     float64  `json:"prts_timeout,omitempty"` // 默认 420s，测试可覆写
+	AsclShieldHP    float64  `json:"ascl_shield_hp,omitempty"`
 }
 
 func buildAct2MainMechSpec(st *Stage, raw map[string]json.RawMessage, difficulty string, out *MechOut) error {
@@ -42,6 +43,14 @@ func buildAct2MainMechSpec(st *Stage, raw map[string]json.RawMessage, difficulty
 		Enabled:     true,
 		StageCode:   st.Code,
 		PrtsTimeout: 420.0,
+	}
+	for y := 0; y < st.Map.Height && y < len(st.Map.Tiles); y++ {
+		for x := 0; x < st.Map.Width && x < len(st.Map.Tiles[y]); x++ {
+			tile := st.Map.Tiles[y][x]
+			if tile.Buildable != "" && !strings.EqualFold(tile.Buildable, "NONE") {
+				cfg.DeployableCells = append(cfg.DeployableCells, [2]int{x, y})
+			}
+		}
 	}
 	if raw != nil && len(raw["predefines"]) > 0 {
 		pre, err := parseChapterPredefines(raw["predefines"], st.Map.Height)
@@ -74,10 +83,11 @@ type act2MainWeakNode struct {
 }
 
 type act2MainCtxState struct {
-	Enabled      bool
-	PrtsTimeout  float64
-	AsclShieldHP float64
-	WeakNodes    []*act2MainWeakNode
+	Enabled         bool
+	PrtsTimeout     float64
+	AsclShieldHP    float64
+	WeakNodes       []*act2MainWeakNode
+	DeployableCells map[[2]int]bool
 	// 记录已通过 elemDefDown / elemResDown 施加给干员的弱化差值，以便精确还原
 	OpDefDebuff map[*operator]float64
 	OpResDebuff map[*operator]float64
@@ -95,22 +105,25 @@ type act2MainEnemyState struct {
 	PrtsNodeCD       float64
 
 	// mpprme
-	BaseInterval float64
-	Reborning    bool
-	RebornRem    float64
-	RebornCount  int
-	AtkStacks    int // +100 ATK per stack, max 5
-	FireBallCD   float64
-	FireBallRem  float64
-	FlyCD        float64
-	FlyRem       float64
-	Hovering     bool
-	HoverRem     float64
-	HoverStartHP float64
-	FlyRayCD     float64
-	FlyRayRem    float64
-	RayActiveRem float64
-	RayTickAccum float64
+	BaseInterval      float64
+	Reborning         bool
+	RebornRem         float64
+	RebornCount       int
+	AtkStacks         int // +100 ATK per stack, max 5
+	CardBoomRem       float64
+	CardBoomFlying    bool
+	CardBoomFlightRem float64
+	FireBallCD        float64
+	FireBallRem       float64
+	FlyCD             float64
+	FlyRem            float64
+	Hovering          bool
+	HoverRem          float64
+	HoverStartHP      float64
+	FlyRayCD          float64
+	FlyRayRem         float64
+	RayActiveRem      float64
+	RayTickAccum      float64
 
 	// mpascl
 	ShieldHP     float64
@@ -140,13 +153,18 @@ func (act2MainBattleHook) OnBattleStart(ctx *simCtx, spec *Spec) {
 	for _, c := range cfg.WeakNodes {
 		nodes = append(nodes, &act2MainWeakNode{Cell: c})
 	}
+	depCells := make(map[[2]int]bool, len(cfg.DeployableCells))
+	for _, c := range cfg.DeployableCells {
+		depCells[c] = true
+	}
 	setCtxActState(ctx, act2MainID, &act2MainCtxState{
-		Enabled:      true,
-		PrtsTimeout:  cfg.PrtsTimeout,
-		AsclShieldHP: cfg.AsclShieldHP,
-		WeakNodes:    nodes,
-		OpDefDebuff:  map[*operator]float64{},
-		OpResDebuff:  map[*operator]float64{},
+		Enabled:         true,
+		PrtsTimeout:     cfg.PrtsTimeout,
+		AsclShieldHP:    cfg.AsclShieldHP,
+		WeakNodes:       nodes,
+		DeployableCells: depCells,
+		OpDefDebuff:     map[*operator]float64{},
+		OpResDebuff:     map[*operator]float64{},
 	})
 }
 
@@ -162,6 +180,10 @@ func (act2MainBattleHook) OnEnemyInit(e *enemy) {
 	switch {
 	case strings.HasPrefix(id, "enemy_1564_mpprts"):
 		e.spec.Unblockable = true
+		// 巨型单位：受击判定区域为长 2.95 高 4.95 的长方形，游戏内向上偏移 2.0（MAA Y 向下口径为 -2.0）
+		e.hitboxHalfW = 2.95 / 2.0
+		e.hitboxHalfH = 4.95 / 2.0
+		e.hitboxOffsetY = -2.0
 		setEnemyActState(e, act2MainID, &act2MainEnemyState{
 			Kind:         "mpprts",
 			TimeoutLimit: cs.PrtsTimeout,
@@ -169,6 +191,7 @@ func (act2MainBattleHook) OnEnemyInit(e *enemy) {
 		})
 	case strings.HasPrefix(id, "enemy_1565_mpprme"):
 		e.sim.markBossConditionalRebirth(e)
+		e.spec.DamageType = "MAGIC"
 		baseInt := e.spec.Interval
 		if baseInt <= 0 {
 			baseInt = 3.0
@@ -176,6 +199,7 @@ func (act2MainBattleHook) OnEnemyInit(e *enemy) {
 		setEnemyActState(e, act2MainID, &act2MainEnemyState{
 			Kind:         "mpprme",
 			BaseInterval: baseInt,
+			CardBoomRem:  5.0,
 			FireBallCD:   12.0,
 			FireBallRem:  12.0,
 			FlyCD:        35.0,
@@ -345,6 +369,9 @@ func act2MainEndMpprmeReborn(me *enemy, mest *act2MainEnemyState) {
 	}
 	mest.FlyCD = 50.0
 	mest.FlyRem = 50.0
+	mest.CardBoomRem = 5.0
+	mest.CardBoomFlying = false
+	mest.CardBoomFlightRem = 0
 	me.invincible = false
 	me.hp = me.spec.HP
 	me.sim.markBossConditionalRebirth(me)
@@ -545,15 +572,24 @@ func (act2MainBattleHook) TickEnemies(ctx *simCtx, dt, t float64) {
 			} else {
 				e.invincible = false
 			}
-			// 定期激活地图上的弱化节点（PRTS 20s 模式）
+			// 仅在场上无存活侵入式调用(mpprhd)时由 PRTS 兜底远程激活弱化节点，避免与 mpprhd.Click 双重激活
 			if len(cs.WeakNodes) > 0 {
-				st.PrtsNodeCD -= dt
-				if st.PrtsNodeCD <= 0 {
-					st.PrtsNodeCD = 35.0
-					for _, n := range cs.WeakNodes {
-						if n.PlayerRem <= 0 {
-							n.PrtsRem = 20.0
-							break
+				hasMpprhd := false
+				for _, cand := range *ctx.enemies {
+					if cand != nil && cand.alive() && !cand.leaked && !cand.offMap && isAct2MainMobMpprhd(cand.spec.EnemyID) {
+						hasMpprhd = true
+						break
+					}
+				}
+				if !hasMpprhd {
+					st.PrtsNodeCD -= dt
+					if st.PrtsNodeCD <= 0 {
+						st.PrtsNodeCD = 35.0
+						for _, n := range cs.WeakNodes {
+							if n.PlayerRem <= 0 {
+								n.PrtsRem = 20.0
+								break
+							}
 						}
 					}
 				}
@@ -566,6 +602,22 @@ func (act2MainBattleHook) TickEnemies(ctx *simCtx, dt, t float64) {
 					act2MainEndMpprmeReborn(e, st)
 				}
 				continue
+			}
+			// CardBoom (限制写入: init=5, cd=999, duration=20): 源石封印待部署区费用最高>最右侧的 4 名干员 20s
+			if st.CardBoomFlying {
+				st.CardBoomFlightRem -= dt
+				if st.CardBoomFlightRem <= 1e-9 {
+					st.CardBoomFlying = false
+					st.CardBoomFlightRem = 0
+					sealAct2MainCards(ctx, 4, act2MainCardBoomDurationSec)
+				}
+			} else {
+				st.CardBoomRem -= dt
+				if st.CardBoomRem <= 1e-9 {
+					st.CardBoomRem = 999.0
+					st.CardBoomFlying = true
+					st.CardBoomFlightRem = act2MainCardBoomFlightSec
+				}
 			}
 			// Hover 倒计时
 			if st.Hovering {
@@ -594,7 +646,7 @@ func (act2MainBattleHook) TickEnemies(ctx *simCtx, dt, t float64) {
 					}
 				}
 			}
-			// FireBall (cd=12/init=12): 半径 1.5 法术溅射，240% 随距离衰减至 100%
+			// FireBall (cd=12/init=12): 光球每飞行 0.25s，影响半径 -0.075(至 0.45)，伤害倍率 -10%(至 100%)，最多衰减 14 次
 			st.FireBallRem -= dt
 			if st.FireBallRem <= 0 {
 				st.FireBallRem = st.FireBallCD
@@ -605,20 +657,26 @@ func (act2MainBattleHook) TickEnemies(ctx *simCtx, dt, t float64) {
 				if center != nil {
 					dest := center.cell
 					atkVal := e.atk()
-					deliver := func(_ float64, _ *Verdict) {
+					castT := t
+					deliver := func(hitT float64, _ *Verdict) {
 						if ctx.ops == nil {
 							return
 						}
+						flight := hitT - castT
+						if flight < 0 {
+							flight = 0
+						}
+						steps := int(flight / 0.25)
+						if steps > 14 {
+							steps = 14
+						}
+						radius := math.Max(0.45, 1.5-0.075*float64(steps))
+						scale := math.Max(1.0, 2.4-0.1*float64(steps))
 						for _, op := range *ctx.ops {
 							if op == nil || !op.alive() {
 								continue
 							}
-							d := math.Hypot(op.cell[0]-dest[0], op.cell[1]-dest[1])
-							if d <= 1.5 {
-								scale := 2.4 - 1.4*(d/1.5)
-								if scale < 1.0 {
-									scale = 1.0
-								}
+							if math.Hypot(op.cell[0]-dest[0], op.cell[1]-dest[1]) <= radius+1e-9 {
 								dmg := resolveDamage(atkVal*scale, "MAGIC", 1.0, op.defense(), op.res(), op.dodgeVs("MAGIC"))
 								op.takeWithMeta(dmg, "MAGIC", nil, 0)
 							}
@@ -657,7 +715,8 @@ func (act2MainBattleHook) TickEnemies(ctx *simCtx, dt, t float64) {
 									}
 								}
 								if hit {
-									dmg := resolveDamage(e.atk()*0.50, "MAGIC", 1.0, op.defense(), op.res(), op.dodgeVs("MAGIC"))
+									// 法术生命流失：受法抗影响，无视闪避
+									dmg := resolveDamage(e.atk()*0.50, "MAGIC", 1.0, op.defense(), op.res(), 0)
 									op.takeWithMeta(dmg, "MAGIC", nil, 0)
 								}
 							}
@@ -679,7 +738,7 @@ func (act2MainBattleHook) TickEnemies(ctx *simCtx, dt, t float64) {
 							st.RayTickAccum = 0
 							if !st.Hovering {
 								st.Hovering = true
-								st.HoverRem = 20.0
+								st.HoverRem = 25.0
 								st.HoverStartHP = e.hp
 								e.spec.IsFlying = true
 								releaseEnemyBlock(e)
