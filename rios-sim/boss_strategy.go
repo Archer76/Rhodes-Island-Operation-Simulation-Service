@@ -15,18 +15,21 @@ type FamilyID string
 const (
 	FamilyPRTSLinkedRebirth FamilyID = "prts_linked_rebirth"
 	FamilyCardSealAvoidance FamilyID = "card_seal_avoidance"
+	FamilyBarrageEscort     FamilyID = "barrage_escort"
 )
 
 // Encounter is an immutable, mechanism-level summary of a stage encounter.
 // Strategies inspect Encounter only — never simCtx, enemy pointers, stage codes,
 // or literal production coordinates.
 type Encounter struct {
-	HasLinkedRebirth bool
-	HasOnHitCounter  bool
-	HasVulnWindows   bool
-	HasCardSeal      bool
-	CardSeals        []CardSealWindow
-	BossTargets      map[int]EncounterTarget
+	HasLinkedRebirth  bool
+	HasOnHitCounter   bool
+	HasVulnWindows    bool
+	HasCardSeal       bool
+	HasScreenBarrage  bool
+	HasCivilianLosses bool
+	CardSeals         []CardSealWindow
+	BossTargets       map[int]EncounterTarget
 }
 
 // EncounterTarget describes a resolved boss target observed in simulation.
@@ -81,6 +84,7 @@ type SearchView struct {
 	BaseCands   []CandidateRow
 	Roles       map[string]opRoleInfo
 	RespawnByOp map[string]float64
+	AllyPool    *allyCoveragePool
 	Roster      *core.RosterRead
 	MaxOps      int
 	Support     string
@@ -124,6 +128,11 @@ var bossStrategyRegistry = []Registration{
 		New:    newCardSealAvoidanceStrategy,
 	},
 	{
+		Family: FamilyBarrageEscort,
+		Match:  matchBarrageEscort,
+		New:    newBarrageEscortStrategy,
+	},
+	{
 		Family: FamilyPRTSLinkedRebirth,
 		Match:  matchPRTSLinkedRebirth,
 		New:    newPRTSLinkedRebirthStrategy,
@@ -144,6 +153,10 @@ func buildEncounterFromVerdict(v *Verdict) Encounter {
 		enc.HasCardSeal = true
 		enc.CardSeals = slices.Clone(v.CardSealWindows)
 	}
+	if barrageProgress(v).waves > 0 {
+		enc.HasScreenBarrage = true
+	}
+	enc.HasCivilianLosses = len(v.CivilianLosses) > 0
 	for idx, bt := range v.bossTargets {
 		if bt == nil {
 			continue
@@ -326,6 +339,81 @@ func (s cardSealAvoidanceStrategy) Propose(view SearchView, emit func(Move) bool
 		allowSameCell: true,
 	}
 	emit(Move{Candidate: cand})
+}
+
+// --- Screen-Barrage Civilian Escort Strategy Family (Black Snake Fireball Barrage) ---
+
+func matchBarrageEscort(enc Encounter) bool {
+	return enc.HasScreenBarrage
+}
+
+func newBarrageEscortStrategy(_ Encounter) BossStrategy {
+	return barrageEscortStrategy{}
+}
+
+type barrageEscortStrategy struct{}
+
+func (barrageEscortStrategy) Targets(Encounter) TargetSet { return TargetSet{} }
+
+func (barrageEscortStrategy) Bias(l Loadout, _ TargetSet) MatchDelta {
+	bonus := 0.0
+	if l.Tags["projectile_intercept"] {
+		bonus += 24.0
+	}
+	if l.Tags["global_heal"] || l.Tags["medic"] {
+		bonus += 10.0
+	}
+	if bonus == 0 {
+		return MatchDelta{}
+	}
+	return MatchDelta{
+		Bonus:  bonus,
+		Reason: "全屏弹幕护航与弹道拦截适配",
+	}
+}
+
+func (barrageEscortStrategy) Progress(tr Trace, _ TargetSet) ProgressKey {
+	if tr.Verdict == nil {
+		return ProgressKey{}
+	}
+	bp := barrageProgress(tr.Verdict)
+	if bp.waves == 0 {
+		return ProgressKey{}
+	}
+	ratio := float64(bp.safeWaves) / float64(bp.waves)
+	return ProgressKey{
+		PrimaryProgress: ratio,
+		Bucket:          bp.totalSafeWaves,
+	}
+}
+
+func (barrageEscortStrategy) Propose(view SearchView, emit func(Move) bool) {
+	if view.Budget <= 0 || view.Stage == nil || view.Seed.plan == nil || view.Seed.v == nil {
+		return
+	}
+	if len(view.Seed.v.CivilianLosses) == 0 {
+		return
+	}
+	cands := escortReturnsWithBench(
+		view.Stage,
+		view.Seed,
+		view.BaseCands,
+		view.Roles,
+		view.RespawnByOp,
+		view.AllyPool,
+		view.Roster,
+		view.MaxOps,
+	)
+	emitted := 0
+	for _, tc := range cands {
+		if emitted >= view.Budget {
+			return
+		}
+		emitted++
+		if !emit(Move{Candidate: tc}) {
+			return
+		}
+	}
 }
 
 // --- PRTS Linked-Rebirth Strategy Family ---

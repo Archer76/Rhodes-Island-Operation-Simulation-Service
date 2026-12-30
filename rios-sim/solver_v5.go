@@ -2442,7 +2442,31 @@ func (pool *lnsBatch) addSeed(st *Stage, sd scoredState, baseCands, fallbackCand
 	gap := buildOpeningGapCandidates(st, sd, roles, leakIdx, roster, pool.maxOps)
 	queue(len(gap), gap)
 	queue(10, hiddenCrossings(st, sd, roles, altSkills, leakIdx, roster, pool.maxOps))
-	queue(36, escortReturnsWithBench(st, sd, baseCands, roles, respawnByOp, allyPool, roster, pool.maxOps))
+	if sd.v != nil {
+		enc := buildEncounterFromVerdict(sd.v)
+		for _, b := range ResolveBossStrategies(enc) {
+			if b.Family != FamilyBarrageEscort {
+				continue
+			}
+			var barrageMoves []tacticalCandidate
+			b.Strategy.Propose(SearchView{
+				Stage:       st,
+				Seed:        sd,
+				BaseCands:   baseCands,
+				Roles:       roles,
+				RespawnByOp: respawnByOp,
+				AllyPool:    allyPool,
+				Roster:      roster,
+				MaxOps:      pool.maxOps,
+				Targets:     b.Targets,
+				Budget:      36,
+			}, func(m Move) bool {
+				barrageMoves = append(barrageMoves, m.Candidate)
+				return len(barrageMoves) < 36
+			})
+			queue(36, barrageMoves)
+		}
+	}
 	queue(2, releaseEscorts(sd))
 	// Generate beyond each allocation so a previously evaluated prefix
 	// doesn't spend the quota. Only validated, novel plans consume slots.
@@ -3135,6 +3159,9 @@ func buildZeroLeakRemnantRedeployCandidates(
 			sup = support[0]
 		}
 		for _, b := range bindings {
+			if b.Family == FamilyBarrageEscort {
+				continue
+			}
 			rem := limit - len(out)
 			if rem <= 0 {
 				break

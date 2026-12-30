@@ -185,3 +185,67 @@ func TestCardSealAvoidanceBossStrategy(t *testing.T) {
 		t.Fatalf("expected FamilyCardSealAvoidance binding resolved")
 	}
 }
+
+func TestBarrageEscortBossStrategy(t *testing.T) {
+	// Verdict with zero barrage waves must not activate FamilyBarrageEscort.
+	plain := &Verdict{Won: false, Elapsed: 120}
+	for _, b := range ResolveBossStrategies(buildEncounterFromVerdict(plain)) {
+		if b.Family == FamilyBarrageEscort {
+			t.Fatalf("did not expect %s on non-barrage verdict", FamilyBarrageEscort)
+		}
+	}
+
+	// Verdict with Black Snake screen-barrage waves activates FamilyBarrageEscort.
+	v := &Verdict{
+		Won:      false,
+		Elapsed:  250,
+		Deployed: 8,
+		Events: []Event{
+			{T: 100.0, Kind: "main_reunion_bsnake_screen_start"},
+			{T: 102.0, Kind: "main_reunion_bsnake_screen_wave"},
+			{T: 105.0, Kind: "main_reunion_bsnake_screen_wave"},
+			{T: 108.0, Kind: "main_reunion_bsnake_screen_wave"},
+			{T: 111.0, Kind: "main_reunion_bsnake_screen_wave"},
+		},
+		CivilianLosses: []CivilianLoss{
+			{Time: 109.0, Cell: [2]int{8, 2}},
+		},
+	}
+	enc := buildEncounterFromVerdict(v)
+	if !enc.HasScreenBarrage || !enc.HasCivilianLosses {
+		t.Fatalf("expected HasScreenBarrage && HasCivilianLosses, got %+v", enc)
+	}
+	bindings := ResolveBossStrategies(enc)
+	var found *Binding
+	for i := range bindings {
+		if bindings[i].Family == FamilyBarrageEscort {
+			found = &bindings[i]
+			break
+		}
+	}
+	if found == nil {
+		t.Fatalf("expected %s binding to resolve", FamilyBarrageEscort)
+	}
+
+	// Verify Bias rewards projectile_intercept & medic/global_heal and ignores unrelated ops.
+	if d := found.Strategy.Bias(Loadout{Tags: map[string]bool{"projectile_intercept": true}}, found.Targets); d.Bonus <= 0 {
+		t.Fatalf("expected positive bias for projectile_intercept, got %+v", d)
+	}
+	if d := found.Strategy.Bias(Loadout{Tags: map[string]bool{"sniper": true}}, found.Targets); d.Bonus != 0 {
+		t.Fatalf("expected zero bias for unrelated loadout, got %+v", d)
+	}
+
+	// Verify Progress reflects safe barrage waves (3 of 4 waves before 109s loss).
+	pk := found.Strategy.Progress(Trace{Verdict: v}, found.Targets)
+	if pk.PrimaryProgress != 0.75 || pk.Bucket != 3 {
+		t.Fatalf("expected Progress (0.75, 3), got %+v", pk)
+	}
+
+	// Zero-loss barrage verdict yields full 1.0 progress and doubled bucket.
+	vSafe := *v
+	vSafe.CivilianLosses = nil
+	pkSafe := found.Strategy.Progress(Trace{Verdict: &vSafe}, found.Targets)
+	if pkSafe.PrimaryProgress != 1.0 || pkSafe.Bucket != 8 {
+		t.Fatalf("expected safe Progress (1.0, 8), got %+v", pkSafe)
+	}
+}
