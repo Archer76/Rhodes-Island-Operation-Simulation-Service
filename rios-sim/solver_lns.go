@@ -116,8 +116,112 @@ func addManualSkill(p *core.PlayPlan, sk core.SkillOrder) bool {
 
 // --- Batch Quotas and Seed Expansion ---
 
+type lnsDiagnosis struct {
+	HasLeaks            bool
+	LeakCount           int
+	FirstLeakTime       float64
+	EarlyLeak           bool
+	HasDeployReject     bool
+	HasCostDenied       bool
+	HasCardSeal         bool
+	HasCivilianLoss     bool
+	HasBarrage          bool
+	HasDevices          bool
+	TimedOutRemnant     bool
+	ZeroLeakBossTimeout bool
+	NearBossTimeout     bool
+	NearThreeStar       bool
+	HasPrimaryWindow    bool
+	HasStalledDependent bool
+}
+
+func diagnoseLNSSeed(v *Verdict, enc Encounter) lnsDiagnosis {
+	if v == nil {
+		return lnsDiagnosis{}
+	}
+	first, _ := firstLeakInfo(v)
+	d := lnsDiagnosis{
+		HasLeaks: v.Leaks > 0, LeakCount: v.Leaks, FirstLeakTime: first,
+		EarlyLeak:       (first > 0 && first <= 40) || earlyGroundLeak(v) != nil,
+		HasDeployReject: len(v.DeployRejected) > 0, HasCostDenied: len(v.CostDenied) > 0,
+		HasCardSeal: len(v.CardSealWindows) > 0, HasCivilianLoss: len(v.CivilianLosses) > 0,
+		HasBarrage:    enc.HasScreenBarrage || barrageProgress(v).waves > 0,
+		HasDevices:    len(v.deviceCells) > 0 && starsOf(v) < 3,
+		NearThreeStar: v.Life > 0 && v.Leaks > 0 && v.Leaks <= 2,
+	}
+	remnants := v.clearableRemnants() > 0
+	d.TimedOutRemnant = v.TimedOut && v.Life > 0 && remnants
+	d.NearBossTimeout = !v.Won && v.Leaks <= 2 && !d.HasCivilianLoss && v.Elapsed >= 300 && (remnants || len(v.VulnerabilityWindows) > 0)
+	d.ZeroLeakBossTimeout = d.NearBossTimeout && v.Leaks == 0
+	for _, w := range v.VulnerabilityWindows {
+		if !validBossWindow(w, v.Elapsed) {
+			continue
+		}
+		if len(enc.BossTargets) == 0 || !enc.BossTargets[w.EnemyIndex].ConditionalRebirth {
+			d.HasPrimaryWindow = true
+		} else if stalledBossWindow(w, v.Elapsed) {
+			d.HasStalledDependent = true
+		}
+	}
+	return d
+}
+
 type lnsQuotas struct {
-	finisher, intercept, order, swap, opt, burst, fastDrop, save, skill, tactical int
+	finisher, intercept, order, swap, opt, burst, fastDrop, save, skill, tactical                            int
+	remnantRedeploy, hiddenCrossing, rejectedRepair, deviceSkill, bossStrategy, barrageEscort, releaseEscort int
+}
+
+func allocateLNSBudgets(d lnsDiagnosis, small bool) lnsQuotas {
+	size := func(normal, reduced int) int {
+		if small {
+			return reduced
+		}
+		return normal
+	}
+	q := lnsQuotas{
+		finisher: size(8, 3), intercept: size(10, 4), order: size(8, 2), swap: size(8, 4), opt: size(10, 4),
+		burst: size(4, 2), fastDrop: size(4, 2), save: size(4, 1), skill: size(4, 2), tactical: size(4, 2),
+		hiddenCrossing: 10, releaseEscort: 2, bossStrategy: size(16, 12),
+	}
+	if d.HasDevices {
+		q.deviceSkill = 4
+	}
+	if d.HasDeployReject {
+		q.rejectedRepair = size(10, 5)
+	}
+	if d.HasBarrage && d.HasCivilianLoss {
+		q.barrageEscort = 36
+	}
+	if d.EarlyLeak || d.HasDeployReject {
+		q.fastDrop += size(4, 2)
+		q.intercept += size(4, 2)
+		q.order += size(2, 1)
+		q.save = size(2, 1)
+		q.tactical = size(2, 1)
+	}
+	if d.ZeroLeakBossTimeout || d.NearBossTimeout || d.HasPrimaryWindow || d.HasStalledDependent {
+		switch {
+		case d.HasPrimaryWindow && d.HasStalledDependent:
+			q.bossStrategy = size(24, 12)
+		case d.HasPrimaryWindow || d.HasStalledDependent:
+			q.bossStrategy = size(18, 10)
+		default:
+			q.bossStrategy = size(12, 8)
+		}
+		if !d.HasLeaks {
+			q.finisher += size(4, 2)
+			q.burst += size(2, 1)
+			q.skill += size(2, 1)
+		}
+	}
+	q.remnantRedeploy = q.finisher * 2
+	return q
+}
+
+type lnsOperatorGroup struct {
+	name  string
+	quota int
+	plans []tacticalCandidate
 }
 
 type lnsBatch struct {
@@ -142,40 +246,63 @@ func hasAnyCellReuse(p core.PlayPlan) bool {
 }
 
 func (b *lnsBatch) add(quota int, basePlan *core.PlayPlan, baseV *Verdict, candidates []tacticalCandidate) {
+	b.fillGroups(basePlan, baseV, []lnsOperatorGroup{{quota: quota, plans: candidates}})
+}
 
-	for _, c := range candidates {
-		if quota <= 0 || len(b.items) >= b.limit {
+// The first pass guarantees a floor. Subsequent passes rotate in priority order.
+// Advance the slice even for invalid or previously seen candidates.
+func (b *lnsBatch) fillGroups(basePlan *core.PlayPlan, baseV *Verdict, groups []lnsOperatorGroup) {
+	for len(b.items) < b.limit {
+		before := len(b.items)
+		for i := range groups {
+			g := &groups[i]
+			for g.quota > 0 && len(g.plans) > 0 {
+				c := g.plans[0]
+				g.plans = g.plans[1:]
+				if b.accept(c, baseV) {
+					g.quota--
+					if len(b.items) >= b.limit {
+						return
+					}
+					break
+				}
+			}
+		}
+		if len(b.items) == before {
+			return
+		}
+	}
+}
+
+func (b *lnsBatch) accept(c tacticalCandidate, baseV *Verdict) bool {
+	// State holds one row per operator. A timed return adds a
+	// deployment to the plan without consuming another squad slot.
+	c.state = planState(c.plan, c.state)
+	if len(c.state) < b.minOps || len(c.state) > b.maxOps || c.plan.Validate() != nil {
+		return false
+	}
+	if hasLikelyCellOverlap(c.plan, baseV) {
+		return false
+	}
+	seenRetreat := map[core.RetreatOrder]bool{}
+	duplicate := false
+	for _, rt := range c.plan.Retreats {
+		if seenRetreat[rt] {
+			duplicate = true
 			break
 		}
-		// State holds one row per operator. A timed return adds a
-		// deployment to the plan without consuming another squad slot.
-		c.state = planState(c.plan, c.state)
-		if len(c.state) < b.minOps || len(c.state) > b.maxOps || c.plan.Validate() != nil {
-			continue
-		}
-		if hasLikelyCellOverlap(c.plan, baseV) {
-			continue
-		}
-		seenRetreat := map[core.RetreatOrder]bool{}
-		duplicate := false
-		for _, rt := range c.plan.Retreats {
-			if seenRetreat[rt] {
-				duplicate = true
-				break
-			}
-			seenRetreat[rt] = true
-		}
-		if duplicate {
-			continue
-		}
-		sig := planCacheSignature(c.plan)
-		if sig == "" || b.seen[sig] {
-			continue
-		}
-		b.seen[sig] = true
-		b.items = append(b.items, c)
-		quota--
+		seenRetreat[rt] = true
 	}
+	if duplicate {
+		return false
+	}
+	sig := planCacheSignature(c.plan)
+	if sig == "" || b.seen[sig] {
+		return false
+	}
+	b.seen[sig] = true
+	b.items = append(b.items, c)
+	return true
 }
 
 func (pool *lnsBatch) addSeed(st *Stage, sd scoredState, baseCands, fallbackCands []CandidateRow,
@@ -183,34 +310,30 @@ func (pool *lnsBatch) addSeed(st *Stage, sd scoredState, baseCands, fallbackCand
 	allyPool *allyCoveragePool, leakIdx *leakRouteIndex, respawnByOp map[string]float64,
 	roster *core.RosterRead, small bool) {
 	respawnByOp = sd.v.cooldowns(respawnByOp)
-	q := lnsQuotas{finisher: 8, intercept: 10, order: 8, swap: 8, opt: 10, burst: 4, fastDrop: 4, save: 4, skill: 4, tactical: 4}
-	if small {
-		q = lnsQuotas{finisher: 3, intercept: 4, order: 2, swap: 4, opt: 4, burst: 2, fastDrop: 2, save: 1, skill: 2, tactical: 2}
-	}
-	// Give every applicable repair one validated plan before filling quotas.
-	type group struct {
-		quota int
-		plans []tacticalCandidate
-	}
-	var groups []group
-	queue := func(q int, plans []tacticalCandidate) {
-		if len(plans) > 0 {
-			groups = append(groups, group{q, plans})
+	enc := buildEncounterFromVerdict(sd.v)
+	diag := diagnoseLNSSeed(sd.v, enc)
+	q := allocateLNSBudgets(diag, small)
+	var groups []lnsOperatorGroup
+	queue := func(name string, quota int, plans []tacticalCandidate) {
+		if quota > 0 && len(plans) > 0 {
+			groups = append(groups, lnsOperatorGroup{name, quota, plans})
 		}
 	}
 	gap := buildOpeningGapCandidates(st, sd, roles, leakIdx, roster, pool.maxOps)
-	queue(len(gap), gap)
-	queue(10, hiddenCrossings(st, sd, roles, altSkills, leakIdx, roster, pool.maxOps))
+	queue("openingGap", len(gap), gap)
+	queue("hiddenCrossing", q.hiddenCrossing, hiddenCrossings(st, sd, roles, altSkills, leakIdx, roster, pool.maxOps))
 	support := ""
 	if leakIdx != nil {
 		support = leakIdx.support
 	}
 	if sd.v != nil {
-		enc := buildEncounterFromVerdict(sd.v)
 		for _, b := range ResolveBossStrategies(enc) {
-			budget := max(q.finisher*2, 12)
+			budget := q.bossStrategy
 			if b.Family == FamilyBarrageEscort {
-				budget = 36
+				budget = q.barrageEscort
+			}
+			if budget <= 0 {
+				continue
 			}
 			var strategyMoves []tacticalCandidate
 			b.Strategy.Propose(SearchView{
@@ -229,70 +352,57 @@ func (pool *lnsBatch) addSeed(st *Stage, sd scoredState, baseCands, fallbackCand
 				strategyMoves = append(strategyMoves, m.Candidate)
 				return len(strategyMoves) < budget
 			})
-			queue(budget, strategyMoves)
+			queue(string(b.Family), budget, strategyMoves)
 		}
 	}
-	queue(2, releaseEscorts(sd))
+	queue("releaseEscort", q.releaseEscort, releaseEscorts(sd))
 	// Generate beyond each allocation so a previously evaluated prefix
 	// doesn't spend the quota. Only validated, novel plans consume slots.
-	timedOutRemnant := sd.v != nil && sd.v.TimedOut && sd.v.Life > 0 && sd.v.clearableRemnants() > 0
-	zeroLeakBossTimeout := sd.v != nil && !sd.v.Won && sd.v.Leaks == 0 && len(sd.v.CivilianLosses) == 0 && sd.v.Elapsed >= 300 && (sd.v.clearableRemnants() > 0 || len(sd.v.VulnerabilityWindows) > 0)
-	nearBossTimeout := sd.v != nil && !sd.v.Won && sd.v.Leaks <= 2 && len(sd.v.CivilianLosses) == 0 && sd.v.Elapsed >= 300 && (sd.v.clearableRemnants() > 0 || len(sd.v.VulnerabilityWindows) > 0)
-	if (timedOutRemnant || zeroLeakBossTimeout || nearBossTimeout) && len(sd.state) < pool.maxOps {
-		queue(q.finisher, buildRemnantFinisherCandidates(st, sd, baseCands, roles, roster, pool.limit))
+	if (diag.TimedOutRemnant || diag.NearBossTimeout) && len(sd.state) < pool.maxOps {
+		queue("finisher", q.finisher, buildRemnantFinisherCandidates(st, sd, baseCands, roles, roster, pool.limit))
 	}
-	if sd.v != nil && len(sd.v.DeployRejected) > 0 {
-		queue(8, buildRejectedDeployRepairCandidates(st, sd, baseCands, fallbackCands, allyPool, roles, roster))
+	if q.rejectedRepair > 0 {
+		queue("rejectedRepair", q.rejectedRepair, buildRejectedDeployRepairCandidates(st, sd, baseCands, fallbackCands, allyPool, roles, roster))
 	}
-	if sd.v != nil && len(sd.v.deviceCells) > 0 && starsOf(sd.v) < 3 {
-		queue(4, buildDeviceSkillCandidates(st, sd, 8))
+	if q.deviceSkill > 0 {
+		queue("deviceSkill", q.deviceSkill, buildDeviceSkillCandidates(st, sd, q.deviceSkill*2))
 	}
-	if zeroLeakBossTimeout || (nearBossTimeout && sd.v.Leaks <= 1) {
-		queue(q.finisher*2, buildZeroLeakRemnantRedeployCandidates(st, sd, baseCands, roles, respawnByOp, roster, pool.maxOps, min(pool.limit, q.finisher*2), support))
+	if diag.NearBossTimeout && diag.LeakCount <= 1 {
+		queue("remnantRedeploy", q.remnantRedeploy, buildZeroLeakRemnantRedeployCandidates(st, sd, baseCands, roles, respawnByOp, roster, pool.maxOps, min(pool.limit, q.remnantRedeploy), support))
 	}
-	queue(q.save, buildMedicRescueCandidates(st, sd, allyPool, roles, roster, pool.maxOps))
+	queue("medicRescue", q.save, buildMedicRescueCandidates(st, sd, allyPool, roles, roster, pool.maxOps))
 	queueFastDrops := func() {
-		queue(q.fastDrop, buildLeakRouteFastDropCandidates(st, sd, roles, leakIdx, respawnByOp, roster, pool.maxOps, pool.limit))
+		queue("fastDrop", q.fastDrop, buildLeakRouteFastDropCandidates(st, sd, roles, leakIdx, respawnByOp, roster, pool.maxOps, pool.limit))
 	}
-	earlyDrop := false
-	if sd.v != nil && sd.v.Leaks > 0 {
+	earlyDrop := diag.HasLeaks && diag.EarlyLeak
+	if diag.HasLeaks {
 		reserves := reserveFire(sd, leakIdx, roster, pool.maxOps)
 		quota := q.intercept * 2
 		prioritizeReserve(reserves, quota, support, roles)
-		queue(quota, reserves)
-		queue(q.order, frontVanguards(st, sd, baseCands, roles, roster, pool.maxOps))
-		queue(q.fastDrop*2, gapDrops(sd, leakIdx, respawnByOp, roles, pool.limit))
-		first, _ := firstLeakInfo(sd.v)
-		earlyDrop = (first > 0 && first <= 40) || earlyGroundLeak(sd.v) != nil
+		queue("reserveFire", quota, reserves)
+		queue("frontVanguards", q.order, frontVanguards(st, sd, baseCands, roles, roster, pool.maxOps))
+		queue("gapDrops", q.fastDrop*2, gapDrops(sd, leakIdx, respawnByOp, roles, pool.limit))
 		if earlyDrop {
 			queueFastDrops()
 		}
-		queue(q.fastDrop*2, routeReturnsWithMedic(st, sd, roles, allyPool, leakIdx, respawnByOp, pool.limit))
+		queue("routeReturns", q.fastDrop*2, routeReturnsWithMedic(st, sd, roles, allyPool, leakIdx, respawnByOp, pool.limit))
 		if len(sd.v.LeakPaths) > 0 {
-			queue(q.burst, pairedFire(st, sd, roles, leakIdx, roster, pool.maxOps, pool.limit))
+			queue("pairedFire", q.burst, pairedFire(st, sd, roles, leakIdx, roster, pool.maxOps, pool.limit))
 		}
-		queue(q.intercept, buildLeakInterceptAndMedicCandidates(st, sd, roles, allyPool, leakIdx, roster, pool.maxOps, pool.limit))
+		queue("intercept", q.intercept, buildLeakInterceptAndMedicCandidates(st, sd, roles, allyPool, leakIdx, roster, pool.maxOps, pool.limit))
 	}
-	queue(q.order, buildOrderSwapCandidates(st, sd, roles, roster, pool.limit))
-	queue(q.swap, buildOpAndSkillSwapCandidates(st, sd, baseCands, roles, altSkills, allyPool, leakIdx, roster, pool.limit))
-	queue(q.opt, buildOneOptLNSCandidates(st, sd, baseCands, fallbackCands, roles, altSkills, allyPool, leakIdx, roster, pool.limit))
-	queue(q.burst, buildCoordinatedBurstAndHealSkillCandidates(st, sd, roles, roster, pool.limit))
+	queue("order", q.order, buildOrderSwapCandidates(st, sd, roles, roster, pool.limit))
+	queue("swap", q.swap, buildOpAndSkillSwapCandidates(st, sd, baseCands, roles, altSkills, allyPool, leakIdx, roster, pool.limit))
+	queue("opt", q.opt, buildOneOptLNSCandidates(st, sd, baseCands, fallbackCands, roles, altSkills, allyPool, leakIdx, roster, pool.limit))
+	queue("burst", q.burst, buildCoordinatedBurstAndHealSkillCandidates(st, sd, roles, roster, pool.limit))
 	if !earlyDrop {
 		queueFastDrops()
 	}
-	queue(q.save, buildCrisisRetreatSaveCandidates(st, sd, roles, allyPool, respawnByOp, roster, pool.limit))
-	queue(q.skill, buildManualSkillTimingCandidates(st, sd, roles, roster, pool.limit))
-	queue(q.tactical, buildTacticalRefinements(st, sd, baseCands, fallbackCands, roles, respawnByOp, roster, pool.limit))
+	queue("save", q.save, buildCrisisRetreatSaveCandidates(st, sd, roles, allyPool, respawnByOp, roster, pool.limit))
+	queue("skill", q.skill, buildManualSkillTimingCandidates(st, sd, roles, roster, pool.limit))
+	queue("tactical", q.tactical, buildTacticalRefinements(st, sd, baseCands, fallbackCands, roles, respawnByOp, roster, pool.limit))
 
-	for i, g := range groups {
-		before := len(pool.items)
-		pool.add(1, sd.plan, sd.v, g.plans)
-		groups[i].quota -= len(pool.items) - before
-	}
-	for _, g := range groups {
-		pool.add(g.quota, sd.plan, sd.v, g.plans)
-	}
-
+	pool.fillGroups(sd.plan, sd.v, groups)
 }
 
 // --- LNS Loop, Reduction and Elite Seeds ---
@@ -749,12 +859,12 @@ func refineWithV5LNSWithBudget(
 			}
 		}
 		curSeeds = bossEliteSeeds(localBest, eliteBatch, usedBossSeeds)
+		diag := diagnoseLNSSeed(localBest.v, buildEncounterFromVerdict(localBest.v))
 		if !improved && len(curSeeds) == 1 {
 			if hasBreakthrough && breakthroughUsed < maxBreakthroughHops && localBest.v != nil && localBest.v.Leaks > 0 {
 				breakthroughUsed++
 				usedBreakthroughSigs[lnsSeedSignature(bestBreakthrough)] = true
-				nearThreeStar := localBest.v.Life > 0 && localBest.v.Leaks <= 2
-				if !nearThreeStar && time.Since(roundStart) >= slowRoundThreshold {
+				if !diag.NearThreeStar && time.Since(roundStart) >= slowRoundThreshold {
 					maxPerRound = slowPerRound
 				}
 				curSeeds = []scoredState{bestBreakthrough, localBest}
@@ -778,14 +888,11 @@ func refineWithV5LNSWithBudget(
 			break
 		}
 		finisherPending = wasLeaking && needsFinisherPass(localBest, st.Options.MaxLifePoint, maxOps, maxRounds-round-1, maxLNSWallTime-time.Since(lnsStart))
-		nearThreeStar := localBest.v != nil && localBest.v.Life > 0 && localBest.v.Leaks > 0 && localBest.v.Leaks <= 2
-		activeBarrage := localBest.v != nil && barrageProgress(localBest.v).waves > 0
-		bossTimeoutPush := localBest.v != nil && !localBest.v.Won && localBest.v.Leaks <= 2 && len(localBest.v.CivilianLosses) == 0 && localBest.v.Elapsed >= 300 && (localBest.v.clearableRemnants() > 0 || len(localBest.v.VulnerabilityWindows) > 0)
-		if (nearThreeStar || activeBarrage || bossTimeoutPush) && time.Since(lnsStart)+8*time.Second < maxLNSWallTime {
+		if (diag.NearThreeStar || diag.HasBarrage || diag.NearBossTimeout) && time.Since(lnsStart)+8*time.Second < maxLNSWallTime {
 			// 临门一脚（已过关仅差 1~2 漏）、全屏弹幕护卫或 300s+ Boss 超时斩首推进：保持完整批大小并预留后续接力轮次（受墙钟上限约束）
 			maxPerRound = defaultPerRound
 			roundCap := round + 3
-			if (activeBarrage || bossTimeoutPush) && roundCap > 14 {
+			if (diag.HasBarrage || diag.NearBossTimeout) && roundCap > 14 {
 				roundCap = 14
 			}
 			if maxRounds < roundCap {

@@ -490,6 +490,14 @@ func staggerWindowReturn(p *core.PlayPlan, a deploymentStint) {
 	}
 }
 
+func validBossWindow(w VulnerabilityWindow, elapsed float64) bool {
+	return w.Close != nil && *w.Close >= w.Open+12 && w.Open > 20 && w.Open < elapsed-15
+}
+
+func stalledBossWindow(w VulnerabilityWindow, elapsed float64) bool {
+	return w.Close != nil && *w.Close >= elapsed-5 && *w.Close-w.Open >= 40
+}
+
 // Propose generates 3-tier bounded moves for linked-rebirth vulnerability
 // encounters using observed windows, map legality, landed-operator accounting,
 // and high-DPH operator descriptors (zero stage/operator/coordinate hardcoding).
@@ -514,10 +522,7 @@ func (s prtsLinkedRebirthStrategy) Propose(view SearchView, emit func(Move) bool
 	}
 	var primaryWins, stalledDepWins []vulnWin
 	for _, w := range sd.v.VulnerabilityWindows {
-		if w.Close == nil || *w.Close < w.Open+12 {
-			continue
-		}
-		if w.Open <= 20 || w.Open >= sd.v.Elapsed-15 {
+		if !validBossWindow(w, sd.v.Elapsed) {
 			continue
 		}
 		isPrimary := len(primarySet) == 0 || primarySet[w.EnemyIndex]
@@ -527,7 +532,7 @@ func (s prtsLinkedRebirthStrategy) Propose(view SearchView, emit func(Move) bool
 				win.box = b.windowBoxes[w.Occurrence]
 			}
 			primaryWins = append(primaryWins, win)
-		} else if *w.Close >= sd.v.Elapsed-5 && *w.Close-w.Open >= 40 {
+		} else if stalledBossWindow(w, sd.v.Elapsed) {
 			stalledDepWins = append(stalledDepWins, vulnWin{open: w.Open, close: *w.Close, cell: w.Cell})
 		}
 	}
@@ -708,10 +713,14 @@ func (s prtsLinkedRebirthStrategy) Propose(view SearchView, emit func(Move) bool
 	emitted := 0
 	limit := view.Budget
 	// Leave room for later tiers. Unused shares roll forward.
-	reserve := func(tiers int) {
-		if len(stalledDepWins) > 0 && len(primaryWins) > 0 {
-			limit = emitted + (view.Budget-emitted+tiers-1)/tiers
+	reserve := func(later ...bool) {
+		tiers := 1
+		for _, active := range later {
+			if active {
+				tiers++
+			}
 		}
+		limit = emitted + (view.Budget-emitted+tiers-1)/tiers
 	}
 	stopped := false
 	emitPlan := func(p core.PlayPlan, nextState []CandidateRow, label string) bool {
@@ -843,13 +852,23 @@ func (s prtsLinkedRebirthStrategy) Propose(view SearchView, emit func(Move) bool
 		return moves
 	}
 
-	scheduleStalledDependent := func(basePlan core.PlayPlan, baseState []CandidateRow, bc CandidateRow, minReady float64, extraRetreatOp string, extraRetreatAt float64, labelPrefix string) {
-		if len(stalledDepWins) == 0 || stopped || emitted >= limit {
-			return
-		}
-		for _, move := range collectStalledDependent(basePlan, baseState, bc, minReady, extraRetreatOp, extraRetreatAt, labelPrefix) {
-			if !emitPlan(move.plan, move.state, move.label) {
-				return
+	emitStalledRoundRobin := func(queues [][]stalledDepMove) {
+		// Give each operator its next choice before spending quota on fallback tiles.
+		for !stopped && emitted < limit {
+			remaining := false
+			for i, queue := range queues {
+				if len(queue) == 0 {
+					continue
+				}
+				remaining = true
+				move := queue[0]
+				queues[i] = queue[1:]
+				if !emitPlan(move.plan, move.state, move.label) || emitted >= limit {
+					break
+				}
+			}
+			if !remaining {
+				break
 			}
 		}
 	}
@@ -1015,59 +1034,6 @@ func (s prtsLinkedRebirthStrategy) Propose(view SearchView, emit func(Move) bool
 	}
 	sortByBossPriority(tier1Ops)
 
-	reserve(4)
-	// Clear stalled dependent targets first if they are blocking primary windows.
-	var queues [][]stalledDepMove
-	for _, bc := range tier1Ops {
-		if len(stalledDepWins) == 0 || emitted >= limit || stopped {
-			break
-		}
-		minReady := lastAuto + 1.0
-		if landedOps[bc.Operator] && opReadyAt[bc.Operator] > minReady {
-			minReady = opReadyAt[bc.Operator]
-		}
-		basePlan := *sd.plan
-		if inPlanOps[bc.Operator] && !landedOps[bc.Operator] {
-			basePlan = stripOpDeploys(basePlan, bc.Operator)
-		}
-
-		queues = append(queues, collectStalledDependent(basePlan, sd.state, bc, minReady, "", 0, "策略清理联动目标"))
-	}
-
-	// Give each operator its next choice before spending quota on fallback tiles.
-	for pass := 0; !stopped && emitted < limit; pass++ {
-		remaining := false
-		for _, queue := range queues {
-			if pass >= len(queue) {
-				continue
-			}
-			remaining = true
-			move := queue[pass]
-			if !emitPlan(move.plan, move.state, move.label) || emitted >= limit {
-				break
-			}
-		}
-		if !remaining {
-			break
-		}
-	}
-
-	for _, bc := range tier1Ops {
-		if emitted >= limit || stopped {
-			break
-		}
-		minReady := opReadyAt[bc.Operator]
-		basePlan := *sd.plan
-		if inPlanOps[bc.Operator] && !landedOps[bc.Operator] {
-			basePlan = stripOpDeploys(basePlan, bc.Operator)
-		}
-		scheduleWindows(basePlan, sd.state, bc, minReady, "", 0, "策略空位切窗")
-	}
-
-	if emitted >= view.Budget || stopped {
-		return
-	}
-
 	// Safety guards for Tier 2 & Tier 3: never vacate sole live medic or sole live stable blocker.
 	liveMedics := 0
 	liveMainBlockers := 0
@@ -1138,9 +1104,11 @@ func (s prtsLinkedRebirthStrategy) Propose(view SearchView, emit func(Move) bool
 	}
 
 	// --- Tier 2: Full-Field Vacate & Pivot ---
+	var benchOrUnlanded, pivotOps []CandidateRow
+	var liveVgs []string
+
 	if len(landedOps) >= view.MaxOps || (view.Stage.Options.CharacterLimit > 0 && len(landedOps) >= view.Stage.Options.CharacterLimit) {
 		// Priority A: Vacate a live DP vanguard deployed >= 45s to bring in an unlanded/bench high-DPH op.
-		var benchOrUnlanded []CandidateRow
 		for _, c := range bestCandByOp {
 			if !canAttackBossWindow(c) || landedOps[c.Operator] {
 				continue
@@ -1149,7 +1117,6 @@ func (s prtsLinkedRebirthStrategy) Propose(view SearchView, emit func(Move) bool
 		}
 		sortByBossPriority(benchOrUnlanded)
 
-		var liveVgs []string
 		for op := range landedOps {
 			if view.Roles[op].IsVanguard && !isProtected(op) {
 				liveVgs = append(liveVgs, op)
@@ -1162,144 +1129,15 @@ func (s prtsLinkedRebirthStrategy) Propose(view SearchView, emit func(Move) bool
 			return opLandedAt[liveVgs[i]] < opLandedAt[liveVgs[j]]
 		})
 
-		reserve(3)
-		for _, vg := range liveVgs {
-			if emitted >= limit || stopped {
-				break
-			}
-			for _, bc := range benchOrUnlanded {
-				if emitted >= limit || stopped {
-					break
-				}
-
-				var previousRetreat float64
-				for _, w := range stalledDepWins {
-					retVg := math.Ceil(max(opLandedAt[vg]+45, w.open-11)*10) / 10
-					if emitted >= limit || stopped {
-						break
-					}
-					if retVg == previousRetreat {
-						continue
-					}
-
-					if retVg >= w.close-15 || retVg >= sd.v.Elapsed-15 {
-						continue
-					}
-					active := slices.ContainsFunc(history, func(a deploymentStint) bool {
-						return a.landed && a.name == vg && retVg < a.end && (retVg >= a.start+1 || (math.IsInf(a.end, 1) && retVg >= a.start))
-					})
-					if !active {
-						continue
-					}
-					basePlan := stripOpDeploys(*sd.plan, bc.Operator)
-					baseState := sd.state
-					// Retreat frees only a field slot. A full squad must also
-					// replace an unprotected teammate while keeping the vanguard.
-					if !inPlanOps[bc.Operator] && len(baseState) >= view.MaxOps {
-						idx := slices.IndexFunc(victims, func(op string) bool { return op != vg })
-						if idx < 0 {
-							break
-						}
-						basePlan, baseState = removeOpFromPlanAndState(basePlan, baseState, victims[idx])
-					}
-					basePlan.Retreats = append(basePlan.Retreats, core.RetreatOrder{Operator: vg, Time: retVg})
-					scheduleStalledDependent(basePlan, baseState, bc, max(lastAuto+1, retVg+0.5), vg, retVg, fmt.Sprintf("策略撤先锋%s腾位清理联动目标", vg))
-					previousRetreat = retVg
-				}
-				for _, w := range primaryWins {
-					if emitted >= limit || stopped {
-						break
-					}
-					if w.open-opLandedAt[vg] < 45.0 {
-						continue
-					}
-					retVg := math.Ceil(max(opLandedAt[vg]+45.0, w.open-11.0)*10) / 10
-					if !opStillAlive[vg] {
-						active := false
-						for _, a := range history {
-							if a.landed && a.name == vg && retVg >= a.start+45 && retVg < a.end {
-								active = true
-								break
-							}
-						}
-						if !active {
-							continue
-						}
-					}
-					if retVg >= w.close-8.0 || retVg >= sd.v.Elapsed-15 {
-						continue
-					}
-					basePlan := clonePlan(*sd.plan)
-					if inPlanOps[bc.Operator] && !landedOps[bc.Operator] {
-						basePlan = stripOpDeploys(basePlan, bc.Operator)
-					}
-					basePlan.Retreats = append(basePlan.Retreats, core.RetreatOrder{Operator: vg, Time: retVg})
-					scheduleWindows(basePlan, sd.state, bc, max(lastAuto+1.0, retVg+0.5), vg, retVg, fmt.Sprintf("策略撤先锋%s腾位切窗", vg))
-					break
-				}
-			}
-		}
-
 		// Priority B: Proactively retreat an unprotected live on-field high-DPH op
 		// cd+1.5s ahead of a primary window so it can pivot onto the primary target.
-		var pivotOps []CandidateRow
 		for op := range opStillAlive {
 			if bc, ok := bestCandByOp[op]; ok && !isProtected(op) && canAttackBossWindow(bc) {
 				pivotOps = append(pivotOps, bc)
 			}
 		}
 		sortByBossPriority(pivotOps)
-
-		reserve(2)
-		for _, bc := range pivotOps {
-			if emitted >= limit || stopped {
-				break
-			}
-			cd := view.RespawnByOp[bc.Operator]
-			if cd <= 0 {
-				cd = 70
-			}
-
-			var previousRetreat float64
-			for _, w := range stalledDepWins {
-				retEarly := math.Ceil(max(opLandedAt[bc.Operator]+20, 20, w.open-cd-1.5)*10) / 10
-				if emitted >= limit || stopped {
-					break
-				}
-				if retEarly == previousRetreat {
-					continue
-				}
-
-				readyAt := math.Ceil((retEarly+cd+0.5)*10) / 10
-				if retEarly >= w.close-cd-15 || readyAt >= w.close-15 || readyAt >= sd.v.Elapsed-15 ||
-					!skills[bc.Operator][bc.Skill].fits(readyAt, w.close) {
-					continue
-				}
-				basePlan := clonePlan(*sd.plan)
-				basePlan.Retreats = append(basePlan.Retreats, core.RetreatOrder{Operator: bc.Operator, Time: retEarly})
-				scheduleStalledDependent(basePlan, sd.state, bc, max(lastAuto+1, readyAt), bc.Operator, retEarly, "策略主动撤退转场清理联动目标")
-				previousRetreat = retEarly
-			}
-			for _, w := range primaryWins {
-				if emitted >= limit || stopped {
-					break
-				}
-				retEarly := math.Floor((w.open-cd-1.5)*10) / 10
-				if retEarly <= opLandedAt[bc.Operator]+20.0 || retEarly <= 20.0 {
-					continue
-				}
-				basePlan := clonePlan(*sd.plan)
-				basePlan.Retreats = append(basePlan.Retreats, core.RetreatOrder{Operator: bc.Operator, Time: retEarly})
-				readyAt := math.Ceil((retEarly+cd+0.5)*10) / 10
-				scheduleWindows(basePlan, sd.state, bc, max(lastAuto+1.0, readyAt), bc.Operator, retEarly, "策略主动撤退转场")
-			}
-		}
 	}
-
-	if emitted >= view.Budget || stopped {
-		return
-	}
-
 	// --- Tier 3: 1-for-1 Bench Swap-In ---
 	var benchOps []CandidateRow
 	for _, c := range bestCandByOp {
@@ -1308,23 +1146,238 @@ func (s prtsLinkedRebirthStrategy) Propose(view SearchView, emit func(Move) bool
 		}
 		benchOps = append(benchOps, c)
 	}
-	if len(benchOps) == 0 {
-		return
-	}
+
 	sortByBossPriority(benchOps)
 
-	reserve(1)
+	vacateActive := len(liveVgs) > 0 && len(benchOrUnlanded) > 0
+	pivotActive := len(pivotOps) > 0
+	// A bench entry with room in both squad and field already has Tier 1.
+	fieldFull := view.Stage.Options.CharacterLimit > 0 && len(opStillAlive) >= view.Stage.Options.CharacterLimit
+	swapActive := len(benchOps) > 0 && len(victims) > 0 && (len(sd.state) >= view.MaxOps || fieldFull)
+
+	// Tier 1
+	reserve(vacateActive, pivotActive, swapActive)
+	// Clear stalled dependent targets first if they are blocking primary windows.
+	var queues [][]stalledDepMove
+	for _, bc := range tier1Ops {
+		if len(stalledDepWins) == 0 || emitted >= limit || stopped {
+			break
+		}
+		minReady := lastAuto + 1.0
+		if landedOps[bc.Operator] && opReadyAt[bc.Operator] > minReady {
+			minReady = opReadyAt[bc.Operator]
+		}
+		basePlan := *sd.plan
+		if inPlanOps[bc.Operator] && !landedOps[bc.Operator] {
+			basePlan = stripOpDeploys(basePlan, bc.Operator)
+		}
+
+		if moves := collectStalledDependent(basePlan, sd.state, bc, minReady, "", 0, "策略清理联动目标"); len(moves) > 0 {
+			queues = append(queues, moves)
+		}
+	}
+
+	// In mixed windows keep the opening stalled sweep bounded so primary
+	// attacks can use the rest of this tier's share.
+	tierLimit := limit
+	if len(primaryWins) > 0 {
+		limit = min(limit, max(len(queues), (view.Budget+3)/4))
+	}
+	emitStalledRoundRobin(queues)
+	limit = tierLimit
+	beforePrimary := emitted
+
+	for _, bc := range tier1Ops {
+		if emitted >= limit || stopped {
+			break
+		}
+		minReady := opReadyAt[bc.Operator]
+		basePlan := *sd.plan
+		if inPlanOps[bc.Operator] && !landedOps[bc.Operator] {
+			basePlan = stripOpDeploys(basePlan, bc.Operator)
+		}
+		scheduleWindows(basePlan, sd.state, bc, minReady, "", 0, "策略空位切窗")
+	}
+
+	// Reuse the reserved primary slots if no primary attack was feasible.
+	if emitted == beforePrimary && emitted < limit {
+		emitStalledRoundRobin(queues)
+	}
+
+	if emitted >= view.Budget || stopped {
+		return
+	}
+
+	// Tier 2A
+	reserve(pivotActive, swapActive)
+	for _, vg := range liveVgs {
+		if emitted >= limit || stopped {
+			break
+		}
+		var queues [][]stalledDepMove
+		for _, bc := range benchOrUnlanded {
+			var moves []stalledDepMove
+			if emitted >= limit || stopped {
+				break
+			}
+
+			var previousRetreat float64
+			for _, w := range stalledDepWins {
+				retVg := math.Ceil(max(opLandedAt[vg]+45, w.open-11)*10) / 10
+				if emitted >= limit || stopped {
+					break
+				}
+				if retVg == previousRetreat {
+					continue
+				}
+
+				if retVg >= w.close-15 || retVg >= sd.v.Elapsed-15 {
+					continue
+				}
+				active := slices.ContainsFunc(history, func(a deploymentStint) bool {
+					return a.landed && a.name == vg && retVg < a.end && (retVg >= a.start+1 || (math.IsInf(a.end, 1) && retVg >= a.start))
+				})
+				if !active {
+					continue
+				}
+				basePlan := stripOpDeploys(*sd.plan, bc.Operator)
+				baseState := sd.state
+				// Retreat frees only a field slot. A full squad must also
+				// replace an unprotected teammate while keeping the vanguard.
+				if !inPlanOps[bc.Operator] && len(baseState) >= view.MaxOps {
+					idx := slices.IndexFunc(victims, func(op string) bool { return op != vg })
+					if idx < 0 {
+						break
+					}
+					basePlan, baseState = removeOpFromPlanAndState(basePlan, baseState, victims[idx])
+				}
+				basePlan.Retreats = append(basePlan.Retreats, core.RetreatOrder{Operator: vg, Time: retVg})
+				moves = append(moves, collectStalledDependent(basePlan, baseState, bc, max(lastAuto+1, retVg+0.5), vg, retVg, fmt.Sprintf("策略撤先锋%s腾位清理联动目标", vg))...)
+				previousRetreat = retVg
+			}
+			queues = append(queues, moves)
+		}
+		emitStalledRoundRobin(queues)
+		for _, bc := range benchOrUnlanded {
+			if stopped || emitted >= limit {
+				break
+			}
+			for _, w := range primaryWins {
+				if emitted >= limit || stopped {
+					break
+				}
+				if w.open-opLandedAt[vg] < 45.0 {
+					continue
+				}
+				retVg := math.Ceil(max(opLandedAt[vg]+45.0, w.open-11.0)*10) / 10
+				if !opStillAlive[vg] {
+					active := false
+					for _, a := range history {
+						if a.landed && a.name == vg && retVg >= a.start+45 && retVg < a.end {
+							active = true
+							break
+						}
+					}
+					if !active {
+						continue
+					}
+				}
+				if retVg >= w.close-8.0 || retVg >= sd.v.Elapsed-15 {
+					continue
+				}
+				basePlan := clonePlan(*sd.plan)
+				if inPlanOps[bc.Operator] && !landedOps[bc.Operator] {
+					basePlan = stripOpDeploys(basePlan, bc.Operator)
+				}
+				basePlan.Retreats = append(basePlan.Retreats, core.RetreatOrder{Operator: vg, Time: retVg})
+				scheduleWindows(basePlan, sd.state, bc, max(lastAuto+1.0, retVg+0.5), vg, retVg, fmt.Sprintf("策略撤先锋%s腾位切窗", vg))
+				break
+			}
+		}
+	}
+
+	// Tier 2B
+	reserve(swapActive)
+	queues = nil
+	for _, bc := range pivotOps {
+		if emitted >= limit || stopped {
+			break
+		}
+		cd := view.RespawnByOp[bc.Operator]
+		if cd <= 0 {
+			cd = 70
+		}
+
+		var moves []stalledDepMove
+		var previousRetreat float64
+		for _, w := range stalledDepWins {
+			retEarly := math.Ceil(max(opLandedAt[bc.Operator]+20, 20, w.open-cd-1.5)*10) / 10
+			if emitted >= limit || stopped {
+				break
+			}
+			if retEarly == previousRetreat {
+				continue
+			}
+
+			readyAt := math.Ceil((retEarly+cd+0.5)*10) / 10
+			if retEarly >= w.close-cd-15 || readyAt >= w.close-15 || readyAt >= sd.v.Elapsed-15 ||
+				!skills[bc.Operator][bc.Skill].fits(readyAt, w.close) {
+				continue
+			}
+			basePlan := clonePlan(*sd.plan)
+			basePlan.Retreats = append(basePlan.Retreats, core.RetreatOrder{Operator: bc.Operator, Time: retEarly})
+			moves = append(moves, collectStalledDependent(basePlan, sd.state, bc, max(lastAuto+1, readyAt), bc.Operator, retEarly, "策略主动撤退转场清理联动目标")...)
+			previousRetreat = retEarly
+		}
+		queues = append(queues, moves)
+	}
+	emitStalledRoundRobin(queues)
+	for _, bc := range pivotOps {
+		if stopped || emitted >= limit {
+			break
+		}
+		cd := view.RespawnByOp[bc.Operator]
+		if cd <= 0 {
+			cd = 70
+		}
+		for _, w := range primaryWins {
+			if emitted >= limit || stopped {
+				break
+			}
+			retEarly := math.Floor((w.open-cd-1.5)*10) / 10
+			if retEarly <= opLandedAt[bc.Operator]+20.0 || retEarly <= 20.0 {
+				continue
+			}
+			basePlan := clonePlan(*sd.plan)
+			basePlan.Retreats = append(basePlan.Retreats, core.RetreatOrder{Operator: bc.Operator, Time: retEarly})
+			readyAt := math.Ceil((retEarly+cd+0.5)*10) / 10
+			scheduleWindows(basePlan, sd.state, bc, max(lastAuto+1.0, readyAt), bc.Operator, retEarly, "策略主动撤退转场")
+		}
+	}
+
+	if emitted >= view.Budget || stopped {
+		return
+	}
+
+	// Tier 3
+	reserve()
 	for _, victim := range victims {
 		if emitted >= view.Budget || stopped {
 			return
 		}
 		swappedPlan, swappedState := removeOpFromPlanAndState(*sd.plan, sd.state, victim)
+		var queues [][]stalledDepMove
+		if len(stalledDepWins) > 0 {
+			for _, bc := range benchOps {
+				queues = append(queues, collectStalledDependent(swappedPlan, swappedState, bc, 0, victim, 0, fmt.Sprintf("策略板凳替换%s清理联动目标", victim)))
+			}
+			emitStalledRoundRobin(queues)
+		}
 		for _, bc := range benchOps {
 			if emitted >= view.Budget || stopped {
 				return
 			}
 
-			scheduleStalledDependent(swappedPlan, swappedState, bc, 0, victim, 0, fmt.Sprintf("策略板凳替换%s清理联动目标", victim))
 			scheduleWindows(swappedPlan, swappedState, bc, 0, victim, 0, fmt.Sprintf("策略板凳替换%s切窗", victim))
 		}
 	}
