@@ -1,0 +1,47 @@
+重建干员库 → D:\home\DSH\ak-tactic\data\akdb.sqlite
+
+  干员库表             0 个请求  已缓存 35.6 MB        不用取
+      7 个 excel 表全都已缓存，建库不联网
+
+  合计：体积 35.6 MB　预计耗时 约 0 秒
+  注：建库全程不联网；要下多少只取决于缓存里还缺哪几张表。
+  注：关卡索引不在这里取（要联网，走 `db stage-fetch`）；重建时它从旧库沿用，不会被清空。
+
+从 gamedata 重建干员库……
+    取表……
+    关卡索引沿用旧库 2760 条，其中 2760 条有关卡中文名、章节 324 条
+    灌干员……
+    灌技能……
+    灌模组……
+    灌范围……
+    地块字典 102 条
+库文件：D:\home\DSH\ak-tactic\data\akdb.sqlite
+耗时：1.4s
+  db_version = 7
+  built_at = 2026-12-29 22:35:50
+  data_version = Stream://torappu-data/v079/rel79.0
+Change:127796 on 2026/11/05
+VersionControl:79.2.0
+  source = https://raw.githubusercontent.com/Kengxxiao/ArknightsGameData/master/zh_CN/gamedata
+  tables = character_table + char_patch_table + skill_table + uniequip_table + battle_equip_table + range_table（生息演算装置按其 sandbox 表剔除）+ tile（地块字典，**非 gamedata 来源**，取自 theresa.wiki）+ stage（关卡索引，**非 gamedata 来源**，取自 map.ark-nights.com 的 JS bundle；由 db stage-fetch 单独建，建库时从旧库沿用）+ zone（章节/区域，取自 GitHub 镜像的 excel/zone_table.json）+ stage 的中文名等四列（取自 excel/stage_table.json）
+  schema_note = 只含战斗相关数据；见 ak_tactic/db/schema.py 顶部说明。敌人另有一库 data/enemydb.sqlite
+  tile_source = theresa.wiki 地图数据接口（gamedata 无地块表）；已知缺口 tile_xbdpsea/tile_act48side
+  operator             1,233 行
+  （其中真干员）                473 行
+  （其中升变形态）                 2 行
+  operator_phase       2,273 行
+  operator_attr        5,496 行
+  operator_potential   2,200 行
+  operator_talent      2,750 行
+  operator_trait         278 行
+  operator_skill       1,870 行
+  skill                1,733 行
+  skill_level         11,032 行
+  module                 932 行
+  module_level         1,578 行
+  attack_range            75 行
+  tile                   102 行
+  stage                2,760 行
+  警告：65 个技能槽位的 skillId 为空（全是召唤物/装置的占位，已跳过）：token_10001_deepcl_tentac·槽1、token_10001_deepcl_tentac·槽2、token_10002_kalts_mon3tr·槽1 等
+  警告：剔除生息演算装置 212 个（如 trap_400_xbfarm），及其**专属**技能 186 条；该模式与主线共用的 10 个通用装置已保留
+耗时 1.5 秒，其中新下载约 0.0 MB（实测吞吐会用于下次预估）。

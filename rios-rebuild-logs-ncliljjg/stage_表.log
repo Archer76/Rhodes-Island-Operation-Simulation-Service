@@ -1,0 +1,18 @@
+取关卡索引与名字（联网）→ D:\home\DSH\ak-tactic\data\akdb.sqlite
+
+  关卡索引             0 个请求  已缓存 698.5 KB       不用取
+      缓存还在有效期内（TTL 7 天），不用重取
+
+  合计：体积 698.5 KB　预计耗时 约 0 秒
+  注：取不到时会明确报「关卡名获取失败」，并**保留上一版表**——绝不写一张空表下去。
+  注：重复取是幂等的：同一个 levelId 覆盖写。
+  注：同时取**关卡中文名与章节名**：索引来自 map.ark-nights.com，而名字只在 GitHub 镜像的 excel/ 里（ark-nights 没有该目录）。名字那一项取不到**不算硬失败**——索引照写、名字栏留空。
+
+开始取……
+
+取到 2760 个关卡（2306 个关卡号），耗时 0.5 秒，已写入 D:\home\DSH\ak-tactic\data\akdb.sqlite
+    只写这五类 zone：MAINLINE、BRANCHLINE、CAMPAIGN、MAINLINE_ACTIVITY、ACTIVITY（其余类型与 zone 表里没有的关卡在同一个事务里清掉：筛掉 2182 条索引条目、清掉 0 个 zone / 0 个关卡）
+关卡中文名 3697 条（索引独有、stage_table 里没有的留空），章节/区域 505 条
+  章名样例：序章、第一章、第二章、第十六章　反常光谱、第十七章　相变临界
+  月行水上的分部：通学路（act54side_zone1）、殡仪堂（act54side_zone2）
+看几个：`db stages SR-EX`
