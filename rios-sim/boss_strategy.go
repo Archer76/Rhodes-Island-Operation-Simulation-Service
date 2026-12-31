@@ -624,34 +624,9 @@ func (s prtsLinkedRebirthStrategy) Propose(view SearchView, emit func(Move) bool
 		}
 	}
 
-	cellFreeWindow := func(pos [2]int, start, end float64, extraRetreatOp string, extraRetreatAt float64) bool {
-		if sd.v.replaceCells[pos] {
-			return true
-		}
-		sf := actionFrame(start)
-		infEnd := math.IsInf(end, 1)
-		var ef int64
-		if !infEnd {
-			ef = actionFrame(end)
-		}
-		for _, a := range history {
-			if !a.landed || a.cell != pos || math.IsInf(a.start, 1) {
-				continue
-			}
-			aEnd := a.end
-			if extraRetreatOp != "" && a.index >= 0 && a.index < len(sd.plan.Deploys) &&
-				sd.plan.Deploys[a.index].Operator == extraRetreatOp && math.IsInf(aEnd, 1) {
-				aEnd = extraRetreatAt
-			}
-			if (infEnd || actionFrame(a.start) <= ef) && (math.IsInf(aEnd, 1) || actionFrame(aEnd) >= sf) {
-				return false
-			}
-		}
-		return true
-	}
-
-	rangedSpots := view.Stage.Map.RangedSpots()
-	meleeSpots := view.Stage.Map.MeleeSpots()
+	topology := newStageTopology(view.Stage)
+	rangedSpots, meleeSpots := topology.rangedSpots, topology.meleeSpots
+	baseOcc := newOccupancyIndexWithOptions(history, sd.v.replaceCells, occupancyOptions{landedOnly: true})
 	type spotChoice struct {
 		pos   [2]int
 		dir   string
@@ -661,10 +636,16 @@ func (s prtsLinkedRebirthStrategy) Propose(view SearchView, emit func(Move) bool
 		if maxSpots <= 0 {
 			return nil
 		}
+		occ := baseOcc
+		if extraRetreatOp != "" {
+			occ = newOccupancyIndexWithOptions(history, sd.v.replaceCells, occupancyOptions{
+				landedOnly: true, plan: *sd.plan, extraRetreatOp: extraRetreatOp, extraRetreatAt: extraRetreatAt,
+			})
+		}
 		var choices []spotChoice
 		seen := make(map[[2]int]bool)
 		for _, pos := range spots {
-			if seen[pos] || !cellFreeWindow(pos, at, retreat, extraRetreatOp, extraRetreatAt) {
+			if seen[pos] || !occ.IsFreeWindow(pos, at, retreat) {
 				continue
 			}
 			hits := func(rel []Cell, dir string) bool {
@@ -754,10 +735,9 @@ func (s prtsLinkedRebirthStrategy) Propose(view SearchView, emit func(Move) bool
 		}
 		emitted++
 		if !emit(Move{Candidate: tacticalCandidate{
-			state:         nextState,
-			plan:          p,
-			label:         label,
-			allowSameCell: true,
+			state: nextState,
+			plan:  p,
+			label: label,
 		}}) {
 			stopped = true
 			return false

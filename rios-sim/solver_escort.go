@@ -81,11 +81,11 @@ func escortReturnsWithBench(
 	// Track per-cell occupancy dynamically: a tile whose occupant died or
 	// retreated before `lead` (with no later planned deploy there) is reusable.
 	history := deploymentHistory(*sd.plan, sd.v)
-	cellBusyUntil := map[[2]int]float64{}
+	topology := newStageTopology(st)
+	occ := newOccupancyIndexWithOptions(history, sd.v.replaceCells, occupancyOptions{lastOrderOnly: true})
 	landed := map[string]bool{}
 	unlanded := map[string][]int{}
 	for _, a := range history {
-		cellBusyUntil[a.cell] = a.end
 		if a.landed {
 			landed[a.name] = true
 		} else {
@@ -183,17 +183,11 @@ func escortReturnsWithBench(
 		return opDurabilityRank(units[i].order.Operator) > opDurabilityRank(units[j].order.Operator)
 	})
 
-	busyExcluding := func(stale []int) map[[2]int]float64 {
+	occupancyFor := func(stale []int) *OccupancyIndex {
 		if len(stale) == 0 {
-			return cellBusyUntil
+			return occ
 		}
-		busy := map[[2]int]float64{}
-		for _, a := range history {
-			if !slices.Contains(stale, a.index) {
-				busy[a.cell] = a.end
-			}
-		}
-		return busy
+		return newOccupancyIndexWithOptions(history, sd.v.replaceCells, occupancyOptions{lastOrderOnly: true, excludeIndices: stale})
 	}
 
 	readyAt := func(u escortUnit, lead, lossTime float64) ([]int, bool) {
@@ -219,28 +213,18 @@ func escortReturnsWithBench(
 		return stale, true
 	}
 
-	cellFreeAt := func(busy map[[2]int]float64, pos [2]int, lead float64, extraOccupied map[[2]int]bool) bool {
-		if extraOccupied[pos] {
-			return false
-		}
-		if busyUntil, exists := busy[pos]; exists && !sd.v.replaceCells[pos] && actionFrame(busyUntil) >= actionFrame(lead) {
-			return false
-		}
-		return true
-	}
-
 	pickCell := func(op string, loss CivilianLoss, lead float64, stale []int) ([2]int, bool) {
-		busy := busyExcluding(stale)
-		spots := st.Map.RangedSpots()
+		index := occupancyFor(stale)
+		spots := topology.rangedSpots
 		if roles[op].IsMelee {
-			spots = st.Map.MeleeSpots()
+			spots = topology.meleeSpots
 		}
 		var cells [][2]int
 		for _, pos := range spots {
 			if pos[1] != loss.Cell[1] || pos[0] >= loss.Cell[0] {
 				continue
 			}
-			if !cellFreeAt(busy, pos, lead, nil) {
+			if !index.IsFreeWindow(pos, lead, math.Inf(1)) {
 				continue
 			}
 			cells = append(cells, pos)
@@ -260,8 +244,7 @@ func escortReturnsWithBench(
 	// Find a ranged medic placement that covers targetCell while staying behind it
 	// on the same row (shielded from horizontal barrage) or on a safe tile.
 	pickBackingMedicCell := func(medicOp string, targetCell [2]int, civCell [2]int, lead float64, stale []int) ([2]int, string, bool) {
-		busy := busyExcluding(stale)
-		extra := map[[2]int]bool{targetCell: true}
+		index := occupancyFor(stale)
 		if ally != nil {
 			type choice struct {
 				pos     [2]int
@@ -274,7 +257,7 @@ func escortReturnsWithBench(
 				if !e.isMedic || e.cand.Operator != medicOp {
 					continue
 				}
-				if !e.coverSet[targetCell] || !cellFreeAt(busy, e.cand.Position, lead, extra) {
+				if !e.coverSet[targetCell] || e.cand.Position == targetCell || !index.IsFreeWindow(e.cand.Position, lead, math.Inf(1)) {
 					continue
 				}
 				sameRowBehind := e.cand.Position[1] == civCell[1] && e.cand.Position[0] > targetCell[0] && e.cand.Position[0] < civCell[0]
@@ -456,10 +439,10 @@ func escortReturnsWithBench(
 		if u.isBench {
 			drop = unlanded[droppedOp]
 		}
-		busy := busyExcluding(drop)
+		index := occupancyFor(drop)
 		var spots []spotChoice
-		for _, pos := range st.Map.RangedSpots() {
-			if !cellFreeAt(busy, pos, depT, nil) {
+		for _, pos := range topology.rangedSpots {
+			if !index.IsFreeWindow(pos, depT, math.Inf(1)) {
 				continue
 			}
 			for _, dir := range cardinalDirections {
@@ -642,7 +625,6 @@ func escortReturnsWithBench(
 		if maxOps > 0 && len(tc.state) > maxOps {
 			continue
 		}
-		tc.allowSameCell = true
 		valid = append(valid, tc)
 	}
 	return valid

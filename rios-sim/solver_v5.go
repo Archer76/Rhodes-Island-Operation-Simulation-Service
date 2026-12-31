@@ -627,8 +627,9 @@ func buildLeakRouteIndex(
 		}
 	}
 
-	meleeSpots := st.Map.MeleeSpots()
-	rangedSpots := st.Map.RangedSpots()
+	topology := newStageTopology(st)
+	meleeSpots := topology.meleeSpots
+	rangedSpots := topology.rangedSpots
 	dirs := SearchDirections
 
 	for _, name := range q.Operators {
@@ -3453,29 +3454,7 @@ func buildZeroLeakRemnantRedeployCandidates(
 			pending[eventOperatorName(ev.Who)]--
 		}
 	}
-	cellFreeWindow := func(pos [2]int, start, end float64) bool {
-		if sd.v.replaceCells[pos] {
-			return true
-		}
-		sf := actionFrame(start)
-		infEnd := math.IsInf(end, 1)
-		var ef int64
-		if !infEnd {
-			ef = actionFrame(end)
-		}
-		for _, a := range history {
-			if a.cell != pos || math.IsInf(a.start, 1) {
-				continue
-			}
-			if (infEnd || actionFrame(a.start) <= ef) && (math.IsInf(a.end, 1) || actionFrame(a.end) >= sf) {
-				return false
-			}
-		}
-		return true
-	}
-	cellFreeBy := func(pos [2]int, at float64) bool {
-		return cellFreeWindow(pos, at, math.Inf(1))
-	}
+	occ := newOccupancyIndex(history, sd.v.replaceCells)
 
 	// Keep each observed opening paired with its own target, even when
 	// two bosses become vulnerable in the same frame.
@@ -3559,10 +3538,10 @@ func buildZeroLeakRemnantRedeployCandidates(
 		}
 		var choices []spotChoice
 		for _, pos := range spots {
-			perm := cellFreeWindow(pos, target.at, math.Inf(1))
+			perm := occ.IsFreeWindow(pos, target.at, math.Inf(1))
 			finite := false
 			if !perm && hasFinite {
-				finite = cellFreeWindow(pos, target.at, retreatBound)
+				finite = occ.IsFreeWindow(pos, target.at, retreatBound)
 			}
 			if !perm && !finite {
 				continue
@@ -3607,8 +3586,9 @@ func buildZeroLeakRemnantRedeployCandidates(
 		sort.SliceStable(choices, func(i, j int) bool { return choices[i].score > choices[j].score })
 		return choices
 	}
-	rangedSpots := st.Map.RangedSpots()
-	meleeSpots := st.Map.MeleeSpots()
+	topology := newStageTopology(st)
+	rangedSpots := topology.rangedSpots
+	meleeSpots := topology.meleeSpots
 
 	// A cycle consumes an existing alternative slot, never an extra batch slot.
 	// Supports interior-window re-entry when cooldown finishes mid-window.
@@ -3658,7 +3638,6 @@ func buildZeroLeakRemnantRedeployCandidates(
 		}
 		base.plan = p
 		base.label += fmt.Sprintf(" 撤退@%.1fs", retreat)
-		base.allowSameCell = true
 		return base, true
 	}
 
@@ -3750,10 +3729,9 @@ func buildZeroLeakRemnantRedeployCandidates(
 							p := clonePlan(*sd.plan)
 							p.Deploys = insertTimedDeployOrdered(p.Deploys, ord)
 							baseCand := tacticalCandidate{
-								state:         append(slices.Clone(sd.state), bcCopy),
-								plan:          p,
-								label:         fmt.Sprintf("板凳定点斩首 %s@%v@%.1fs", bcCopy.Operator, ch.pos, at),
-								allowSameCell: true,
+								state: append(slices.Clone(sd.state), bcCopy),
+								plan:  p,
+								label: fmt.Sprintf("板凳定点斩首 %s@%v@%.1fs", bcCopy.Operator, ch.pos, at),
 							}
 							if ch.mustRetreat {
 								if cyc, ok := cycle(baseCand, ord, target, rel, baseRel, spots); ok {
@@ -3849,10 +3827,9 @@ func buildZeroLeakRemnantRedeployCandidates(
 				p := clonePlan(*sd.plan)
 				p.Deploys = insertTimedDeployOrdered(p.Deploys, ret)
 				baseCand := tacticalCandidate{
-					state:         sd.state,
-					plan:          p,
-					label:         fmt.Sprintf("残局再部署补刀 %s@%v@%.1fs", op, ch.pos, at),
-					allowSameCell: true,
+					state: sd.state,
+					plan:  p,
+					label: fmt.Sprintf("残局再部署补刀 %s@%v@%.1fs", op, ch.pos, at),
 				}
 				if ch.mustRetreat {
 					if cyc, ok := cycle(baseCand, ret, target, rel, baseRel, spots); ok {
@@ -3875,7 +3852,7 @@ func buildZeroLeakRemnantRedeployCandidates(
 						if pairT < sd.v.Elapsed-15.0 {
 							medRange := solverSkillCells(CandidateRow{Operator: medOp, CharID: roles[medOp].CharID, Skill: medOrd.Skill}, roster)
 							for _, mPos := range rangedSpots {
-								if !cellFreeBy(mPos, pairT) || mPos == ch.pos {
+								if !occ.IsFreeWindow(mPos, pairT, math.Inf(1)) || mPos == ch.pos {
 									continue
 								}
 								mDir, mSc := bestPathFacing(medRange, mPos, [][2]int{ch.pos})
@@ -3896,10 +3873,9 @@ func buildZeroLeakRemnantRedeployCandidates(
 								p2.Deploys = insertTimedDeployOrdered(p2.Deploys, mOrd)
 								p2.Deploys = insertTimedDeployOrdered(p2.Deploys, dOrd)
 								out = append(out, tacticalCandidate{
-									state:         sd.state,
-									plan:          p2,
-									label:         fmt.Sprintf("残局配奶补刀 %s+%s@%.1fs", medOp, op, mt),
-									allowSameCell: true,
+									state: sd.state,
+									plan:  p2,
+									label: fmt.Sprintf("残局配奶补刀 %s+%s@%.1fs", medOp, op, mt),
 								})
 								break
 							}

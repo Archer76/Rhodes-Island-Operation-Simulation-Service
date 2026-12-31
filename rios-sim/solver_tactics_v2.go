@@ -146,6 +146,7 @@ func buildCrisisRetreatSaveCandidates(
 	basePlan := planFromStatePreservingTactics(st.LevelID, seed.state, seed.plan, roster)
 	var out []tacticalCandidate
 
+	topology := newStageTopology(st)
 	occupied := make(map[[2]int]bool, len(basePlan.Deploys))
 	for _, d := range basePlan.Deploys {
 		occupied[d.Position] = true
@@ -200,9 +201,9 @@ func buildCrisisRetreatSaveCandidates(
 		}
 
 		// Cross-time reuse is legal. This repair conservatively prefers unused cells.
-		spots := st.Map.RangedSpots()
+		spots := topology.rangedSpots
 		if roles[c.Operator].IsMelee {
-			spots = st.Map.MeleeSpots()
+			spots = topology.meleeSpots
 		}
 		bestDist := math.MaxInt
 		var pos [2]int
@@ -353,7 +354,7 @@ func buildLeakRouteFastDropCandidates(
 				plan.Retreats = append(plan.Retreats, core.RetreatOrder{Operator: op, Time: retT})
 				if plan.Validate() == nil {
 					plan.Title = fmt.Sprintf("%d 人（%s）", len(next), label)
-					out = append(out, tacticalCandidate{label: label, state: next, plan: plan, allowSameCell: true})
+					out = append(out, tacticalCandidate{label: label, state: next, plan: plan})
 				}
 			}
 			timed := clonePlan(p)
@@ -589,8 +590,9 @@ func buildRemnantFinisherCandidates(
 	}
 
 	// Each cluster gets a first choice before a second cell or blocker.
+	topology := newStageTopology(st)
 	legal := map[[2]int]bool{}
-	for _, p := range st.Map.MeleeSpots() {
+	for _, p := range topology.meleeSpots {
 		legal[p] = !usedPos[p]
 	}
 	spots := remnantBlockSpots(seed.v.RemnantPositions, legal)
@@ -617,7 +619,7 @@ func buildRemnantFinisherCandidates(
 			}
 		}
 	}
-	ranged := st.Map.RangedSpots()
+	ranged := topology.rangedSpots
 	for _, rp := range seed.v.RemnantPositions {
 		if len(rp.Recent)+len(rp.Upcoming) > 0 || !rp.Invincible {
 			continue

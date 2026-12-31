@@ -122,10 +122,9 @@ func loadOpRespawnTimes(cands []CandidateRow, roster *core.RosterRead) map[strin
 }
 
 type tacticalCandidate struct {
-	label         string
-	state         []CandidateRow
-	plan          core.PlayPlan
-	allowSameCell bool
+	label string
+	state []CandidateRow
+	plan  core.PlayPlan
 }
 
 type verdictTimelineFacts struct {

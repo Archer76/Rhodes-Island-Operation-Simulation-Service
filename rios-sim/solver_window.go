@@ -48,21 +48,11 @@ func routeReturnsWithMedic(st *Stage, sd scoredState, roles map[string]opRoleInf
 	if sd.plan == nil || sd.v == nil || idx == nil || limit <= 0 {
 		return nil
 	}
-	occupied := map[[2]int]bool{}
 	pending := map[string]int{}
 	left := map[string]float64{}
 
-	var meleeSet map[[2]int]bool
-	if st != nil {
-		spots := st.Map.MeleeSpots()
-		meleeSet = make(map[[2]int]bool, len(spots))
-		for _, pos := range spots {
-			meleeSet[pos] = true
-		}
-	}
+	topology := newStageTopology(st)
 	for _, d := range sd.plan.Deploys {
-		occupied[d.Position] = true
-
 		pending[d.Operator]++
 	}
 	barrageWindows := completedBarrages(sd.v.Events)
@@ -85,14 +75,14 @@ func routeReturnsWithMedic(st *Stage, sd scoredState, roles map[string]opRoleInf
 		return false
 	}
 	// Track when each previously used tile became free (+Inf if still occupied or pending).
-	cellFreeAt := lastCellExits(*sd.plan, sd.v)
+	// Route returns retain their timing margins even on replaceable tiles.
+	occ := newOccupancyIndexWithOptions(deploymentHistory(*sd.plan, sd.v), nil, occupancyOptions{lastOrderOnly: true})
 	allowVacated := st != nil
 	type option struct {
-		d             core.DeployOrder
-		extra         *core.DeployOrder
-		score         int
-		visitIdx      int
-		allowSameCell bool
+		d        core.DeployOrder
+		extra    *core.DeployOrder
+		score    int
+		visitIdx int
 	}
 	// Collect ready dead/retreated medics for pairing with melee blockers.
 	type deadMedic struct {
@@ -145,20 +135,17 @@ func routeReturnsWithMedic(st *Stage, sd scoredState, roles map[string]opRoleInf
 					if c.Operator != name || c.Skill != d.Skill {
 						continue
 					}
-					reused := false
 					minReady := exit + cooldown[name]
-					if occupied[c.Position] {
+					if freeAt, used := occ.BusyUntil(c.Position); used {
 						if !allowVacated {
 							continue
 						}
-						freeAt, hasFree := cellFreeAt[c.Position]
-						if !hasFree || math.IsInf(freeAt, 1) {
+						if math.IsInf(freeAt, 1) {
 							continue
 						}
 						if freeAt+0.5 > minReady {
 							minReady = freeAt + 0.5
 						}
-						reused = true
 					}
 					hits := 0
 					at := 0.0
@@ -178,7 +165,7 @@ func routeReturnsWithMedic(st *Stage, sd scoredState, roles map[string]opRoleInf
 					ret.Position = c.Position
 					ret.Direction = c.Direction
 					ret.Time = &at
-					fire = append(fire, option{d: ret, score: hits, allowSameCell: reused})
+					fire = append(fire, option{d: ret, score: hits})
 				}
 				continue
 			}
@@ -187,26 +174,23 @@ func routeReturnsWithMedic(st *Stage, sd scoredState, roles map[string]opRoleInf
 			}
 			for j, v := range leak.Visits {
 				at := v.At - 0.5
-				reused := false
 				segEnd := leak.Time
 				if j+1 < len(leak.Visits) {
 					segEnd = leak.Visits[j+1].At
 				}
 				readyAt := exit + cooldown[name]
-				if occupied[v.Cell] {
+				if freeAt, used := occ.BusyUntil(v.Cell); used {
 					if !allowVacated {
 						continue
 					}
-					freeAt, hasFree := cellFreeAt[v.Cell]
-					if !hasFree || math.IsInf(freeAt, 1) {
+					if math.IsInf(freeAt, 1) {
 						continue
 					}
-					earliest := max(at, float64(actionFrame(freeAt)+1)/gameLogicFPS, readyAt)
+					earliest := max(at, nextDeploymentTime(freeAt), readyAt)
 					if earliest >= segEnd-0.5 || earliest >= leak.Time-0.5 {
 						continue
 					}
 					at = earliest
-					reused = true
 				} else if allowVacated && at < readyAt && readyAt <= segEnd-2.0 && readyAt < leak.Time-0.5 {
 					// Enemy lingered on an unoccupied tile (e.g. blocked by a summon or waiting)
 					// until the operator finished cooldown; deploy right as they become ready.
@@ -235,7 +219,7 @@ func routeReturnsWithMedic(st *Stage, sd scoredState, roles map[string]opRoleInf
 					}
 				}
 				if best < 0 {
-					if meleeSet != nil && meleeSet[v.Cell] {
+					if topology.CanDeployMelee(v.Cell) {
 						best = 1
 						if r.Block >= 2 {
 							best += 2
@@ -265,7 +249,7 @@ func routeReturnsWithMedic(st *Stage, sd scoredState, roles map[string]opRoleInf
 				ret.Position = v.Cell
 				ret.Direction = dir
 				ret.Time = &at
-				opts = append(opts, option{d: ret, score: best, visitIdx: j, allowSameCell: reused})
+				opts = append(opts, option{d: ret, score: best, visitIdx: j})
 			}
 		}
 		sort.SliceStable(opts, func(i, j int) bool { return opts[i].score > opts[j].score })
@@ -324,12 +308,11 @@ func routeReturnsWithMedic(st *Stage, sd scoredState, roles map[string]opRoleInf
 						}
 						reusedMed := false
 						freeAt := 0.0
-						if occupied[e.cand.Position] {
+						if fa, used := occ.BusyUntil(e.cand.Position); used {
 							if !allowVacated {
 								continue
 							}
-							fa, ok := cellFreeAt[e.cand.Position]
-							if !ok || math.IsInf(fa, 1) || fa+0.5 >= leak.Time-1.5 {
+							if math.IsInf(fa, 1) || fa+0.5 >= leak.Time-1.5 {
 								continue
 							}
 							reusedMed = true
@@ -358,7 +341,7 @@ func routeReturnsWithMedic(st *Stage, sd scoredState, roles map[string]opRoleInf
 					medOrd.Position = bestEntry.cand.Position
 					medOrd.Direction = bestEntry.cand.Direction
 					medOrd.Time = &mt
-					paired = append(paired, option{d: bo.d, extra: &medOrd, score: bo.score + 5, allowSameCell: bo.allowSameCell || bestReused})
+					paired = append(paired, option{d: bo.d, extra: &medOrd, score: bo.score + 5})
 					medsForBlocker++
 				}
 			}
@@ -390,7 +373,7 @@ func routeReturnsWithMedic(st *Stage, sd scoredState, roles map[string]opRoleInf
 			} else {
 				p.Title = fmt.Sprintf("过格拦截 %s@%.2fs %v", d.Operator, *d.Time, d.Position)
 			}
-			out = append(out, tacticalCandidate{label: p.Title, plan: p, state: sd.state, allowSameCell: g[i].allowSameCell})
+			out = append(out, tacticalCandidate{label: p.Title, plan: p, state: sd.state})
 			if len(out) == limit {
 				break
 			}

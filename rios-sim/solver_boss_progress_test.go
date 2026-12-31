@@ -136,7 +136,7 @@ func TestBossBenchQuota(t *testing.T) {
 		t.Fatal(err)
 	}
 	ds, rs := cyc.plan.Deploys, cyc.plan.Retreats
-	if !cyc.allowSameCell || len(ds) != 3 || len(rs) != 1 || rs[0].Time != closeAt+0.5 || rs[0].Operator != ds[1].Operator || ds[1].Operator != ds[2].Operator || *ds[1].Time != 40 || *ds[2].Time != last.Open || ds[1].Position != ds[2].Position {
+	if len(ds) != 3 || len(rs) != 1 || rs[0].Time != closeAt+0.5 || rs[0].Operator != ds[1].Operator || ds[1].Operator != ds[2].Operator || *ds[1].Time != 40 || *ds[2].Time != last.Open || ds[1].Position != ds[2].Position {
 		t.Fatalf("invalid cycle %+v", cyc.plan)
 	}
 
