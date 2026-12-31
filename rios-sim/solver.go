@@ -1421,3 +1421,43 @@ func chooseSquadResult(out, alt SolveOut) SolveOut {
 	}
 	return out
 }
+
+// --- Three-Star Plan Ablation ---
+
+// ablateThreeStarPlan 在找到 3★ 完整解后执行反向删人精简：
+// 逐一尝试剔除非必要干员，若仍能 3★ 通关则采纳更少人的高效阵容。
+func ablateThreeStarPlan(
+	ctx context.Context,
+	best scoredState,
+	minOps int,
+	eval func(context.Context, []CandidateRow) (*core.PlayPlan, *Verdict, string, error),
+) (scoredState, int) {
+	if starsOf(best.v) != 3 || len(best.state) <= minOps {
+		return best, 0
+	}
+	extraEvals := 0
+	current := best
+	for len(current.state) > minOps {
+		improved := false
+		// 从后往前尝试删人（后补的干员更容易是冗余位）
+		for i := len(current.state) - 1; i >= 0; i-- {
+			if ctx != nil && ctx.Err() != nil {
+				return current, extraEvals
+			}
+			reduced := make([]CandidateRow, 0, len(current.state)-1)
+			reduced = append(reduced, current.state[:i]...)
+			reduced = append(reduced, current.state[i+1:]...)
+			p, v, _, err := eval(ctx, reduced)
+			extraEvals++
+			if err == nil && v != nil && starsOf(v) == 3 {
+				current = scoredState{key: rankOf(v), state: reduced, plan: p, v: v}
+				improved = true
+				break
+			}
+		}
+		if !improved {
+			break
+		}
+	}
+	return current, extraEvals
+}
