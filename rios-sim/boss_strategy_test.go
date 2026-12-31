@@ -846,3 +846,28 @@ func TestPRTSStalledDependentSlotSealAndBurst(t *testing.T) {
 		t.Fatalf("burst=%v hold=%v skill=%+v", burst, hold, sk)
 	}
 }
+
+func TestPRTSLinkedRebirthStalledDependentMultiTileFallback(t *testing.T) {
+	st := makePRTSTestStage()
+	cell := [2]int{3, 3}
+	closeAt := 300.
+	v := &Verdict{Elapsed: closeAt, VulnerabilityWindows: []VulnerabilityWindow{{EnemyIndex: 2, Open: 30, Close: &closeAt, Cell: cell}}}
+	p := core.PlayPlan{Stage: "fixture"}
+	c := CandidateRow{Operator: "burst", Skill: 1, activeCells: [][2]int{{0, 0}, {1, 0}}}
+	view := SearchView{Stage: st, Seed: scoredState{plan: &p, v: v}, BaseCands: []CandidateRow{c}, Roles: map[string]opRoleInfo{c.Operator: {IsMelee: true}}, MaxOps: 1, Budget: 4, Targets: TargetSet{PrimaryIndices: []int{1}}}
+	holds := map[[2]int]bool{}
+	prtsLinkedRebirthStrategy{}.Propose(view, func(m Move) bool {
+		plan := m.Candidate.plan
+		if len(plan.Retreats) == 0 && len(plan.Deploys) == 1 {
+			d := plan.Deploys[0]
+			holds[d.Position] = true
+		}
+		return true
+	})
+	for _, dx := range []int{-1, 0, 1} {
+		pos := [2]int{cell[0] + dx, cell[1]}
+		if !holds[pos] {
+			t.Errorf("missing hold at %v, got %v", pos, holds)
+		}
+	}
+}

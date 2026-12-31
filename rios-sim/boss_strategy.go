@@ -652,10 +652,19 @@ func (s prtsLinkedRebirthStrategy) Propose(view SearchView, emit func(Move) bool
 
 	rangedSpots := view.Stage.Map.RangedSpots()
 	meleeSpots := view.Stage.Map.MeleeSpots()
-	pickBestSpot := func(spots [][2]int, rr loadoutRanges, w vulnWin, at, retreat float64, extraRetreatOp string, extraRetreatAt float64) ([2]int, string, bool) {
-		bestPos, bestDir, bestScore := [2]int{}, "", -1e9
+	type spotChoice struct {
+		pos   [2]int
+		dir   string
+		score float64
+	}
+	pickBestSpots := func(spots [][2]int, rr loadoutRanges, w vulnWin, at, retreat float64, extraRetreatOp string, extraRetreatAt float64, maxSpots int) []spotChoice {
+		if maxSpots <= 0 {
+			return nil
+		}
+		var choices []spotChoice
+		seen := make(map[[2]int]bool)
 		for _, pos := range spots {
-			if !cellFreeWindow(pos, at, retreat, extraRetreatOp, extraRetreatAt) {
+			if seen[pos] || !cellFreeWindow(pos, at, retreat, extraRetreatOp, extraRetreatAt) {
 				continue
 			}
 			hits := func(rel []Cell, dir string) bool {
@@ -674,6 +683,8 @@ func (s prtsLinkedRebirthStrategy) Propose(view SearchView, emit func(Move) bool
 				}
 				return false
 			}
+			seen[pos] = true
+			best := spotChoice{pos: pos, score: math.Inf(-1)}
 			for _, dir := range cardinalDirections {
 				if !hits(rr.active, dir) {
 					continue
@@ -682,12 +693,35 @@ func (s prtsLinkedRebirthStrategy) Propose(view SearchView, emit func(Move) bool
 				if hits(rr.basic, dir) {
 					sc += 15
 				}
-				if sc > bestScore {
-					bestPos, bestDir, bestScore = pos, dir, sc
+				if sc > best.score {
+					best.dir, best.score = dir, sc
 				}
 			}
+			if best.dir != "" {
+				choices = append(choices, best)
+			}
 		}
-		return bestPos, bestDir, bestScore > -1e8
+		sort.Slice(choices, func(i, j int) bool {
+			a, b := choices[i], choices[j]
+			if a.score != b.score {
+				return a.score > b.score
+			}
+			if a.pos[0] != b.pos[0] {
+				return a.pos[0] < b.pos[0]
+			}
+			if a.pos[1] != b.pos[1] {
+				return a.pos[1] < b.pos[1]
+			}
+			return a.dir < b.dir
+		})
+		return choices[:min(maxSpots, len(choices))]
+	}
+	pickBestSpot := func(spots [][2]int, rr loadoutRanges, w vulnWin, at, retreat float64, extraRetreatOp string, extraRetreatAt float64) ([2]int, string, bool) {
+		choices := pickBestSpots(spots, rr, w, at, retreat, extraRetreatOp, extraRetreatAt, 1)
+		if len(choices) == 0 {
+			return [2]int{}, "", false
+		}
+		return choices[0].pos, choices[0].dir, true
 	}
 
 	emitted := 0
@@ -798,26 +832,33 @@ func (s prtsLinkedRebirthStrategy) Propose(view SearchView, emit func(Move) bool
 				if !math.IsInf(retreat, 1) && (sk.duration <= 0 || end <= at || end >= w.close-5) {
 					continue
 				}
-				bestPos, bestDir, ok := pickBestSpot(spots, rr, w, at, retreat, extraRetreatOp, extraRetreatAt)
-				if !ok {
-					continue
+				// Keep one burst candidate and diversify holds in case terrain blocks deployment.
+				maxSpots := 1
+				if math.IsInf(retreat, 1) {
+					maxSpots = 4
 				}
-				bcCopy := bc
-				bcCopy.Position, bcCopy.Direction = bestPos, bestDir
-				ord := planFromState(basePlan.Stage, []CandidateRow{bcCopy}, view.Roster).Deploys[0]
-				ord.Time = &at
-				p := clonePlan(basePlan)
-				p.Deploys = insertTimedDeployOrdered(p.Deploys, ord)
+				for _, choice := range pickBestSpots(spots, rr, w, at, retreat, extraRetreatOp, extraRetreatAt, maxSpots) {
+					if stopped || emitted >= limit {
+						return
+					}
+					bestPos, bestDir := choice.pos, choice.dir
+					bcCopy := bc
+					bcCopy.Position, bcCopy.Direction = bestPos, bestDir
+					ord := planFromState(basePlan.Stage, []CandidateRow{bcCopy}, view.Roster).Deploys[0]
+					ord.Time = &at
+					p := clonePlan(basePlan)
+					p.Deploys = insertTimedDeployOrdered(p.Deploys, ord)
 
-				if !math.IsInf(retreat, 1) {
-					p.Retreats = append(p.Retreats, core.RetreatOrder{Operator: bc.Operator, Time: retreat})
-				}
-				nextState := slices.Clone(baseState)
-				if !slices.ContainsFunc(nextState, func(c CandidateRow) bool { return c.Operator == bc.Operator }) {
-					nextState = append(nextState, bcCopy)
-				}
-				if !emitPlan(p, nextState, fmt.Sprintf("%s %s@%v@%.1fs", labelPrefix, bc.Operator, bestPos, at)) {
-					return
+					if !math.IsInf(retreat, 1) {
+						p.Retreats = append(p.Retreats, core.RetreatOrder{Operator: bc.Operator, Time: retreat})
+					}
+					nextState := slices.Clone(baseState)
+					if !slices.ContainsFunc(nextState, func(c CandidateRow) bool { return c.Operator == bc.Operator }) {
+						nextState = append(nextState, bcCopy)
+					}
+					if !emitPlan(p, nextState, fmt.Sprintf("%s %s@%v@%.1fs", labelPrefix, bc.Operator, bestPos, at)) {
+						return
+					}
 				}
 			}
 		}
