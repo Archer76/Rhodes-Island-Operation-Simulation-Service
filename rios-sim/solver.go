@@ -832,6 +832,123 @@ func Solve(level, path string, q SolveQuery) (SolveOut, error) {
 // each completed attempt (including failures), never at simulation-frame rate.
 func SolveWithProgress(level, path string, q SolveQuery, notify func(progress.Snapshot)) (out SolveOut, retErr error) {
 	started := time.Now()
+	var snap progress.Snapshot
+	publish := func(p progress.Snapshot) {
+		p.ElapsedSeconds = time.Since(started).Seconds()
+		if notify != nil {
+			notify(p)
+		}
+	}
+	defer func() {
+		snap.Phase, snap.Message = "completed", out.Note
+		if retErr != nil {
+			snap.Phase, snap.Message = "failed", retErr.Error()
+		}
+		publish(snap)
+	}()
+
+	first, err := solveSinglePass(level, path, q, started, func(p progress.Snapshot) {
+		snap = p
+		publish(p)
+	})
+	out = first.SolveOut
+	if err != nil {
+		return out, err
+	}
+
+	// Matching may have filled in MaxOps and the fallback lineup.
+	q = first.query
+	beamWallBudget, lnsWallBudget := solveWallBudgets(q)
+	totalBudget := beamWallBudget + lnsWallBudget
+	runAlternative := func(next SolveQuery, remaining time.Duration, prefix string) (SolveOut, error) {
+		next.AutoMatch = true
+		next.MaxWallSec = remaining.Seconds()
+		offset := out.Evaluated
+		// Anchor the pass to the budget sample so progress callbacks cannot extend the deadline.
+		passStarted := started.Add(totalBudget - remaining)
+		alt, err := solveSinglePass(level, path, next, passStarted, func(p progress.Snapshot) {
+			p.Evaluated += offset
+			p.Message = prefix + p.Message
+			publish(p)
+		})
+		return alt.SolveOut, err
+	}
+
+	if remaining, ok := remainingAutoMatchBudget(totalBudget, time.Since(started)); ok && shouldTryDirectDefensePass(q, out, first.verdict) {
+		snap.Phase, snap.Message = "refining", "尝试另一套编队，降低对召唤阻挡和热门技能的依赖"
+		publish(snap)
+		next := q
+		next.directDefense = true
+		alt, err := runAlternative(next, remaining, "备选编队 · ")
+		if err != nil {
+			out.Params["alternative_error"] = err.Error()
+		} else {
+			out = chooseSquadResult(out, alt)
+			snap.Evaluated, snap.BestStars = out.Evaluated, out.Stars
+			if out.Params["alternative_selected"] == true {
+				snap.BestLine = out.Note
+			}
+		}
+	}
+	if remaining, ok := remainingAutoMatchBudget(totalBudget, time.Since(started)); ok && shouldTryWeightedPass(q, out) {
+		next := q
+		next.weighted = true
+		alt, err := runAlternative(next, remaining, "")
+		if err != nil {
+			out.Params["weighted_error"] = err.Error()
+		} else {
+			alt.Params["weighted"] = true
+			if previous, ok := out.Params["alternative_error"]; ok {
+				alt.Params["alternative_error"] = previous
+			}
+			out = chooseSquadResult(out, alt)
+			snap.Evaluated, snap.BestStars, snap.BestLine = out.Evaluated, out.Stars, out.Note
+		}
+	}
+	return out, nil
+}
+
+func remainingAutoMatchBudget(total, elapsed time.Duration) (time.Duration, bool) {
+	remaining := total - elapsed
+	return remaining, remaining >= 30*time.Second
+}
+
+func canRetryAutoMatch(q SolveQuery, out SolveOut) bool {
+	_, matched := out.Params["matched_squad"]
+	return matched && q.MaxWallSec == 0 && q.MaxOps >= 8 && !q.weighted && out.Stars < 3
+}
+
+func shouldTryDirectDefensePass(q SolveQuery, out SolveOut, v *Verdict) bool {
+	return canRetryAutoMatch(q, out) && !q.directDefense && v != nil && (!v.Won || v.Leaks > 1)
+}
+
+func shouldTryWeightedPass(q SolveQuery, out SolveOut) bool {
+	return canRetryAutoMatch(q, out) && out.Stars >= 0
+}
+
+func solveWallBudgets(q SolveQuery) (time.Duration, time.Duration) {
+	maxOps := q.MaxOps
+	beamWallBudget := 90 * time.Second
+	lnsWallBudget := 30 * time.Second
+	if maxOps >= 8 {
+		beamWallBudget = 135 * time.Second
+		lnsWallBudget = 45 * time.Second
+	}
+	if q.MaxWallSec > 0 {
+		total := time.Duration(q.MaxWallSec * float64(time.Second))
+		beamWallBudget = total * 3 / 4
+		lnsWallBudget = total - beamWallBudget
+	}
+	return beamWallBudget, lnsWallBudget
+}
+
+type solvePassResult struct {
+	SolveOut
+	query   SolveQuery
+	verdict *Verdict
+}
+
+func solveSinglePass(level, path string, q SolveQuery, started time.Time, notify func(progress.Snapshot)) (solvePassResult, error) {
 	searchCtx := context.Background()
 	if q.MaxWallSec > 0 {
 		var cancel context.CancelFunc
@@ -846,20 +963,12 @@ func SolveWithProgress(level, path string, q SolveQuery, notify func(progress.Sn
 	snap := progress.Snapshot{MaxDepth: maxDepth}
 	emit := func(phase, message string) {
 		snap.Phase, snap.Message = phase, message
-		snap.ElapsedSeconds = time.Since(started).Seconds()
 		if notify != nil {
 			notify(snap)
 		}
 	}
 	emit("preparing", "准备关卡与候选")
-	defer func() {
-		if retErr != nil {
-			emit("failed", retErr.Error())
-		} else {
-			emit("completed", out.Note)
-		}
-	}()
-	out = SolveOut{Status: "complete", Steps: []SolveStep{},
+	out := SolveOut{Status: "complete", Steps: []SolveStep{},
 		Params: map[string]any{"level": level, "path": path,
 			"operators": len(q.Operators), "max_ops": q.MaxOps,
 			"beam": q.Beam, "per_op": q.PerOp, "min_ops": q.MinOps}}
@@ -879,18 +988,18 @@ func SolveWithProgress(level, path string, q SolveQuery, notify func(progress.Sn
 		st, err = loadStageFromFile(path, q.Difficulty)
 	} else {
 		if level == "" {
-			return out, fmt.Errorf("solve 少了 level（关卡号或 levelId）或 path（合成关卡 JSON）")
+			return solvePassResult{SolveOut: out}, fmt.Errorf("solve 少了 level（关卡号或 levelId）或 path（合成关卡 JSON）")
 		}
 		st, err = LoadStage(level)
 	}
 	if err != nil {
-		return out, err
+		return solvePassResult{SolveOut: out}, err
 	}
 	var roster *core.RosterRead
 	if q.Roster != "" {
 		rr, rerr := core.ReadRoster(q.Roster)
 		if rerr != nil {
-			return out, fmt.Errorf("读名册 %s 失败：%w", q.Roster, rerr)
+			return solvePassResult{SolveOut: out}, fmt.Errorf("读名册 %s 失败：%w", q.Roster, rerr)
 		}
 		roster = &rr
 	}
@@ -939,7 +1048,7 @@ func SolveWithProgress(level, path string, q SolveQuery, notify func(progress.Sn
 		Roster: q.Roster, Operators: q.Operators, PerOp: q.PerOp,
 		Skills: q.Skills, SpeedScale: q.SpeedScale})
 	if err != nil {
-		return out, err
+		return solvePassResult{SolveOut: out}, err
 	}
 	baseCands := cands.Rows
 	baseCands = injectSafeCornerCandidatesForGlobalCarries(st, baseCands, roster, q.Operators, q)
@@ -986,7 +1095,7 @@ func SolveWithProgress(level, path string, q SolveQuery, notify func(progress.Sn
 				"敌人的行进路线。先核对落位坐标口径（MAA，原点左上）。"
 		}
 		out.recordSolveFacts(nil, searchCtx.Err() != nil)
-		return out, nil
+		return solvePassResult{SolveOut: out, query: q}, nil
 	}
 	maxOps, beam, minOps := q.MaxOps, q.Beam, q.MinOps
 	if maxOps <= 0 {
@@ -1004,17 +1113,7 @@ func SolveWithProgress(level, path string, q SolveQuery, notify func(progress.Sn
 	var beamStates []scoredState
 	var overall *scoredState
 	slowStage := false
-	beamWallBudget := 90 * time.Second
-	lnsWallBudget := 30 * time.Second
-	if maxOps >= 8 {
-		beamWallBudget = 135 * time.Second
-		lnsWallBudget = 45 * time.Second
-	}
-	if q.MaxWallSec > 0 {
-		total := time.Duration(q.MaxWallSec * float64(time.Second))
-		beamWallBudget = total * 3 / 4
-		lnsWallBudget = total - beamWallBudget
-	}
+	beamWallBudget, lnsWallBudget := solveWallBudgets(q)
 	beamCtx, cancelBeam := context.WithDeadline(searchCtx, started.Add(beamWallBudget))
 	defer cancelBeam()
 	for depth := 1; depth <= maxOps; depth++ {
@@ -1168,7 +1267,7 @@ func SolveWithProgress(level, path string, q SolveQuery, notify func(progress.Sn
 			out.Evaluated = stats.Evaluated
 			out.Covered = stats
 			out.recordSolveFacts(&best, searchCtx.Err() != nil)
-			return out, nil
+			return solvePassResult{SolveOut: out, query: q}, nil
 		}
 	}
 	if overall != nil && starsOf(overall.v) < 3 && searchCtx.Err() == nil {
@@ -1238,7 +1337,7 @@ func SolveWithProgress(level, path string, q SolveQuery, notify func(progress.Sn
 		if v.Leaks == 1 {
 			p, v, _ = refineSingleLeak(p, v, st.Map.MeleeSpots(), roles, st.Options.CharacterLimit, minOps, &stats, eval)
 		} else if v.Leaks == 0 {
-			p, v, _ = refineEscortWindow(st, p, v, roles, respawnByOp, func(p core.PlayPlan) *Verdict { return eval(p).record(&stats) })
+			p, v, _ = barrageEscortStrategy{}.RefineWindow(st, p, v, roles, respawnByOp, func(p core.PlayPlan) *Verdict { return eval(p).record(&stats) })
 		}
 		if p != overall.plan {
 			overall.plan, overall.v, overall.key = p, v, rankOf(v)
@@ -1293,61 +1392,11 @@ func SolveWithProgress(level, path string, q SolveQuery, notify func(progress.Sn
 		}
 	}
 	out.recordSolveFacts(overall, searchCtx.Err() != nil)
-	// When the first squad collapses or leaks repeatedly, try one
-	// independent lineup using skill descriptions and immediate blockers.
-	// Keep explicit budgets and manually selected squads single-pass.
-	if _, matched := out.Params["matched_squad"]; matched && !q.directDefense && !q.weighted && q.MaxWallSec == 0 && maxOps >= 8 && overall != nil && (!overall.v.Won || overall.v.Leaks > 1) {
-		remaining := beamWallBudget + lnsWallBudget - time.Since(started)
-		if remaining >= 30*time.Second {
-			emit("refining", "尝试另一套编队，降低对召唤阻挡和热门技能的依赖")
-			q := q
-			q.directDefense = true
-			q.AutoMatch = true
-			q.MaxWallSec = remaining.Seconds()
-			before := out.Evaluated
-			alt, err := SolveWithProgress(level, path, q, func(p progress.Snapshot) {
-				if notify == nil || p.Phase == "completed" || p.Phase == "failed" {
-					return
-				}
-				p.Evaluated += before
-				p.ElapsedSeconds = time.Since(started).Seconds()
-				p.Message = "备选编队 · " + p.Message
-				notify(p)
-			})
-			if err != nil {
-				out.Params["alternative_error"] = err.Error()
-			} else {
-				out = chooseSquadResult(out, alt)
-				snap.Evaluated = out.Evaluated
-				snap.BestStars = out.Stars
-				if out.Params["alternative_selected"] == true {
-					snap.BestLine = out.Note
-				}
-			}
-		}
+	var verdict *Verdict
+	if overall != nil {
+		verdict = overall.v
 	}
-	// Preserve a solved incumbent. Only unbudgeted automatic searches
-	// can spend an additional pass on threat and sustain.
-	if _, matched := out.Params["matched_squad"]; matched && !q.weighted && out.Stars >= 0 && out.Stars < 3 && maxOps >= 8 && q.MaxWallSec == 0 {
-		q.weighted = true
-		q.AutoMatch = true
-		before := out.Evaluated
-		alt, err := SolveWithProgress(level, path, q, func(p progress.Snapshot) {
-			if notify != nil && p.Phase != "completed" && p.Phase != "failed" {
-				p.Evaluated += before
-				p.ElapsedSeconds = time.Since(started).Seconds()
-				notify(p)
-			}
-		})
-		if err != nil {
-			out.Params["weighted_error"] = err.Error()
-		} else {
-			alt.Params["weighted"] = true
-			out = chooseSquadResult(out, alt)
-			snap.Evaluated, snap.BestStars, snap.BestLine = out.Evaluated, out.Stars, out.Note
-		}
-	}
-	return out, nil
+	return solvePassResult{SolveOut: out, query: q, verdict: verdict}, nil
 }
 
 func shouldBreakBeamForRemnantFinisher(depth, minOps, maxOps, maxLife int, v *Verdict) bool {
