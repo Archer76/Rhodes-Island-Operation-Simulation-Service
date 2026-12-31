@@ -3,7 +3,10 @@ package main
 import (
 	"fmt"
 	"math"
+	"reflect"
 )
+
+// --- Sakiko Skills ---
 
 const (
 	sakikoFeverMax      = 100.0
@@ -840,4 +843,478 @@ func dolrisBeforeDamage(victim *operator) {
 		}
 		target.healFromCharacter(source, rt.heal, ctx.verdict)
 	}
+}
+
+// --- Sakiko Note Acquire ---
+
+// Explicit eligible-target snapshot. Eligibility must be established outside
+// this geometry kernel; hidden/camouflage and other selectors are not inferred.
+type sakikoNoteCandidate struct {
+	index    int
+	position [2]float64
+}
+
+func nearestSakikoOrdinaryNoteTarget(position [2]float64, candidates []sakikoNoteCandidate) (int, error) {
+	for _, x := range position {
+		if math.IsNaN(x) || math.IsInf(x, 0) {
+			return -1, fmt.Errorf("祥子音符位置非法")
+		}
+	}
+	seen := map[int]bool{}
+	best := -1
+	distance := math.Inf(1)
+	tie := false
+	for _, c := range candidates {
+		if c.index < 0 || seen[c.index] {
+			return -1, fmt.Errorf("祥子音符候选身份非法或重复")
+		}
+		seen[c.index] = true
+		for _, x := range c.position {
+			if math.IsNaN(x) || math.IsInf(x, 0) {
+				return -1, fmt.Errorf("祥子音符候选位置非法")
+			}
+		}
+		d := math.Hypot(c.position[0]-position[0], c.position[1]-position[1])
+		if d == 1 {
+			return -1, fmt.Errorf("祥子音符追踪半径边界包含关系未证")
+		}
+		if d > 1 {
+			continue
+		}
+		if d < distance {
+			distance = d
+			best = c.index
+			tie = false
+		} else if d == distance {
+			tie = true
+		}
+	}
+	if tie {
+		return -1, fmt.Errorf("祥子音符等距最近目标优先级未证")
+	}
+	return best, nil
+}
+
+// A dispatched free-state update with explicitly certified eligible targets.
+// Tracking invalidation remains the state update's responsibility, not a search.
+func (s *sakikoOrdinaryStore) acquire(id int, t float64, position [2]float64, candidates []sakikoNoteCandidate) error {
+	if id < 0 || id >= len(s.notes) {
+		return fmt.Errorf("祥子音符身份不存在")
+	}
+	n := s.notes[id].state
+	if n.phase != sakikoNoteFree || n.target >= 0 {
+		return fmt.Errorf("祥子音符索敌须自由状态且无目标")
+	}
+	if e := s.validateSource(); e != nil {
+		return e
+	}
+	target, e := nearestSakikoOrdinaryNoteTarget(position, candidates)
+	if e != nil {
+		return e
+	}
+	return s.update(id, t, false, target)
+}
+
+// --- Sakiko Note Damage ---
+
+// Explicit damage event, not a note inventory or projectile scheduler. Current
+// count includes the hitting note (public talent notes). Other penetration is
+// supplied explicitly; this local ordinary-attribute path excludes range overrides.
+func (o *operator) consumeSakikoNoteDamage(t float64, target *enemy, raw float64, kind string, count int, otherDefPen, otherResPen float64) (float64, error) {
+	if o.spec.CharID != "char_4182_oblvns" || o.spec.ExactModuleTalent == nil {
+		return 0, fmt.Errorf("祥子音符穿透缺少精确升级来源")
+	}
+	r := o.spec.ExactModuleTalent
+	p, e := resolveExactCountModuleTalentPart(&OperatorStats{CharID: o.spec.CharID, Module: r.ModuleID, ModuleLevel: r.ModuleLevel, Elite: r.Elite, Level: r.Level, Potential: r.Potential}, r.RawPart)
+	if e != nil || p == nil || !reflect.DeepEqual(p, r) {
+		return 0, fmt.Errorf("祥子音符穿透来源或派生载荷不一致")
+	}
+	if !o.alive() {
+		return 0, fmt.Errorf("祥子离场后的穿透授出存续未证")
+	}
+	if math.IsNaN(t) || math.IsInf(t, 0) || t < 0 || count < 0 || math.IsNaN(raw) || math.IsInf(raw, 0) || raw < 0 {
+		return 0, fmt.Errorf("祥子音符数量或缓存伤害非法")
+	}
+	for _, v := range []float64{otherDefPen, otherResPen} {
+		if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 || v > 1 {
+			return 0, fmt.Errorf("祥子外来百分比穿透非法")
+		}
+	}
+	if kind != "PHYSICAL" && kind != "MAGIC" && kind != "TRUE" {
+		return 0, fmt.Errorf("祥子音符伤害类型未定义")
+	}
+	if target == nil || !target.alive() {
+		return 0, nil
+	}
+	n := math.Min(float64(count), bbValue(p.Blackboard, "max_cnt", 0))
+	defPen := math.Min(1, otherDefPen+n*bbValue(p.Blackboard, "def_penetrate_ratio", 0))
+	resPen := math.Min(1, otherResPen+n*bbValue(p.Blackboard, "magic_resist_penetrate_ratio", 0))
+	dmg := resolveDamage(raw, kind, 1, target.def()*(1-defPen), target.res()*(1-resPen), 0)
+	got := target.takeTyped(dmg, kind, o, false)
+	if got > 0 && !target.alive() && !target.pendingReborn() {
+		target.deathTime = t
+	}
+	return got, nil
+}
+
+// --- Sakiko Note Motion ---
+
+// Binds a free sine segment to its actual inventory identity. Ordinary no-target
+// launch only. This is not a simulation scheduler or collision detector.
+type sakikoFreeSineBinding struct {
+	store       *sakikoOrdinaryStore
+	id          int
+	trajectory  sakikoOrdinarySine
+	moduleID    string
+	moduleLevel int
+	generation  uint64
+	reentered   bool
+}
+
+func (s *sakikoOrdinaryStore) launchSine(t float64, origin, direction [2]float64, positive bool, cachedATK, cachedScale float64) (*sakikoFreeSineBinding, error) {
+	if e := s.validateSource(); e != nil {
+		return nil, e
+	}
+	trajectory, e := newSakikoOrdinarySine(s.owner.spec, t, origin, direction, positive)
+	if e != nil {
+		return nil, e
+	}
+	id, e := s.launch(t, -1, cachedATK, cachedScale)
+	if e != nil {
+		return nil, e
+	}
+	return &sakikoFreeSineBinding{store: s, id: id, trajectory: trajectory, moduleID: s.owner.spec.ExactModuleTalent.ModuleID, moduleLevel: s.owner.spec.ExactModuleTalent.ModuleLevel}, nil
+}
+
+// Bind a newly entered free segment after a dispatched tracking-loss update.
+// Caller provides exact current position/direction; no tracking integrator is inferred.
+func (b *sakikoFreeSineBinding) reenter(t float64, position, direction [2]float64, positive bool) (*sakikoFreeSineBinding, error) {
+	s, id := b.store, b.id
+	if s == nil {
+		return nil, fmt.Errorf("祥子正弦重入无库存绑定")
+	}
+
+	if b.reentered {
+		return nil, fmt.Errorf("祥子自由段已重入，不重复抽取轨迹")
+	}
+	if id < 0 || id >= len(s.notes) {
+		return nil, fmt.Errorf("祥子重入音符身份不存在")
+	}
+	if e := s.validateSource(); e != nil {
+		return nil, e
+	}
+	note := s.notes[id]
+	n := note.state
+	p := s.owner.spec.ExactModuleTalent
+	if n.phase != sakikoNoteFree || n.target >= 0 || n.firstFree || n.freeGeneration != b.generation+1 || t != n.freeEntered || n.lastUpdate != n.freeEntered {
+		return nil, fmt.Errorf("祥子正弦重入须对应追踪失效的入态时刻")
+	}
+	if note.moduleID != p.ModuleID || note.moduleLevel != p.ModuleLevel {
+		return nil, fmt.Errorf("祥子音符重入来源更换未证")
+	}
+	trajectory, e := newSakikoOrdinarySine(s.owner.spec, t, position, direction, positive)
+	if e != nil {
+		return nil, e
+	}
+	b.reentered = true
+	return &sakikoFreeSineBinding{store: s, id: id, trajectory: trajectory, moduleID: p.ModuleID, moduleLevel: p.ModuleLevel, generation: n.freeGeneration}, nil
+}
+
+// Explicitly dispatched update: evaluate actual free trajectory before choosing
+// nearest. Once tracking begins this segment must no longer drive acquisition.
+func (b *sakikoFreeSineBinding) acquire(t float64, candidates []sakikoNoteCandidate) ([2]float64, error) {
+	if b.store == nil || b.id < 0 || b.id >= len(b.store.notes) {
+		return [2]float64{}, fmt.Errorf("祥子正弦库存绑定非法")
+	}
+	if e := b.store.validateSource(); e != nil {
+		return [2]float64{}, e
+	}
+	p := b.store.owner.spec.ExactModuleTalent
+	if p.ModuleID != b.moduleID || p.ModuleLevel != b.moduleLevel {
+		return [2]float64{}, fmt.Errorf("祥子正弦发射后来源更换未证")
+	}
+	n := b.store.notes[b.id].state
+	if n.freeGeneration != b.generation || n.phase != sakikoNoteFree || (b.generation == 0 && !n.firstFree) {
+		return [2]float64{}, fmt.Errorf("祥子首段自由轨迹已退出，重新入态轨迹须另建")
+	}
+	position, e := b.trajectory.position(t)
+	if e != nil {
+		return [2]float64{}, e
+	}
+	if e = b.store.acquire(b.id, t, position, candidates); e != nil {
+		return [2]float64{}, e
+	}
+	return position, nil
+}
+
+// --- Sakiko Note Sine ---
+
+// Ordinary no-target launch profile only: amplitude .3 and x-speed 1.3.
+// Public 特殊机制#扩张正弦方向 defines local sin(x), first three periods.
+// Sign is an explicit external random outcome, not an expected-value path.
+type sakikoOrdinarySine struct {
+	origin, axis [2]float64
+	entered      float64
+	sign         float64
+}
+
+func newSakikoOrdinarySine(source OperatorSpec, t float64, origin, direction [2]float64, positive bool) (sakikoOrdinarySine, error) {
+	if !validSkillRangedExemption(source.CharID, source.SkillRangedExemption) {
+		return sakikoOrdinarySine{}, fmt.Errorf("祥子正弦运动缺少精确模组来源")
+	}
+	if math.IsNaN(t) || math.IsInf(t, 0) || t < 0 {
+		return sakikoOrdinarySine{}, fmt.Errorf("祥子正弦入态时间非法")
+	}
+	for _, v := range [][2]float64{origin, direction} {
+		for _, x := range v {
+			if math.IsNaN(x) || math.IsInf(x, 0) {
+				return sakikoOrdinarySine{}, fmt.Errorf("祥子正弦坐标非法")
+			}
+		}
+	}
+	length := math.Hypot(direction[0], direction[1])
+	if length == 0 || math.IsInf(length, 0) {
+		return sakikoOrdinarySine{}, fmt.Errorf("祥子正弦方向未定义")
+	}
+	sign := -1.0
+	if positive {
+		sign = 1
+	}
+	return sakikoOrdinarySine{origin: origin, axis: [2]float64{direction[0] / length, direction[1] / length}, entered: t, sign: sign}, nil
+}
+func (p sakikoOrdinarySine) position(t float64) ([2]float64, error) {
+	if p.sign != 1 && p.sign != -1 {
+		return [2]float64{}, fmt.Errorf("祥子正弦随机分支未给定")
+	}
+	if math.IsNaN(t) || math.IsInf(t, 0) || t < p.entered {
+		return [2]float64{}, fmt.Errorf("祥子正弦求值时间非法")
+	}
+	x := (t - p.entered) * 1.3
+	if x > 6*math.Pi {
+		return [2]float64{}, fmt.Errorf("祥子扩张正弦第三周期之后轨迹未证")
+	}
+	period := math.Min(3, math.Floor(x/(2*math.Pi))+1)
+	y := p.sign * .3 * period * math.Sin(x)
+	out := [2]float64{p.origin[0] + p.axis[0]*x - p.axis[1]*y, p.origin[1] + p.axis[1]*x + p.axis[0]*y}
+	for _, v := range out {
+		if math.IsNaN(v) || math.IsInf(v, 0) {
+			return [2]float64{}, fmt.Errorf("祥子正弦位置溢出")
+		}
+	}
+	return out, nil
+}
+
+// --- Sakiko Note State ---
+
+// Ordinary (non-skill) notes only. Public movement-state rules:
+// https://prts.wiki/w/丰川祥子#天赋 . This kernel does not schedule updates,
+// pick nearest targets, integrate motion, detect hits or authorize combat.
+type sakikoNotePhase uint8
+
+const (
+	sakikoNoteFree sakikoNotePhase = iota
+	sakikoNoteTracking
+	sakikoNoteRemoved
+)
+
+type sakikoOrdinaryNote struct {
+	phase            sakikoNotePhase
+	born, lastUpdate float64
+	freeEntered      float64
+	firstFree        bool
+	freeGeneration   uint64
+	target           int // -1 is explicitly no target; index 0 is a valid identity.
+}
+
+func newSakikoOrdinaryNote(source OperatorSpec, t float64, target int) (*sakikoOrdinaryNote, error) {
+	if !validSkillRangedExemption(source.CharID, source.SkillRangedExemption) {
+		return nil, fmt.Errorf("祥子音符状态缺少精确模组来源")
+	}
+	if math.IsNaN(t) || math.IsInf(t, 0) || t < 0 || target < -1 {
+		return nil, fmt.Errorf("祥子音符初态参数非法")
+	}
+	return &sakikoOrdinaryNote{phase: sakikoNoteFree, born: t, lastUpdate: t, freeEntered: t, firstFree: true, target: target}, nil
+}
+
+// An already-dispatched update. Caller provides target validity and, only when
+// there is no target, the independently selected nearest eligible target.
+func (n *sakikoOrdinaryNote) update(t float64, valid bool, nearest int) error {
+	if math.IsNaN(t) || math.IsInf(t, 0) || t < n.lastUpdate || nearest < -1 {
+		return fmt.Errorf("祥子音符更新时间或目标非法")
+	}
+	if valid && n.target < 0 {
+		return fmt.Errorf("祥子音符不存在目标却声明有效")
+	}
+	n.lastUpdate = t
+	switch n.phase {
+	case sakikoNoteFree:
+		if n.target < 0 {
+			n.target = nearest
+			valid = nearest >= 0
+		}
+		if valid && (!n.firstFree || t-n.born >= .1) {
+			n.phase = sakikoNoteTracking
+			n.firstFree = false
+		}
+	case sakikoNoteTracking:
+		if !valid {
+			n.phase = sakikoNoteFree
+			n.freeGeneration++
+			n.freeEntered = t
+			n.target = -1
+		}
+	}
+	return nil
+}
+
+// Ordinary notes have no post-hit state. No damage is applied by this method.
+func (n *sakikoOrdinaryNote) hit() error {
+	if n.phase != sakikoNoteTracking {
+		return fmt.Errorf("祥子普通音符非追踪状态不能认领命中")
+	}
+	n.phase = sakikoNoteRemoved
+	return nil
+}
+
+// Source retreat removes all notes except those currently tracking. This does
+// not decide the subsequent lifetime of retained notes or their cached damage.
+func (n *sakikoOrdinaryNote) sourceRetreat() {
+	if n.phase != sakikoNoteTracking {
+		n.phase = sakikoNoteRemoved
+	}
+}
+
+// --- Sakiko Note Store ---
+
+// Local ordinary-note inventory. Events are explicitly dispatched; no trajectory,
+// collision discovery, random launch angle or timeout schedule is inferred.
+type sakikoStoredNote struct {
+	state       *sakikoOrdinaryNote
+	raw         float64
+	moduleID    string
+	moduleLevel int
+}
+type sakikoOrdinaryStore struct {
+	owner *operator
+	notes []*sakikoStoredNote
+}
+
+// Both independent authenticated payloads must name the same module tier.
+// Their validators already bind each tier to the same canonical part hash.
+func (s *sakikoOrdinaryStore) validateSource() error {
+	if s.owner == nil {
+		return fmt.Errorf("祥子音符库存无来源")
+	}
+	r, p := s.owner.spec.SkillRangedExemption, s.owner.spec.ExactModuleTalent
+	if !validSkillRangedExemption(s.owner.spec.CharID, r) || p == nil || r.ModuleID != p.ModuleID || r.ModuleLevel != p.ModuleLevel {
+		return fmt.Errorf("祥子音符库存来源混档或缺失")
+	}
+	exact, e := resolveExactCountModuleTalentPart(&OperatorStats{CharID: s.owner.spec.CharID, Module: p.ModuleID, ModuleLevel: p.ModuleLevel, Elite: p.Elite, Level: p.Level, Potential: p.Potential}, p.RawPart)
+	if e != nil || exact == nil || !reflect.DeepEqual(exact, p) {
+		return fmt.Errorf("祥子音符库存天赋来源非法")
+	}
+	return nil
+}
+func (s *sakikoOrdinaryStore) launch(t float64, target int, cachedATK, cachedScale float64) (int, error) {
+	if s.owner == nil || !s.owner.alive() {
+		return -1, fmt.Errorf("祥子音符库存无持有者")
+	}
+	if math.IsNaN(cachedATK) || math.IsInf(cachedATK, 0) || cachedATK < 0 || math.IsNaN(cachedScale) || math.IsInf(cachedScale, 0) || cachedScale < 0 || math.IsInf(cachedATK*cachedScale, 0) {
+		return -1, fmt.Errorf("祥子音符缓存攻击或倍率非法")
+	}
+	if e := s.validateSource(); e != nil {
+		return -1, e
+	}
+	n, e := newSakikoOrdinaryNote(s.owner.spec, t, target)
+	if e != nil {
+		return -1, e
+	}
+	s.notes = append(s.notes, &sakikoStoredNote{state: n, raw: cachedATK * cachedScale, moduleID: s.owner.spec.ExactModuleTalent.ModuleID, moduleLevel: s.owner.spec.ExactModuleTalent.ModuleLevel})
+	return len(s.notes) - 1, nil
+}
+func (s *sakikoOrdinaryStore) count() int {
+	n := 0
+	for _, v := range s.notes {
+		if v.state.phase != sakikoNoteRemoved {
+			n++
+		}
+	}
+	return n
+}
+func (s *sakikoOrdinaryStore) update(id int, t float64, valid bool, nearest int) error {
+	if id < 0 || id >= len(s.notes) {
+		return fmt.Errorf("祥子音符身份不存在")
+	}
+	return s.notes[id].state.update(t, valid, nearest)
+}
+func (s *sakikoOrdinaryStore) hit(t float64, id int, target *enemy, otherDefPen, otherResPen float64) (float64, error) {
+	if s.owner == nil || id < 0 || id >= len(s.notes) {
+		return 0, fmt.Errorf("祥子音符命中身份不存在")
+	}
+	if e := s.validateSource(); e != nil {
+		return 0, e
+	}
+	n := s.notes[id]
+	if n.moduleID != s.owner.spec.ExactModuleTalent.ModuleID || n.moduleLevel != s.owner.spec.ExactModuleTalent.ModuleLevel {
+		return 0, fmt.Errorf("祥子音符发射后来源更换未证")
+	}
+	if n.state.phase != sakikoNoteTracking || target == nil || !target.alive() || target.index != n.state.target {
+		return 0, fmt.Errorf("祥子音符命中目标或状态不一致")
+	}
+	if t < n.state.lastUpdate {
+		return 0, fmt.Errorf("祥子音符命中早于状态更新")
+	}
+	// Count BEFORE removal, including this hitting note. Ordinary notes are physical.
+	got, e := s.owner.consumeSakikoNoteDamage(t, target, n.raw, "PHYSICAL", s.count(), otherDefPen, otherResPen)
+	if e != nil {
+		return 0, e
+	}
+	if e = n.state.hit(); e != nil {
+		return 0, e
+	}
+	return got, nil
+}
+func (s *sakikoOrdinaryStore) sourceRetreat() {
+	for _, v := range s.notes {
+		v.state.sourceRetreat()
+	}
+}
+
+// --- Sakiko Note Turn ---
+
+// Ordinary-note launch branch is immutable: acquisition/loss later does not
+// select another launch profile. No random launch angle or motion integration.
+type sakikoOrdinaryTurn struct{ weight float64 }
+
+func newSakikoOrdinaryTurn(source OperatorSpec, hadTargetAtLaunch bool) (sakikoOrdinaryTurn, error) {
+	if !validSkillRangedExemption(source.CharID, source.SkillRangedExemption) {
+		return sakikoOrdinaryTurn{}, fmt.Errorf("祥子音符转向缺少精确模组来源")
+	}
+	weight := 7.0 / 30
+	if hadTargetAtLaunch {
+		weight = 1.0 / 6
+	}
+	return sakikoOrdinaryTurn{weight: weight}, nil
+}
+
+// One explicitly supplied frame of tracking. PRTS 弹道#转向速度 specifies a
+// weighted direction and its example explicitly keeps the resulting magnitude.
+// Do NOT renormalize current or output. Target direction alone is unit length.
+func (p sakikoOrdinaryTurn) next(current, position, target [2]float64) ([2]float64, error) {
+	if p.weight != 1.0/6 && p.weight != 7.0/30 {
+		return [2]float64{}, fmt.Errorf("祥子普通音符转向分支非法")
+	}
+	for _, v := range [][2]float64{current, position, target} {
+		for _, x := range v {
+			if math.IsNaN(x) || math.IsInf(x, 0) {
+				return [2]float64{}, fmt.Errorf("祥子音符转向向量非有限")
+			}
+		}
+	}
+	dx, dy := target[0]-position[0], target[1]-position[1]
+	length := math.Hypot(dx, dy)
+	if length == 0 || math.IsInf(length, 0) {
+		return [2]float64{}, fmt.Errorf("祥子音符重合或溢出目标方向未定义，须先处理命中")
+	}
+	return [2]float64{current[0]*(1-p.weight) + dx/length*p.weight, current[1]*(1-p.weight) + dy/length*p.weight}, nil
 }

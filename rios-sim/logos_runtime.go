@@ -5,6 +5,8 @@ import (
 	"strings"
 )
 
+// --- Logos Runtime ---
+
 // logos_runtime.go：逻各斯（char_4133_logos）在主战斗循环里的状态与机制内核。
 //
 // 分工：
@@ -500,4 +502,153 @@ func (e *enemy) logosMoveScale() float64 {
 		return 0
 	}
 	return s
+}
+
+// --- Logos Sim Tick ---
+
+// logos_sim_tick.go：把逻各斯的机制接到主战斗循环的帧序上。
+//
+// 位置与理由（照 `shuTick` 的先例）：
+//
+//   - 排在**我方出手之前**（帧序 5）：本帧要结算的斩杀与锁定伤害用的是这一帧
+//     刚算出来的面板（含技能 `atk` 与法抗加成），放到帧末会让"技能刚开的那一拍"
+//     迟到一帧；
+//   - 技力与技能开关**不在这里**：那是引擎既有 `skillTick` 的职责。这里再自建
+//     一套 SP 时钟，同一个技能就会被两条时钟驱动。
+//
+// 本文件只做三件事，全部是逻各斯独有的：
+//
+//	1. 技能一「殁亡」的逐帧斩杀（`logosS1Execute`）；
+//	2. 技能二「提喻」的锁定多段伤害与减速（`logosS2Tick`）；
+//	3. 技能结束/目标消失时的状态重置。
+//
+// 天赋二「剜魂具辞」**不在这里**：它是"打中那一刻"的效果，挂在上伤害的
+// 出手点（`sim.go` 的 `operatorsAttackMode`），放到逐帧 tick 里会变成
+// "每一帧都在给同一个人续一次减益"，时长永远续满。
+
+// logosTick 驱动场上所有逻各斯。
+func logosTick(ops []*operator, enemies []*enemy, dt, t float64, verdict *Verdict) {
+	for _, op := range ops {
+		if op == nil || op.spec.CharID != logosCharID || op.logosState == nil {
+			continue
+		}
+		st := op.logosState
+		if st.S3WasActive && (!op.alive() || !op.skillActive || st.Config.Slot != 3) {
+			clearLogosS3ProjectilesInRange(op, st, t, verdict)
+			st.S3WasActive = false
+		}
+		if !op.alive() {
+			// 撤退/倒下：把挂在敌人身上的减速撤销，再清状态。
+			st.reset()
+			continue
+		}
+		if !op.skillActive {
+			// 技能没开（或刚结束）：重置。技能一/二的效果只在技能期间成立。
+			st.reset()
+			continue
+		}
+		switch st.Config.Slot {
+		case 1:
+			logosS1Execute(op, st, enemies, t, verdict)
+		case 2:
+			logosS2Tick(op, st, enemies, dt, t, verdict)
+		case 3:
+			// 技能三「延异视阈」：攻击力与多目标走引擎既有面板链，范围扩大走
+			// `targetRange()`，敌方子弹减速与结束时清除由 `logos_projectile.go` 驱动。
+			st.S3WasActive = true
+		}
+	}
+}
+
+// --- Logos Projectile ---
+
+const (
+	defaultEnemyProjectileSpeed  = 8.0
+	defaultProjectileColliderRad = 0.25
+	defaultUnitHitboxRadius      = 0.25
+)
+
+// logosS3Range returns Logos's S3 absolute cell footprint (independent of
+// whether op.skillActive is currently true, so S3 deactivation/exit can still
+// clear projectiles inside the S3 range).
+func logosS3Range(op *operator) [][2]int {
+	if op == nil {
+		return nil
+	}
+	if op.spec.LogosSource != nil && len(op.spec.LogosSource.SkillRangeAbsCells) > 0 {
+		return op.spec.LogosSource.SkillRangeAbsCells
+	}
+	return op.spec.Range
+}
+
+func findActiveLogosS3(ops []*operator) (*operator, [][2]int, float64) {
+	for _, op := range ops {
+		if op == nil || !op.alive() || op.spec.CharID != logosCharID || op.logosState == nil {
+			continue
+		}
+		cfg := op.logosState.Config
+		if op.skillActive && cfg != nil && cfg.Slot == 3 && cfg.S3ProjectileMoveScale > 0 {
+			return op, logosS3Range(op), cfg.S3ProjectileMoveScale
+		}
+	}
+	return nil, nil, 0
+}
+
+// logosS3SpeedScaleAt returns the active Logos S3 projectile movement multiplier
+// at pos for a projectile governed by ps (1.0 when unaffected).
+func logosS3SpeedScaleAt(ops []*operator, pos [2]float64, ps *ProjectileSpec) float64 {
+	if ps != nil && !ps.EffectiveSlowable() {
+		return 1.0
+	}
+	_, s3Cells, moveScale := findActiveLogosS3(ops)
+	if len(s3Cells) == 0 || moveScale <= 0 {
+		return 1.0
+	}
+	if inCells(s3Cells, cellOf(pos)) {
+		return moveScale
+	}
+	return 1.0
+}
+
+// logosS3ConsumeClearedAt reports whether any Logos S3 clear event since lastEpoch
+// covered pos for a clearable projectile, returning (cleared, latestEpoch).
+func logosS3CheckClearedAt(ops []*operator, pos [2]float64, ps *ProjectileSpec, lastEpoch int) (bool, int) {
+	if ps != nil && !ps.EffectiveClearable() {
+		return false, lastEpoch
+	}
+	maxEpoch := lastEpoch
+	cleared := false
+	for _, op := range ops {
+		if op == nil || op.spec.CharID != logosCharID || op.logosState == nil {
+			continue
+		}
+		st := op.logosState
+		if st.S3ClearEpoch > lastEpoch {
+			if st.S3ClearEpoch > maxEpoch {
+				maxEpoch = st.S3ClearEpoch
+			}
+			if inCells(st.S3LastClearCells, cellOf(pos)) {
+				cleared = true
+			}
+		}
+	}
+	return cleared, maxEpoch
+}
+
+// clearLogosS3ProjectilesInRange destroys all clearable tracked projectiles
+// currently inside Logos's S3 range (dealing 0 damage). Out-of-range or
+// non-clearable projectiles are kept.
+func clearLogosS3ProjectilesInRange(op *operator, st *LogosBattleState, t float64, verdict *Verdict) {
+	if st == nil {
+		return
+	}
+	s3Cells := logosS3Range(op)
+	if len(s3Cells) == 0 {
+		return
+	}
+	st.S3ClearEpoch++
+	st.S3LastClearCells = s3Cells
+	if op.sim != nil && op.sim.enemyProjectiles.ClearEnemyProjectilesInCells(s3Cells) > 0 && verdict != nil {
+		verdict.Events = append(verdict.Events, Event{T: t, Kind: "logos_s3_projectile_clear", Who: op.spec.Name})
+	}
 }

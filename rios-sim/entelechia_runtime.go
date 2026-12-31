@@ -1,9 +1,13 @@
 package main
 
 import (
+	"fmt"
 	"math"
+	"reflect"
 	"sort"
 )
+
+// --- Entelechia Skills ---
 
 // entelechiaHeartCandle 表示隐德来希技能三「灵与欲的惜别」为敌方召唤的心烛（enemy_5601_entlec）。
 // 心烛仅受隐德来希攻击影响，被攻击时原敌人流失同等生命值；不可被萃血偷取生命上限。
@@ -543,4 +547,204 @@ func entelechiaTickAll(ops []*operator, enemies []*enemy, dt, t float64, spec *S
 			}
 		}
 	}
+}
+
+// --- Entelechia Direct Hit ---
+
+// Applies an externally resolved, uncancelled ordinary direct-damage event.
+// Not an attack scheduler, shield/dodge resolver, DoT applier, or full talent.
+// Only no-simulation-callback fixtures are supported until callback integration
+// and dynamic cancellation ordering are proved.
+func (s *entelechiaStealStore) applyDirectHit(t float64, target *enemy, resolved float64, class entelechiaStealTargetClass, exclusive bool) (float64, error) {
+	if math.IsNaN(t) || math.IsInf(t, 0) || t < 0 || math.IsNaN(resolved) || math.IsInf(resolved, 0) || resolved < 0 {
+		return 0, fmt.Errorf("萃血直接伤害事件时间或数值非法")
+	}
+	if s.owner == nil || target == nil || !target.alive() {
+		return 0, fmt.Errorf("萃血直接伤害事件缺少活体对象")
+	}
+	if target.sim != nil {
+		return 0, fmt.Errorf("萃血直接伤害取消及真实回调排序尚未接通")
+	}
+	if target.invincible || resolved == 0 {
+		return 0, nil
+	}
+	if _, e := s.beforeDamage(t, target, class, exclusive); e != nil {
+		return 0, e
+	}
+	got := target.takeTyped(resolved, s.owner.damageType(), s.owner, false)
+	if got > 0 && !target.alive() && !target.pendingReborn() {
+		target.deathTime = t
+	}
+	return got, nil
+}
+
+// --- Entelechia DoT ---
+
+// An explicitly supplied periodic-damage event, not a scheduler or effect store.
+// Public talent notes exclude this DoT from steal/reapplication and reaper heals.
+// Unknown first tick, refresh phase and death/retreat persistence remain refused.
+func (o *operator) consumeEntelechiaDOTPulse(t float64, target *enemy, v *Verdict) (float64, error) {
+	if math.IsNaN(t) || math.IsInf(t, 0) || t < 0 {
+		return 0, fmt.Errorf("萃血持续伤害脉冲时间非法")
+	}
+	if o.spec.CharID != "char_4010_etlchi" || o.spec.ExactModuleTalent == nil {
+		return 0, fmt.Errorf("萃血持续伤害事件缺少精确升级来源")
+	}
+	r := o.spec.ExactModuleTalent
+	p, e := resolveExactCountModuleTalentPart(&OperatorStats{CharID: o.spec.CharID, Module: r.ModuleID, ModuleLevel: r.ModuleLevel, Elite: r.Elite, Level: r.Level, Potential: r.Potential}, r.RawPart)
+	if e != nil || p == nil || !reflect.DeepEqual(p, r) {
+		return 0, fmt.Errorf("萃血持续伤害事件来源或派生载荷不一致")
+	}
+	// Source absence does not decide scheduled effects after death/retreat.
+	if !o.alive() {
+		return 0, fmt.Errorf("萃血持续伤害来源离场后的效果存续未证")
+	}
+	if target == nil || !target.alive() {
+		return 0, nil
+	}
+	raw := bbValue(p.Blackboard, "magic_value", 0)
+	resBefore := target.res()
+	dmg := resolveDamage(raw, "MAGIC", 1, target.def(), resBefore, 0)
+	got := target.takeTyped(dmg, "MAGIC", o, false)
+	killed := got > 0 && !target.alive() && !target.pendingReborn()
+	if killed {
+		target.deathTime = t
+	}
+	if v != nil {
+		v.DamageDealt += got
+		v.Events = append(v.Events, Event{T: t, Kind: "entelechia_dot_pulse", Who: o.spec.Name, Damage: &DamageEventDetail{Target: target.spec.Name, TargetIndex: target.index, DamageType: "MAGIC", ResBefore: resBefore, Raw: raw, Resolved: dmg, Dealt: got, HPAfter: target.hp, ModuleID: p.ModuleID, ModuleLevel: p.ModuleLevel, CandidateIndex: p.CandidateIndex}})
+		if killed {
+			v.Events = append(v.Events, Event{T: t, Kind: "kill", Who: target.spec.Name})
+		}
+	}
+	return got, nil
+}
+
+// --- Entelechia Recovery ---
+
+// Consume exactly one explicitly scheduled own-recovery pulse. No dt scaling,
+// effect discovery, tick scheduling or expiry inference is authorized here.
+// Public condition: https://prts.wiki/w/隐德来希#天赋 . Lifecycle remains refused.
+func (o *operator) consumeEntelechiaRecoveryPulse(t float64, hasEffect bool, v *Verdict) (float64, error) {
+	if math.IsNaN(t) || math.IsInf(t, 0) || t < 0 {
+		return 0, fmt.Errorf("萃血恢复脉冲时间非法")
+	}
+	if o.spec.CharID != "char_4010_etlchi" || o.spec.ExactModuleTalent == nil {
+		return 0, fmt.Errorf("萃血恢复脉冲缺少精确隐德来希升级来源")
+	}
+	r := o.spec.ExactModuleTalent
+	picked, e := resolveExactCountModuleTalentPart(&OperatorStats{CharID: o.spec.CharID, Module: r.ModuleID, ModuleLevel: r.ModuleLevel, Elite: r.Elite, Level: r.Level, Potential: r.Potential}, r.RawPart)
+	if e != nil || picked == nil || !reflect.DeepEqual(picked, r) {
+		return 0, fmt.Errorf("萃血恢复脉冲来源或派生载荷不一致")
+	}
+	if !hasEffect || !o.alive() {
+		return 0, nil
+	}
+	want := o.maxHP() * bbValue(picked.Blackboard, "hp_recovery_per_sec_by_max_hp_ratio", 0)
+	got := o.heal(want)
+	if v != nil {
+		v.Events = append(v.Events, Event{T: t, Kind: "entelechia_recovery_pulse", Who: o.spec.Name, Heal: &HealEventDetail{Want: want, Got: got, HPAfter: o.hp, MaxHP: o.maxHP()}})
+	}
+	return got, nil
+}
+
+// --- Entelechia Steal ---
+
+// Explicit ordinary successful-damage-before event. Eligibility classification
+// is certified by caller, not inferred from names. No generic attack hook yet.
+type entelechiaStealTargetClass uint8
+
+const (
+	entelechiaStealUnknown entelechiaStealTargetClass = iota
+	entelechiaStealEligible
+	entelechiaStealDevice
+	entelechiaStealSpecialHP
+	entelechiaStealHeartCandle
+)
+
+type entelechiaStealTarget struct{ base, expected, amount float64 }
+
+// Exclusive single-source attribute channel. Other MAX_HP changes and skill
+// profiles must be integrated as final-add channels before this can be general.
+type entelechiaStealStore struct {
+	owner                  *operator
+	source                 *ExactModuleTalent
+	base, expected, amount float64
+	targets                map[*enemy]entelechiaStealTarget
+}
+
+func newEntelechiaStealStore(o *operator) (*entelechiaStealStore, error) {
+	if o == nil || o.spec.CharID != "char_4010_etlchi" || o.spec.ExactModuleTalent == nil {
+		return nil, fmt.Errorf("萃血偷取缺少精确来源")
+	}
+	p := o.spec.ExactModuleTalent
+	r, e := resolveExactCountModuleTalentPart(&OperatorStats{CharID: o.spec.CharID, Module: p.ModuleID, ModuleLevel: p.ModuleLevel, Elite: p.Elite, Level: p.Level, Potential: p.Potential}, p.RawPart)
+	if e != nil || r == nil || !reflect.DeepEqual(r, p) {
+		return nil, fmt.Errorf("萃血偷取来源载荷不一致")
+	}
+	if (o.spec.Active != nil && o.spec.Active.MaxHP != nil) || !o.alive() || !validEntelechiaHP(o.spec.MaxHP, o.hp) {
+		return nil, fmt.Errorf("萃血偷取其它生命上限通道或来源状态未覆盖")
+	}
+	return &entelechiaStealStore{owner: o, source: r, base: o.spec.MaxHP, expected: o.spec.MaxHP, targets: map[*enemy]entelechiaStealTarget{}}, nil
+}
+func validEntelechiaHP(max, hp float64) bool {
+	return !math.IsNaN(max) && !math.IsInf(max, 0) && max >= 1 && !math.IsNaN(hp) && !math.IsInf(hp, 0) && hp > 0 && hp <= max
+}
+
+// Mutates real maxima and ratio-preserved HP; this is not damage or healing.
+// Caller certifies exclusive target MAX_HP channel and no bound overwrite.
+func (s *entelechiaStealStore) beforeDamage(t float64, target *enemy, class entelechiaStealTargetClass, exclusive bool) (float64, error) {
+	if math.IsNaN(t) || math.IsInf(t, 0) || t < 0 {
+		return 0, fmt.Errorf("萃血偷取事件时间非法")
+	}
+	if s.owner == nil || s.owner.spec.CharID != "char_4010_etlchi" || !s.owner.alive() || !reflect.DeepEqual(s.source, s.owner.spec.ExactModuleTalent) {
+		return 0, fmt.Errorf("萃血偷取来源离场或变更后的效果未证")
+	}
+	if class < entelechiaStealEligible || class > entelechiaStealHeartCandle {
+		return 0, fmt.Errorf("萃血偷取目标排除条件未证")
+	}
+	if class != entelechiaStealEligible {
+		return 0, nil
+	}
+	if !exclusive || (s.owner.spec.Active != nil && s.owner.spec.Active.MaxHP != nil) || s.owner.spec.MaxHP != s.expected {
+		return 0, fmt.Errorf("萃血偷取多来源或其它上限通道未覆盖")
+	}
+	if target == nil || !target.alive() {
+		return 0, fmt.Errorf("萃血偷取目标不存在或已离场")
+	}
+	entry, ok := s.targets[target]
+	if !ok {
+		entry = entelechiaStealTarget{base: target.spec.HP, expected: target.spec.HP}
+	}
+	if target.spec.HP != entry.expected || !validEntelechiaHP(target.spec.HP, target.hp) || !validEntelechiaHP(s.expected, s.owner.hp) {
+		return 0, fmt.Errorf("萃血偷取上限通道变更或血量非法")
+	}
+	step, cap := bbValue(s.source.Blackboard, "attack@steal_hp", 0), bbValue(s.source.Blackboard, "attack@steal_hp_max", 0)
+	own := math.Min(cap, s.amount+step)
+	enemyAmount := math.Min(cap, entry.amount+step)
+	ownMax := s.base + own
+	enemyMax := math.Max(1, entry.base-enemyAmount)
+	ownHP, enemyHP := s.owner.hp, target.hp
+	// Only a real attribute change resizes HP; capped/no-change events must not
+	// introduce a divide-then-multiply rounding update.
+	if ownMax != s.expected {
+		ownHP = s.owner.hp / s.expected * ownMax
+	}
+	if enemyMax != entry.expected {
+		enemyHP = target.hp / entry.expected * enemyMax
+	}
+	if !validEntelechiaHP(ownMax, ownHP) || !validEntelechiaHP(enemyMax, enemyHP) {
+		return 0, fmt.Errorf("萃血偷取结果血量非法")
+	}
+	delta := own - s.amount
+	s.owner.spec.MaxHP = ownMax
+	s.owner.hp = ownHP
+	s.amount = own
+	s.expected = ownMax
+	target.spec.HP = enemyMax
+	target.hp = enemyHP
+	entry.amount = enemyAmount
+	entry.expected = enemyMax
+	s.targets[target] = entry
+	return delta, nil
 }
