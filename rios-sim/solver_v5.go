@@ -2529,6 +2529,10 @@ func (pool *lnsBatch) addSeed(st *Stage, sd scoredState, baseCands, fallbackCand
 		queue(q.finisher*2, buildZeroLeakRemnantRedeployCandidates(st, sd, baseCands, roles, respawnByOp, roster, pool.maxOps, min(pool.limit, q.finisher*2), support))
 	}
 	queue(q.save, buildMedicRescueCandidates(st, sd, allyPool, roles, roster, pool.maxOps))
+	queueFastDrops := func() {
+		queue(q.fastDrop, buildLeakRouteFastDropCandidates(st, sd, roles, leakIdx, respawnByOp, roster, pool.maxOps, pool.limit))
+	}
+	earlyDrop := false
 	if sd.v != nil && sd.v.Leaks > 0 {
 		reserves := reserveFire(sd, leakIdx, roster, pool.maxOps)
 		quota := q.intercept * 2
@@ -2536,6 +2540,11 @@ func (pool *lnsBatch) addSeed(st *Stage, sd scoredState, baseCands, fallbackCand
 		queue(quota, reserves)
 		queue(q.order, frontVanguards(st, sd, baseCands, roles, roster, pool.maxOps))
 		queue(q.fastDrop*2, gapDrops(sd, leakIdx, respawnByOp, roles, pool.limit))
+		first, _ := firstLeakInfo(sd.v)
+		earlyDrop = (first > 0 && first <= 40) || earlyGroundLeak(sd.v) != nil
+		if earlyDrop {
+			queueFastDrops()
+		}
 		queue(q.fastDrop*2, routeReturnsWithMedic(st, sd, roles, allyPool, leakIdx, respawnByOp, pool.limit))
 		if len(sd.v.LeakPaths) > 0 {
 			queue(q.burst, pairedFire(st, sd, roles, leakIdx, roster, pool.maxOps, pool.limit))
@@ -2546,7 +2555,9 @@ func (pool *lnsBatch) addSeed(st *Stage, sd scoredState, baseCands, fallbackCand
 	queue(q.swap, buildOpAndSkillSwapCandidates(st, sd, baseCands, roles, altSkills, allyPool, leakIdx, roster, pool.limit))
 	queue(q.opt, buildOneOptLNSCandidates(st, sd, baseCands, fallbackCands, roles, altSkills, allyPool, leakIdx, roster, pool.limit))
 	queue(q.burst, buildCoordinatedBurstAndHealSkillCandidates(st, sd, roles, roster, pool.limit))
-	queue(q.fastDrop, buildLeakRouteFastDropCandidates(st, sd, roles, leakIdx, respawnByOp, roster, pool.maxOps, pool.limit))
+	if !earlyDrop {
+		queueFastDrops()
+	}
 	queue(q.save, buildCrisisRetreatSaveCandidates(st, sd, roles, allyPool, respawnByOp, roster, pool.limit))
 	queue(q.skill, buildManualSkillTimingCandidates(st, sd, roles, roster, pool.limit))
 	queue(q.tactical, buildTacticalRefinements(st, sd, baseCands, fallbackCands, roles, respawnByOp, roster, pool.limit))
@@ -3114,7 +3125,7 @@ func isTileDeployRejection(reason string) bool {
 }
 
 func freeVanguardSlots(sd scoredState, roles map[string]opRoleInfo, op string, rejT float64) []tacticalCandidate {
-	if sd.plan == nil {
+	if sd.plan == nil || sd.v == nil {
 		return nil
 	}
 	// Replay only the prefix. A later redeploy can hide an earlier exit.
@@ -3133,6 +3144,31 @@ func freeVanguardSlots(sd scoredState, roles map[string]opRoleInfo, op string, r
 	}
 	retT := math.Floor(max(0.1, rejT-0.5)*10) / 10
 	var out []tacticalCandidate
+	// Only remove the timed occurrence occupying the slot at rejection.
+	for _, a := range sd.v.stints {
+		if a.start < rejT && a.end >= rejT {
+			live[a.name] = a.start
+		}
+	}
+	for i, d := range sd.plan.Deploys {
+		at, ok := live[d.Operator]
+		if !ok || !roles[d.Operator].IsVanguard || d.Time == nil || *d.Time >= rejT || actionFrame(at) != actionFrame(*d.Time) {
+			continue
+		}
+		p := clonePlan(*sd.plan)
+		p.Deploys = slices.Delete(p.Deploys, i, i+1)
+		p.Retreats = slices.DeleteFunc(p.Retreats, func(r core.RetreatOrder) bool {
+			return r.Operator == d.Operator && r.Time > *d.Time
+		})
+		state := sd.state
+		if !slices.ContainsFunc(p.Deploys, func(other core.DeployOrder) bool { return other.Operator == d.Operator }) {
+			state = slices.DeleteFunc(slices.Clone(state), func(c CandidateRow) bool { return c.Operator == d.Operator })
+		}
+		if p.Validate() == nil {
+			out = append(out, tacticalCandidate{state: state, plan: p, label: fmt.Sprintf("取消先锋%s定时部署腾位给%s", d.Operator, op)})
+		}
+	}
+	pruned := len(out)
 	for _, flag := range []bool{true, false} {
 		for _, row := range sd.state {
 			vg := row.Operator
@@ -3149,7 +3185,7 @@ func freeVanguardSlots(sd scoredState, roles map[string]opRoleInfo, op string, r
 			p := clonePlan(*sd.plan)
 			p.Retreats = append(p.Retreats, core.RetreatOrder{Operator: vg, Time: retT})
 			out = append(out, tacticalCandidate{state: sd.state, plan: p, label: fmt.Sprintf("撤先锋%s腾位部署 %s", vg, op)})
-			if len(out) == 2 {
+			if len(out) == pruned+2 {
 				return out
 			}
 		}

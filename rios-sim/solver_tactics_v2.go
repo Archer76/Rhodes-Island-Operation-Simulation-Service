@@ -231,6 +231,18 @@ func buildCrisisRetreatSaveCandidates(
 	return out
 }
 
+// Target the first observed ground route even when an air leak came first.
+func earlyGroundLeak(v *Verdict) *LeakPathRecord {
+	var early *LeakPathRecord
+	for i := range v.LeakPaths {
+		lp := &v.LeakPaths[i]
+		if !lp.IsFlying && len(lp.Visits) > 0 && lp.Time > 0 && lp.Time <= 40 && (early == nil || lp.Time < early.Time) {
+			early = lp
+		}
+	}
+	return early
+}
+
 // buildLeakRouteFastDropCandidates 利用队内快活（再部署 <= 25s）或产费完毕的先锋，
 // 撤退后定向空降至首漏路径拦截格，专克极早期偷家、鉴谍与漏怪补洞。
 func buildLeakRouteFastDropCandidates(
@@ -248,6 +260,10 @@ func buildLeakRouteFastDropCandidates(
 	}
 	facts := extractVerdictFacts(seed.v)
 	leakTime, _ := firstLeakInfo(seed.v)
+	early := earlyGroundLeak(seed.v)
+	if early != nil && (leakTime == 0 || leakTime > early.Time) {
+		leakTime = early.Time
+	}
 	if leakTime <= 8.0 {
 		return nil
 	}
@@ -264,16 +280,6 @@ func buildLeakRouteFastDropCandidates(
 	}
 	var out []tacticalCandidate
 
-	// Target the first observed ground route even when an air leak came first.
-	var early *LeakPathRecord
-	if leakTime <= 40 {
-		for i := range seed.v.LeakPaths {
-			lp := &seed.v.LeakPaths[i]
-			if !lp.IsFlying && len(lp.Visits) > 0 && lp.Time > 0 && lp.Time <= 40 && (early == nil || lp.Time < early.Time) {
-				early = lp
-			}
-		}
-	}
 	earlySeed := seed
 	earlyUsedPos := map[[2]int]bool{}
 	if early != nil {
@@ -334,8 +340,7 @@ func buildLeakRouteFastDropCandidates(
 			if retT < dropT+3 {
 				continue
 			}
-			p := stripOpDeploys(basePlan, op)
-			p.Retreats = slices.DeleteFunc(p.Retreats, func(r core.RetreatOrder) bool { return r.Operator == op })
+			p, remaining := removeOpFromPlanAndState(basePlan, seed.state, op)
 			state := slices.Clone(seed.state)
 			if index >= 0 {
 				c := state[index]
@@ -344,14 +349,33 @@ func buildLeakRouteFastDropCandidates(
 			} else {
 				state = append(state, drop)
 			}
-			p.Deploys = insertTimedDeployOrdered(p.Deploys, deployOrderFromCand(drop, byName, &dropT))
-			p.Retreats = append(p.Retreats, core.RetreatOrder{Operator: op, Time: retT})
-			if p.Validate() != nil {
-				continue
+			emit := func(plan core.PlayPlan, next []CandidateRow, label string) {
+				plan.Retreats = append(plan.Retreats, core.RetreatOrder{Operator: op, Time: retT})
+				if plan.Validate() == nil {
+					plan.Title = fmt.Sprintf("%d 人（%s）", len(next), label)
+					out = append(out, tacticalCandidate{label: label, state: next, plan: plan, allowSameCell: true})
+				}
 			}
+			timed := clonePlan(p)
+			timed.Deploys = insertTimedDeployOrdered(timed.Deploys, deployOrderFromCand(drop, byName, &dropT))
 			label := fmt.Sprintf("快活临时拦截 %s@%.1fs->%v 撤退%.1fs", op, dropT, drop.Position, retT)
-			p.Title = fmt.Sprintf("%d 人（%s）", len(state), label)
-			out = append(out, tacticalCandidate{label: label, state: state, plan: p, allowSameCell: true})
+			emit(timed, state, label)
+			if len(out) >= maxOut {
+				break
+			}
+			// Let the queue wait for DP after the opener. Timed orders do
+			// not consume queue slots but can be interleaved in the state.
+			insertIdx := 0
+			for i, d := range p.Deploys {
+				if at, ok := facts.firstDeployTime[d.Operator]; d.Time == nil && ok && at < early.Time-1 {
+					insertIdx = i + 1
+				}
+			}
+			if insertIdx > 0 && insertIdx <= len(remaining) {
+				next := slices.Insert(remaining, insertIdx, drop)
+				p.Deploys = slices.Insert(p.Deploys, insertIdx, deployOrderFromCand(drop, byName, nil))
+				emit(p, next, fmt.Sprintf("快活排队拦截 %s->%v 撤退%.1fs", op, drop.Position, retT))
+			}
 		}
 	}
 	if early != nil {

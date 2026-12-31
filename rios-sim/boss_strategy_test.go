@@ -458,6 +458,59 @@ func farmVerdict(hp float64, kills int) *Verdict {
 	}}
 }
 
+func TestLinkedDependentSteppingProgress(t *testing.T) {
+	makeVerdict := func(hp float64) *Verdict {
+		v := farmVerdict(100, 0)
+		v.bossTargets[8].effectiveHP = hp
+		v.VulnerabilityWindows = []VulnerabilityWindow{{EnemyIndex: 3}, {EnemyIndex: 8}}
+		return v
+	}
+	base, chunk, unlock := makeVerdict(100), makeVerdict(50), makeVerdict(100)
+	chunk.OperatorDeaths = 1
+	unlock.VulnerabilityWindows = append(unlock.VulnerabilityWindows, VulnerabilityWindow{EnemyIndex: 3})
+	if rankOf(base).bossProgressBucket != 0 || rankOf(chunk).bossProgressBucket != 1 || rankOf(unlock).bossProgressBucket != 4 {
+		t.Fatal("unexpected stall, dependent damage or window bucket")
+	}
+	if !rankOf(chunk).better(rankOf(base)) || rankOf(base).better(rankOf(chunk)) {
+		t.Fatal("one death outweighed dependent damage")
+	}
+	unlock.bossTargets[8].killedByPlayer = true
+	if rankOf(unlock).bossProgressBucket != 7 || !rankOf(farmVerdict(90, 0)).better(rankOf(unlock)) {
+		t.Fatal("dependent kill and second window should trail primary damage")
+	}
+	best := scoredState{state: []CandidateRow{{Operator: "base"}}, v: base}
+	for _, v := range []*Verdict{chunk, unlock} {
+		progress := (prtsLinkedRebirthStrategy{}).Progress(Trace{Verdict: v}, TargetSet{})
+		if progress.PrimaryProgress <= 0 || progress.Bucket != rankOf(v).bossProgressBucket {
+			t.Fatalf("strategy progress %+v", progress)
+		}
+		alt := scoredState{state: []CandidateRow{{Operator: "alt"}}, v: v}
+		if seeds := bossEliteSeeds(best, []scoredState{alt}, map[string]bool{}); len(seeds) != 2 || seeds[1].v != v {
+			t.Fatal("missing progress seed")
+		}
+	}
+	for range 8 {
+		unlock.VulnerabilityWindows = append(unlock.VulnerabilityWindows, VulnerabilityWindow{EnemyIndex: 3})
+	}
+	unlock.bossTargets[9] = &bossTargetProgress{conditionalRebirth: true, maxHP: 100, effectiveHP: 100}
+	if math.Abs(unlock.linkedDependentSteppingProgress()-0.1275) > 1e-12 {
+		t.Fatal("window cap or dependent average")
+	}
+	unlock.bossTargets[3].killedByPlayer = true
+	if unlock.bossSearchProgress() != 1 {
+		t.Fatal("rewarded progress after primary kill")
+	}
+	ordinary, noWindows, noPrimary := makeVerdict(50), makeVerdict(50), makeVerdict(50)
+	delete(ordinary.bossTargets, 8)
+	noWindows.VulnerabilityWindows = nil
+	noPrimary.bossTargets[3].maxHP = 0
+	for _, v := range []*Verdict{ordinary, noWindows, noPrimary} {
+		if v.linkedDependentSteppingProgress() != 0 {
+			t.Fatal("unexpected stepping progress")
+		}
+	}
+}
+
 func TestLinkedRank(t *testing.T) {
 	farm, hit := farmVerdict(90, 99), farmVerdict(50, 85)
 	for _, flags := range [][2]bool{{true, true}, {false, true}, {true, false}} {

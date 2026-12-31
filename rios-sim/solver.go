@@ -373,6 +373,54 @@ func (v *Verdict) bossNetProgress() float64 {
 	return total / float64(n)
 }
 
+// bossSearchProgress rewards breaking a rebirth lock while reserving 1 for
+// completed primary progress. Keep bossNetProgress a pure HP measurement.
+func (v *Verdict) bossSearchProgress() float64 {
+	primary := v.bossNetProgress()
+	if primary >= 1 {
+		return primary
+	}
+	return min(math.Nextafter(1, 0), primary+v.linkedDependentSteppingProgress())
+}
+
+func (v *Verdict) linkedDependentSteppingProgress() float64 {
+	if len(v.VulnerabilityWindows) == 0 {
+		return 0
+	}
+	var primary, dependent bool
+	var total float64
+	var count int
+	for _, i := range slices.Sorted(maps.Keys(v.bossTargets)) {
+		b := v.bossTargets[i]
+		if b == nil {
+			continue
+		}
+		if !b.conditionalRebirth {
+			primary = primary || b.maxHP > 0
+			continue
+		}
+		dependent = true
+		if b.maxHP > 0 {
+			progress := min(1.0, max(0.0, 1-b.effectiveHP/b.maxHP))
+			if b.killedByPlayer {
+				progress = 1
+			}
+			total += progress
+			count++
+		}
+	}
+	if !primary || !dependent {
+		return 0
+	}
+	windows := 0
+	for _, w := range v.VulnerabilityWindows {
+		if b := v.bossTargets[w.EnemyIndex]; b != nil && !b.conditionalRebirth && b.maxHP > 0 {
+			windows++
+		}
+	}
+	return 0.02*float64(min(6, max(0, windows-1))) + 0.015*total/float64(max(1, count))
+}
+
 // rankOf encodes timeout progress once, independently of the comparison partner.
 func rankOf(v *Verdict) rankKey {
 	lost := float64(len(v.CivilianLosses))
@@ -394,7 +442,7 @@ func rankOf(v *Verdict) rankKey {
 	}
 	bucket := 0
 	if !v.Won && len(v.CivilianLosses) == 0 && (v.Leaks == 0 || (v.Leaks <= 2 && v.Elapsed >= 300)) {
-		bucket = int(math.Floor(v.bossNetProgress() * 200))
+		bucket = int(math.Floor(v.bossSearchProgress() * 200))
 	}
 	// Timeout executions can clamp both clean and leaky defenses to zero life.
 	// Keep a clean defense ahead of add farming, then compare primary HP.

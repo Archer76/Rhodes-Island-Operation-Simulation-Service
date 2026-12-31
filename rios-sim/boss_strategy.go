@@ -350,7 +350,7 @@ func (prtsLinkedRebirthStrategy) Progress(tr Trace, _ TargetSet) ProgressKey {
 	if tr.Verdict == nil {
 		return ProgressKey{}
 	}
-	p := tr.Verdict.bossNetProgress()
+	p := tr.Verdict.bossSearchProgress()
 	return ProgressKey{
 		PrimaryProgress: p,
 		Bucket:          int(math.Floor(p * 200)),

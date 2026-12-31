@@ -2,6 +2,8 @@ package main
 
 import (
 	"testing"
+
+	"rios-sim/core"
 )
 
 func TestCoordinatedBurstAndHealSkills(t *testing.T) {
@@ -143,6 +145,68 @@ func TestBuildCrisisRetreatSkipsUnlandableBarrageRetreat(t *testing.T) {
 	seedV.Events[3].T = 310.0
 	if cands := buildCrisisRetreatSaveCandidates(st, seed, roles, nil, map[string]float64{"星熊": 70}, nil, 4); len(cands) == 0 {
 		t.Fatalf("expected landable pre-barrage retreat to remain allowed")
+	}
+}
+
+func TestFreeVanguardSlotsPrunesTimedRedeploy(t *testing.T) {
+	state := []CandidateRow{{Operator: "vg"}, {Operator: "core", Position: [2]int{1, 0}}}
+	p := planFromState("fixture", state, nil)
+	at := 80.0
+	redeploy := p.Deploys[0]
+	redeploy.Time = &at
+	p.Deploys = append(p.Deploys, redeploy)
+	p.Retreats = []core.RetreatOrder{{Operator: "vg", Time: 8}, {Operator: "vg", Time: 95}}
+	v := &Verdict{Events: []Event{{Kind: "deploy", Who: "vg", T: 2}, {Kind: "retreat", Who: "vg", T: 8}, {Kind: "deploy", Who: "vg", T: at}, {Kind: "retreat", Who: "vg", T: 95}}}
+	sd := scoredState{state: state, plan: &p, v: v}
+	roles := map[string]opRoleInfo{"vg": {IsVanguard: true}}
+	got := freeVanguardSlots(sd, roles, "core", 90)
+	if len(got) != 2 {
+		t.Fatalf("expected pruning and retreat, got %d", len(got))
+	}
+	clean := got[0].plan
+	if clean.Validate() != nil || len(clean.Deploys) != 2 || clean.Deploys[0].Time != nil || clean.Deploys[1].Operator != "core" || len(clean.Retreats) != 1 || clean.Retreats[0].Time != 8 {
+		t.Fatalf("bad prune %+v", clean)
+	}
+	if len(p.Deploys) != 3 || len(p.Retreats) != 2 || len(freeVanguardSlots(sd, roles, "core", 96)) != 0 {
+		t.Fatal("mutated plan or pruned exited vanguard")
+	}
+}
+
+func TestBuildLeakRouteFastDropAutoQueueInsert(t *testing.T) {
+	st := &Stage{LevelID: "fixture"}
+	cell := [2]int{2, 1}
+	drop := CandidateRow{Operator: "fast", Position: cell, Direction: "Left", Skill: 1}
+	idx := &leakRouteIndex{entries: []opLeakCoverEntry{{cand: drop, isMelee: true}}}
+	state := []CandidateRow{
+		{Operator: "carry", Position: [2]int{0, 1}},
+		{Operator: "later", Position: cell},
+		{Operator: "fast", Position: [2]int{1, 1}, Skill: 2, Mastery: 3, SkillLevel: 7},
+	}
+	p := planFromState(st.LevelID, state, nil)
+	at := 30.0
+	p.Deploys[2].Time = &at
+	p.Retreats = []core.RetreatOrder{{Operator: "fast", Time: 40}, {Operator: "carry", Time: 50}}
+	redeploy := p.Deploys[0]
+	back := 125.0
+	redeploy.Time = &back
+	p.Deploys = append(p.Deploys, redeploy)
+	v := &Verdict{Leaks: 1, LeakEvents: [][3]any{{18.0, "runner", 1}},
+		LeakPaths: []LeakPathRecord{{Name: "runner", Time: 18, Cells: [][2]int{cell}, Visits: []routeVisit{{Cell: cell, At: 15}}}},
+		Events:    []Event{{Kind: "deploy", Who: "carry", T: 14}, {Kind: "deploy", Who: "later", T: 25}, {Kind: "deploy", Who: "fast", T: 30}}}
+	got := buildLeakRouteFastDropCandidates(st, scoredState{state: state, plan: &p, v: v}, map[string]opRoleInfo{"fast": {IsMelee: true}}, idx, map[string]float64{"fast": 18}, nil, 3, 2)
+	if len(got) != 2 {
+		t.Fatalf("expected timed and queued candidates, got %d", len(got))
+	}
+	q := got[1].plan
+	if q.Validate() != nil || len(q.Deploys) != 4 || q.Deploys[0].Operator != "carry" || q.Deploys[2].Operator != "later" || q.Deploys[3].Time == nil || *q.Deploys[3].Time != back || got[1].state[1].Operator != "fast" {
+		t.Fatalf("queue or timed return changed %+v", q)
+	}
+	d := q.Deploys[1]
+	if d.Operator != "fast" || d.Time != nil || d.Position != cell || d.Direction != drop.Direction || d.Skill != 2 || d.Mastery != 3 || d.SkillLevel == nil || *d.SkillLevel != 7 {
+		t.Fatalf("bad queued intercept %+v", d)
+	}
+	if len(q.Retreats) != 2 || q.Retreats[0] != p.Retreats[1] || q.Retreats[1].Operator != "fast" || q.Retreats[1].Time != 22.5 {
+		t.Fatalf("unexpected retreats %+v", q.Retreats)
 	}
 }
 
