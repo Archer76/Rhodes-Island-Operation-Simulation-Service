@@ -659,8 +659,9 @@ func TestH3AutoSkillFidelity(t *testing.T) {
 		{Operator: "玫兰莎", Skill: 1, AutoSkill: true},
 		{Operator: "玫兰莎", Skill: 1, AutoSkill: false},
 	}}
-	if _, err := ToMaa(plan, nil, nil, nil, MaaOptions{}); !errors.Is(err, ErrAutoSkillFidelity) {
-		t.Fatalf("同名部署不能用一份 skill_usage 表达相反 AutoSkill：%v", err)
+	mixed, err := ToMaa(plan, nil, nil, nil, MaaOptions{})
+	if err != nil || len(mixed.Opers) != 1 || len(mixed.Actions) != 5 || mixed.Actions[1].Type != "SkillUsage" || mixed.Actions[1].SkillUsage == nil || *mixed.Actions[1].SkillUsage != 0 {
+		t.Fatalf("expected a switch to manual before redeploy: %+v err=%v", mixed, err)
 	}
 	plan.Deploys[1].AutoSkill = true
 	if _, err := ToMaa(plan, nil, nil, nil, MaaOptions{}); err != nil {
@@ -678,7 +679,7 @@ func TestH3AutoSkillFidelity(t *testing.T) {
 		{Operator: "圣聆初雪", Skill: 2, AutoSkill: false},
 	}}
 	job, err := ToMaa(plan, goldenRoster(), nil, db, MaaOptions{})
-	if err != nil || job.Opers[0].SkillUsage != 0 || job.Opers[1].SkillUsage != 0 {
+	if err != nil || len(job.Opers) != 1 || job.Opers[0].SkillUsage != 0 || len(job.Actions) != 4 {
 		t.Fatalf("游戏自动触发技能不应由 MAA 点：job=%+v err=%v", job, err)
 	}
 }
