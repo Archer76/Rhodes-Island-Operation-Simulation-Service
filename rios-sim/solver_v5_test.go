@@ -5,6 +5,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"rios-sim/core"
 )
@@ -333,6 +335,118 @@ func TestBuildManualSkillTimingCandidates_AlignsBarrageStart(t *testing.T) {
 	}
 	if !foundExact {
 		t.Fatalf("expected manual skill timing aligned at barrage start 180.0s, got %+v", cands)
+	}
+}
+
+func TestRefineWithV5LNS_WaveRepairLimits(t *testing.T) {
+	for _, tc := range []struct {
+		elapsed               float64
+		leaks, survival, wave int
+	}{
+		{299.9, 2, 32, 120},
+		{300, 1, 8, 24},
+		{300, 2, 12, 24},
+		{420, 3, 12, 24},
+	} {
+		s, w := lnsWaveRepairLimits(&Verdict{Elapsed: tc.elapsed, Leaks: tc.leaks})
+		if s != tc.survival || w != tc.wave {
+			t.Errorf("elapsed %.1f, leaks %d: got %d/%d, want %d/%d", tc.elapsed, tc.leaks, s, w, tc.survival, tc.wave)
+		}
+	}
+}
+
+// Each 1-opt step can switch one more skill. The next prefix is reachable
+// only if the previous round's improvement becomes a seed.
+func runLNSBudgetChain(parent context.Context, budget time.Duration, step func(context.Context, int) *Verdict) *scoredState {
+	st := &Stage{LevelID: "test"}
+	var state []CandidateRow
+	alts := map[string][]altSkillChoice{}
+	for i, name := range []string{"a", "b", "c"} {
+		state = append(state, CandidateRow{Operator: name, Position: [2]int{i, 0}, Direction: "Right", Skill: 1})
+		alts[name] = []altSkillChoice{{Skill: 2}}
+	}
+	p := planFromState(st.LevelID, state, nil)
+	v := &Verdict{Elapsed: 60, Kills: 40, Leaks: 3}
+	seed := scoredState{state: state, plan: &p, v: v, key: rankOf(v)}
+	eval := func(ctx context.Context, plan core.PlayPlan) (*core.PlayPlan, *Verdict, string, error) {
+		n := 0
+		for i, d := range plan.Deploys {
+			if d.Operator != state[i].Operator || (d.Skill == 2 && i != n) {
+				return &plan, v, "", nil
+			}
+			if d.Skill == 2 {
+				n++
+			}
+		}
+		if n == 0 {
+			return &plan, v, "", nil
+		}
+		return &plan, step(ctx, n), "", nil
+	}
+	got, _, _ := refineWithV5LNSWithBudget(parent, st, []scoredState{seed}, nil, nil, nil, alts, nil, nil, nil, nil, 3, 3, budget, eval)
+	return got
+}
+
+func TestRefineWithV5LNS_MajorBreakthroughExtendsWallBudget(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		got := runLNSBudgetChain(context.Background(), 80*time.Millisecond, func(ctx context.Context, n int) *Verdict {
+			if n == 1 {
+				time.Sleep(90 * time.Millisecond)
+				if ctx.Err() != context.DeadlineExceeded {
+					t.Error("first round should have expired")
+				}
+				return &Verdict{Elapsed: 420, Kills: 86, Leaks: 2}
+			}
+			deadline, _ := ctx.Deadline()
+			if n != 2 || ctx.Err() != nil || deadline.Sub(start) != 160*time.Millisecond {
+				t.Errorf("step %d deadline %v, err %v", n, deadline.Sub(start), ctx.Err())
+			}
+			return &Verdict{Won: true, Life: 3, Kills: 90}
+		})
+		if got == nil || starsOf(got.v) != 3 {
+			t.Fatalf("missing three-star follow-up: %+v", got)
+		}
+	})
+}
+
+func TestRefineWithV5LNS_BreakthroughExtensionRespectsOuterDeadlineAndCap(t *testing.T) {
+	for _, tc := range []struct {
+		name                        string
+		budget, outer, delay, limit time.Duration
+	}{
+		{"outer", 80 * time.Millisecond, 130 * time.Millisecond, 60 * time.Millisecond, 130 * time.Millisecond},
+		{"small cap", 80 * time.Millisecond, time.Second, 60 * time.Millisecond, 160 * time.Millisecond},
+		{"large cap", 45 * time.Second, 2 * time.Minute, 40 * time.Second, 105 * time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				start := time.Now()
+				parent, cancel := context.WithTimeout(context.Background(), tc.outer)
+				defer cancel()
+				cleanup := make(chan struct{})
+				defer close(cleanup)
+				got := runLNSBudgetChain(parent, tc.budget, func(ctx context.Context, n int) *Verdict {
+					if n < 3 {
+						time.Sleep(tc.delay)
+						return &Verdict{Elapsed: 420, Kills: 80 + n, Leaks: 3 - n}
+					}
+					deadline, _ := ctx.Deadline()
+					if deadline.Sub(start) != tc.limit {
+						t.Errorf("deadline %v, want %v", deadline.Sub(start), tc.limit)
+					}
+					<-ctx.Done()
+					if tc.limit == tc.outer {
+						// An in-flight evaluation may need extra cleanup time.
+						<-cleanup
+					}
+					return &Verdict{Elapsed: 420, Kills: 80, Leaks: 2}
+				})
+				if got == nil || got.v.Leaks != 1 || time.Since(start) != tc.limit {
+					t.Fatalf("best %+v, elapsed %v, want %v", got, time.Since(start), tc.limit)
+				}
+			})
+		})
 	}
 }
 

@@ -2700,6 +2700,17 @@ func bossEliteSeeds(best scoredState, batch []scoredState, used map[string]bool)
 	return seeds
 }
 
+func lnsWaveRepairLimits(v *Verdict) (survival, wave int) {
+	if v == nil || v.Elapsed < 300 {
+		return 32, 120
+	}
+	// Long simulations must leave time for the rest of the neighborhood.
+	if v.Leaks <= 1 {
+		return 8, 24
+	}
+	return 12, 24
+}
+
 func refineWithV5LNSWithBudget(
 	parent context.Context,
 	st *Stage,
@@ -2753,9 +2764,15 @@ func refineWithV5LNSWithBudget(
 		slowRoundThreshold = scaled
 	}
 
+	rootCtx := parent
+	baseWallTime := maxLNSWallTime
+	const maxExtensions = 2
+	extensionsUsed := 0
+	extGrant, hardCap := baseWallTime, 2*baseWallTime
+	if baseWallTime >= 30*time.Second {
+		extGrant, hardCap = 45*time.Second, baseWallTime+60*time.Second
+	}
 	lnsStart := time.Now()
-	parent, stop := context.WithDeadline(parent, lnsStart.Add(maxLNSWallTime))
-	defer stop()
 	stats := &SolveStats{}
 	if len(accounting) > 0 {
 		stats = accounting[0]
@@ -2781,7 +2798,7 @@ func refineWithV5LNSWithBudget(
 
 	finisherPending := false
 	for round := 0; round < maxRounds || finisherPending; round++ {
-		if parent.Err() != nil {
+		if rootCtx.Err() != nil {
 			break
 		}
 		finishOnly := finisherPending
@@ -2790,18 +2807,14 @@ func refineWithV5LNSWithBudget(
 			break
 		}
 		roundStart := time.Now()
+		roundCtx, stopRound := context.WithDeadline(rootCtx, lnsStart.Add(maxLNSWallTime))
 		pool := lnsBatch{limit: maxPerRound, minOps: minOps, maxOps: maxOps, seen: seenPlans}
 		skipWaveRepairs := round > 0 && curSeeds[0].v != nil && curSeeds[0].v.Leaks <= 1 && (barrageProgress(curSeeds[0].v).waves > 0 || (round > 1 && curSeeds[0].v.Elapsed >= 300))
 		if !finishOnly && !skipWaveRepairs && maxLNSWallTime >= 30*time.Second && time.Since(lnsStart) < maxLNSWallTime*3/4 {
 			// Run survival bench swaps ahead of wave repositioning and cap wave
 			// batch size so multi-round LNS can iterate instead of burning the
 			// entire wall budget in round 0.
-			survLimit := 32
-			waveLimit := 120
-			if curSeeds[0].v != nil && curSeeds[0].v.Elapsed >= 300 && curSeeds[0].v.Leaks <= 1 {
-				survLimit = 8
-				waveLimit = 24
-			}
+			survLimit, waveLimit := lnsWaveRepairLimits(curSeeds[0].v)
 			if surv := waveBenchSurvivalRepairs(st, curSeeds[0], baseCands, roles, allyPool, roster); len(surv) > 0 {
 				pool.limit += survLimit
 				pool.add(survLimit, curSeeds[0].plan, curSeeds[0].v, surv)
@@ -2839,11 +2852,11 @@ func refineWithV5LNSWithBudget(
 			}
 		}
 		batch := pool.items
-		if len(batch) == 0 {
+		if len(batch) == 0 || roundCtx.Err() != nil {
+			stopRound()
 			break
 		}
 
-		ctx := parent
 		type resItem struct {
 			why   string
 			index int
@@ -2873,11 +2886,11 @@ func refineWithV5LNSWithBudget(
 			go func() {
 				defer wg.Done()
 				for i := range jobs {
-					if ctx.Err() != nil {
+					if roundCtx.Err() != nil {
 						return
 					}
 					c := batch[i]
-					p, v, why, err := evalPlan(ctx, c.plan)
+					p, v, why, err := evalPlan(roundCtx, c.plan)
 					outc <- resItem{why: why, index: i, cand: c, plan: p, v: v, err: err}
 				}
 			}()
@@ -2886,7 +2899,7 @@ func refineWithV5LNSWithBudget(
 			defer close(jobs)
 			for i := range batch {
 				select {
-				case <-ctx.Done():
+				case <-roundCtx.Done():
 					return
 				case jobs <- i:
 				}
@@ -2897,6 +2910,7 @@ func refineWithV5LNSWithBudget(
 			close(outc)
 		}()
 
+		prevBest := best
 		wasLeaking := localBest.v != nil && localBest.v.Leaks > 0
 		bestFirstLeak, _ := firstLeakInfo(localBest.v)
 		reduction := newLNSReduction(localBest)
@@ -2905,7 +2919,20 @@ func refineWithV5LNSWithBudget(
 		hasBreakthrough := false
 		var bestBreakthrough scoredState
 		bestBTFirstLeak := 0.0
-		for r := range outc {
+		// Drain late completions at the internal deadline, but never wait for
+		// them past caller cancellation. outc can hold the entire batch.
+	reduce:
+		for {
+			var r resItem
+			var ok bool
+			select {
+			case <-rootCtx.Done():
+				break reduce
+			case r, ok = <-outc:
+				if !ok {
+					break reduce
+				}
+			}
 			if !stats.record("lns/"+r.cand.label, r.why, r.v, r.err) {
 				continue
 			}
@@ -2947,20 +2974,44 @@ func refineWithV5LNSWithBudget(
 				}
 			}
 		}
+		stopRound()
+		roundElapsed := time.Since(roundStart)
 		improved := reduction.index >= 0
+		bestUpdated := false
 		if improved {
 			localBest = reduction.winner
 			localLabel = batch[reduction.index].label
 			if localBest.key.better(best.key) {
 				best = localBest
+				bestUpdated = true
 				bestLabel = localLabel
 			}
 		}
 		if starsOf(best.v) == 3 {
 			return &best, totalEvals, bestLabel
 		}
-		if finishOnly {
+		if finishOnly || rootCtx.Err() != nil {
 			break
+		}
+		// A completed evaluation may arrive just after the round deadline.
+		// Only global progress earns time, never an alternate seed's local gain.
+		if improved && bestUpdated && prevBest.v != nil && extensionsUsed < maxExtensions && maxLNSWallTime < hardCap {
+			prev, next := prevBest.v, best.v
+			majorBreakthrough := (next.Elapsed >= 300 && next.Elapsed-prev.Elapsed >= 100) ||
+				(len(next.VulnerabilityWindows) > 0 && len(prev.VulnerabilityWindows) == 0) ||
+				(prev.Leaks > 0 && next.Leaks < prev.Leaks)
+			remaining := time.Until(lnsStart.Add(maxLNSWallTime))
+			minNeeded := max(2*roundElapsed, min(20*time.Second, baseWallTime/2))
+			if majorBreakthrough && remaining < minNeeded {
+				targetWall := min(hardCap, time.Since(lnsStart)+extGrant)
+				if targetWall > maxLNSWallTime {
+					maxLNSWallTime = targetWall
+					extensionsUsed++
+					if maxRounds < round+4 {
+						maxRounds = min(18, round+4)
+					}
+				}
+			}
 		}
 		curSeeds = bossEliteSeeds(localBest, eliteBatch, usedBossSeeds)
 		if !improved && len(curSeeds) == 1 {
