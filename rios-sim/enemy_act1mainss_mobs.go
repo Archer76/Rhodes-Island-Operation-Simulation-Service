@@ -102,7 +102,8 @@ func isAct1MainMobLramiy(id string) bool {
 }
 
 func isAct1MainMobTarget(id string) bool {
-	return isAct1MainMobLrmm(id) ||
+	return id == act1MainMobLrchld ||
+		isAct1MainMobLrmm(id) ||
 		isAct1MainMobLrcmra(id) ||
 		isAct1MainMobLrthef(id) ||
 		isAct1MainMobLrwzrd(id) ||
@@ -460,7 +461,8 @@ func (act1MainMobsBattleHook) OnEnemyInit(e *enemy) {
 	case e.spec.EnemyID == act1MainMobLrchld:
 		e.invincible = true
 		e.spec.Unblockable = true
-		e.spec.Legs = nil
+		e.spec.MoveSpeed = 0
+		e.spec.Legs = []LegSpec{{Kind: "static", Points: [][2]float64{e.position}}}
 	case isAct1MainMobLrthef(e.spec.EnemyID):
 		e.spec.Unblockable = true
 	case isAct1MainMobLrrook(e.spec.EnemyID):
@@ -499,6 +501,9 @@ func (act1MainMobsBattleHook) CustomEnemyMove(e *enemy, dt float64) bool {
 			e.position[0] += (dx / dist) * step
 			e.position[1] += (dy / dist) * step
 		}
+		return true
+
+	case e.spec.EnemyID == act1MainMobLrchld:
 		return true
 
 	case isAct1MainMobLrwzrd(e.spec.EnemyID):
@@ -581,7 +586,8 @@ func (act1MainMobsBattleHook) EnemyCanTargetOperator(e *enemy, op *operator) boo
 		isAct1MainMobLrthef(e.spec.EnemyID),
 		isAct1MainMobLrrook(e.spec.EnemyID),
 		isAct1MainMobLrssia(e.spec.EnemyID),
-		isAct1MainMobLramiy(e.spec.EnemyID):
+		isAct1MainMobLramiy(e.spec.EnemyID),
+		e.spec.EnemyID == act1MainMobLrchld:
 		return false
 	case isAct1MainMobLrwzrd(e.spec.EnemyID):
 		if e.sim != nil {
@@ -603,7 +609,8 @@ func (act1MainMobsBattleHook) OnEnemyAttack(e *enemy, op *operator, ops []*opera
 		isAct1MainMobLrthef(e.spec.EnemyID),
 		isAct1MainMobLrrook(e.spec.EnemyID),
 		isAct1MainMobLrssia(e.spec.EnemyID),
-		isAct1MainMobLramiy(e.spec.EnemyID):
+		isAct1MainMobLramiy(e.spec.EnemyID),
+		e.spec.EnemyID == act1MainMobLrchld:
 		return true
 	case isAct1MainMobLrwzrd(e.spec.EnemyID):
 		if e.sim != nil {

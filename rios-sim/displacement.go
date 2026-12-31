@@ -520,6 +520,7 @@ func stepEnemyDisplacement(e *enemy, dt, t float64, ctx *simCtx, verdict *Verdic
 			d.vel = [2]float64{}
 			d.pullTarget = nil
 			reconnectRoute(e)
+			dispatchActivityOnEnemyControlExit(e, "unbalanced", ctx, t)
 			return false
 		}
 		ux, uy := d.vel[0]/speed, d.vel[1]/speed
@@ -565,6 +566,7 @@ func stepEnemyDisplacement(e *enemy, dt, t float64, ctx *simCtx, verdict *Verdic
 			d.vel = [2]float64{}
 			d.pullTarget = nil
 			reconnectRoute(e)
+			dispatchActivityOnEnemyControlExit(e, "unbalanced", ctx, t)
 		}
 		return true
 	}

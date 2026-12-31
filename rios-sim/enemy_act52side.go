@@ -677,7 +677,9 @@ func (act52BattleHook) EnemyAspdDelta(e *enemy) float64 {
 	return 0
 }
 
-func (act52BattleHook) FilterEnemyDamage(e *enemy, amount float64, src *operator) float64 {
+var _ ActivityEnemyTypedDamageHook = act52BattleHook{}
+
+func (act52BattleHook) FilterEnemyDamageTyped(e *enemy, amount float64, dmgType string, src *operator) float64 {
 	if amount <= 0 {
 		return amount
 	}
@@ -688,9 +690,23 @@ func (act52BattleHook) FilterEnemyDamage(e *enemy, amount float64, src *operator
 	if st.Reborning {
 		return 0
 	}
-	if st.DRPerStack > 0 && st.Stacks > 0 {
+	if isTypedPhysOrArtsDamage(dmgType) && st.DRPerStack > 0 && st.Stacks > 0 {
 		dr := math.Min(0.95, st.DRPerStack*float64(st.Stacks))
 		amount *= (1.0 - dr)
+	}
+	return amount
+}
+
+func (act52BattleHook) OnEnemyDamagedTyped(e *enemy, dealt float64, dmgType string, src *operator, t float64) {
+}
+
+func (act52BattleHook) FilterEnemyDamage(e *enemy, amount float64, src *operator) float64 {
+	if amount <= 0 {
+		return amount
+	}
+	st, ok := getEnemyActState[act52EnemyState](e, act52ID)
+	if !ok {
+		return amount
 	}
 	if st.BaseKind == "enemy_10220_kljbp" && st.ParalyzeStunRem <= 0 {
 		st.HitCount++

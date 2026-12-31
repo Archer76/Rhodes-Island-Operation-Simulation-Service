@@ -417,7 +417,8 @@ func victoriaCh13ApplyOpDamage(ctx *simCtx, op *operator, raw float64, dmgType s
 	op.hp -= dmg
 	if op.hp <= 0 {
 		op.hp = 0
-		if verdict != nil {
+		op.finishDeath()
+		if op.sim == nil && verdict != nil {
 			verdict.Events = append(verdict.Events, Event{T: t, Kind: "death", Who: op.spec.Name})
 		}
 	}
@@ -433,6 +434,7 @@ func victoriaCh13SpawnEnemy(ctx *simCtx, enemyID string, parent *enemy, pos [2]f
 	case victoriaCh13Dseed:
 		sp = SpawnSpec{
 			EnemyID:     victoriaCh13Dseed,
+			TauntLevel:  -2,
 			Name:        "血珀",
 			HP:          3000,
 			ATK:         100,
@@ -482,30 +484,16 @@ func victoriaCh13SpawnEnemy(ctx *simCtx, enemyID string, parent *enemy, pos [2]f
 		return nil
 	}
 
-	var legs []LegSpec
-	var legIndex int
-	var legU, progress float64
 	if parent != nil {
-		legs = parent.spec.Legs
-		legIndex = parent.legIndex
-		legU = parent.legU
-		progress = parent.progress
+		sp.Legs = parent.spec.Legs
 	}
-	sp.Legs = legs
-
-	spawned := &enemy{
-		spec:      sp,
-		hp:        sp.HP,
-		position:  pos,
-		progress:  progress,
-		legIndex:  legIndex,
-		legU:      legU,
-		rebornAt:  -1,
-		sim:       ctx,
-		index:     ctx.nextEnemyIndex,
-		customAct: map[string]any{},
-	}
+	idx := ctx.nextEnemyIndex
 	ctx.nextEnemyIndex++
+	// newEnemy dispatches activity initialization, which may itself spawn enemies.
+	spawned := newEnemy(sp, idx, pos, ctx)
+	if parent != nil {
+		spawned.legIndex, spawned.legU, spawned.progress = parent.legIndex, parent.legU, parent.progress
+	}
 	*ctx.enemies = append(*ctx.enemies, spawned)
 
 	if ctx.verdict != nil {

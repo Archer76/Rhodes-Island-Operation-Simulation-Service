@@ -466,7 +466,7 @@ func TestVictoriaCh11_StmgunCannon(t *testing.T) {
 
 			// 10s 初动触发轰炸，锁定 3.0 范围内最大生命最高的 tank（far 超距不选）
 			hook.TickEnemies(ctx, 10.0, 10.0)
-			if !hook.CustomEnemyMove(e, 0.1) || !e.spec.Immunities["stunImmune"] || !e.spec.Immunities["unbalanceImmune"] {
+			if !hook.CustomEnemyMove(e, 0.1) || !e.spec.Immunities["stunImmune"] || !e.spec.Immunities["unbalancedImmune"] {
 				t.Fatalf("expected stmgun channeling Cannon with temporary immunities at t=10s")
 			}
 
@@ -513,7 +513,7 @@ func TestVictoriaCh11_StmramRage(t *testing.T) {
 			if math.Abs(hook.EnemyAspdDelta(e)-100.0) > 1e-6 {
 				t.Fatalf("expected Rage ASPD +100, got %.2f", hook.EnemyAspdDelta(e))
 			}
-			if !e.spec.Immunities["stunImmune"] || !e.spec.Immunities["freezeImmune"] ||
+			if !e.spec.Immunities["stunImmune"] || !e.spec.Immunities["frozenImmune"] ||
 				!e.spec.Immunities["levitateImmune"] || !e.spec.Immunities["sleepImmune"] {
 				t.Fatalf("expected Rage control immunities granted, got %+v", e.spec.Immunities)
 			}

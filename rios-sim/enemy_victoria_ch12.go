@@ -247,7 +247,7 @@ func victoriaCh12ApplyOpPhysical(ctx *simCtx, op *operator, raw float64, t float
 	if op.hp <= 0 {
 		op.hp = 0
 		op.finishDeath()
-		if verdict != nil {
+		if op.sim == nil && verdict != nil {
 			verdict.Events = append(verdict.Events, Event{T: t, Kind: "death", Who: op.spec.Name})
 		}
 	}
@@ -1002,7 +1002,6 @@ func (victoriaCh12BattleHook) TickEnemies(ctx *simCtx, dt, t float64) {
 				if e.hp <= 0 {
 					e.hp = 0
 					releaseEnemyBlock(e)
-					dispatchActivityOnEnemyDeath(e, ctx, nil, t)
 				}
 			}
 		}

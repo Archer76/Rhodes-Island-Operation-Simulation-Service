@@ -938,6 +938,10 @@ func (act50BattleHook) EnemyMoveSpeedMul(e *enemy) float64 {
 }
 
 func (act50BattleHook) FilterEnemyDamage(e *enemy, amount float64, src *operator) float64 {
+	return amount
+}
+
+func (act50BattleHook) FilterEnemyDamageTyped(e *enemy, amount float64, dmgType string, src *operator) float64 {
 	if amount <= 0 {
 		return amount
 	}
@@ -950,8 +954,11 @@ func (act50BattleHook) FilterEnemyDamage(e *enemy, amount float64, src *operator
 		return 0
 	}
 	// 地雷脆弱 1.5x
-	if st.MineFragileRem > 0 {
+	if st.MineFragileRem > 0 && dmgType != "ELEMENT" {
 		amount *= 1.5
+	}
+	if !isTypedPhysOrArtsDamage(dmgType) {
+		return amount
 	}
 	// 香草翼兽 Blooming 80% 减伤
 	if st.BaseKind == "enemy_7054_xbsmi" && st.XbsmiBloomRem > 0 {
@@ -976,10 +983,6 @@ func (act50BattleHook) FilterEnemyDamage(e *enemy, amount float64, src *operator
 		st.ShieldBroken = true
 		return rem
 	}
-	return amount
-}
-
-func (act50BattleHook) FilterEnemyDamageTyped(e *enemy, amount float64, dmgType string, src *operator) float64 {
 	return amount
 }
 

@@ -420,7 +420,7 @@ func victoriaCh11StartStmkgt2HeroBomb(e *enemy, st *victoriaCh11EnemyState, t fl
 	e.invincible = true
 	e.spec.IsFlying = true
 	releaseEnemyBlock(e)
-	st.HeroBombSavedImm = victoriaCh11GrantTempImmunities(e, []string{"stunImmune", "freezeImmune", "bindImmune"})
+	st.HeroBombSavedImm = victoriaCh11GrantTempImmunities(e, []string{"stunImmune", "frozenImmune", "unmovableImmune"})
 	if e.sim != nil && e.sim.verdict != nil {
 		e.sim.verdict.Events = append(e.sim.verdict.Events, Event{
 			T: t, Kind: "ch11_stmkgt2_herobomb_ascend", Who: e.spec.Name,
@@ -435,7 +435,7 @@ func victoriaCh11ActivateStmramRage(e *enemy, st *victoriaCh11EnemyState, t floa
 	st.Enraged = true
 	victoriaCh11EnsureImmMap(e)
 	e.spec.Immunities["stunImmune"] = true
-	e.spec.Immunities["freezeImmune"] = true
+	e.spec.Immunities["frozenImmune"] = true
 	e.spec.Immunities["levitateImmune"] = true
 	e.spec.Immunities["sleepImmune"] = true
 	e.stunTimer = 0
@@ -1140,7 +1140,7 @@ func tickVictoriaCh11Stmgun(ctx *simCtx, cs *victoriaCh11CtxState, e *enemy, dt,
 		st.CannonTickAcc = 0
 		st.CannonHits = 0
 		st.SavedImm = victoriaCh11GrantTempImmunities(e, []string{
-			"unbalanceImmune", "stunImmune", "freezeImmune", "levitateImmune", "sleepImmune",
+			"unbalancedImmune", "stunImmune", "frozenImmune", "levitateImmune", "sleepImmune",
 		})
 		if ctx.verdict != nil {
 			ctx.verdict.Events = append(ctx.verdict.Events, Event{
@@ -1231,8 +1231,8 @@ func tickVictoriaCh11Stmkgt2(ctx *simCtx, cs *victoriaCh11CtxState, e *enemy, dt
 			e.hp = e.spec.HP
 			victoriaCh11EnsureImmMap(e)
 			e.spec.Immunities["stunImmune"] = true
-			e.spec.Immunities["freezeImmune"] = true
-			e.spec.Immunities["disarmImmune"] = true
+			e.spec.Immunities["frozenImmune"] = true
+			e.spec.Immunities["disarmedCombatImmune"] = true
 			if ctx.verdict != nil {
 				ctx.verdict.Events = append(ctx.verdict.Events, Event{
 					T: t, Kind: "ch11_stmkgt2_p2_enter", Who: e.spec.Name,
