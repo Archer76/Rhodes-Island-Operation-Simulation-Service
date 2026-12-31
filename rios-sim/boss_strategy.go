@@ -810,10 +810,13 @@ func (s prtsLinkedRebirthStrategy) Propose(view SearchView, emit func(Move) bool
 		}
 	}
 
-	scheduleStalledDependent := func(basePlan core.PlayPlan, baseState []CandidateRow, bc CandidateRow, minReady float64, extraRetreatOp string, extraRetreatAt float64, labelPrefix string) {
-		if len(stalledDepWins) == 0 || stopped || emitted >= limit {
-			return
-		}
+	type stalledDepMove struct {
+		plan  core.PlayPlan
+		state []CandidateRow
+		label string
+	}
+	collectStalledDependent := func(basePlan core.PlayPlan, baseState []CandidateRow, bc CandidateRow, minReady float64, extraRetreatOp string, extraRetreatAt float64, labelPrefix string) []stalledDepMove {
+		var moves []stalledDepMove
 		spots := rangedSpots
 		if view.Roles[bc.Operator].IsMelee {
 			spots = meleeSpots
@@ -838,9 +841,6 @@ func (s prtsLinkedRebirthStrategy) Propose(view SearchView, emit func(Move) bool
 					maxSpots = 4
 				}
 				for _, choice := range pickBestSpots(spots, rr, w, at, retreat, extraRetreatOp, extraRetreatAt, maxSpots) {
-					if stopped || emitted >= limit {
-						return
-					}
 					bestPos, bestDir := choice.pos, choice.dir
 					bcCopy := bc
 					bcCopy.Position, bcCopy.Direction = bestPos, bestDir
@@ -856,10 +856,20 @@ func (s prtsLinkedRebirthStrategy) Propose(view SearchView, emit func(Move) bool
 					if !slices.ContainsFunc(nextState, func(c CandidateRow) bool { return c.Operator == bc.Operator }) {
 						nextState = append(nextState, bcCopy)
 					}
-					if !emitPlan(p, nextState, fmt.Sprintf("%s %s@%v@%.1fs", labelPrefix, bc.Operator, bestPos, at)) {
-						return
-					}
+					moves = append(moves, stalledDepMove{p, nextState, fmt.Sprintf("%s %s@%v@%.1fs", labelPrefix, bc.Operator, bestPos, at)})
 				}
+			}
+		}
+		return moves
+	}
+
+	scheduleStalledDependent := func(basePlan core.PlayPlan, baseState []CandidateRow, bc CandidateRow, minReady float64, extraRetreatOp string, extraRetreatAt float64, labelPrefix string) {
+		if len(stalledDepWins) == 0 || stopped || emitted >= limit {
+			return
+		}
+		for _, move := range collectStalledDependent(basePlan, baseState, bc, minReady, extraRetreatOp, extraRetreatAt, labelPrefix) {
+			if !emitPlan(move.plan, move.state, move.label) {
+				return
 			}
 		}
 	}
@@ -1027,8 +1037,9 @@ func (s prtsLinkedRebirthStrategy) Propose(view SearchView, emit func(Move) bool
 
 	reserve(4)
 	// Clear stalled dependent targets first if they are blocking primary windows.
+	var queues [][]stalledDepMove
 	for _, bc := range tier1Ops {
-		if emitted >= limit || stopped {
+		if len(stalledDepWins) == 0 || emitted >= limit || stopped {
 			break
 		}
 		minReady := lastAuto + 1.0
@@ -1040,7 +1051,25 @@ func (s prtsLinkedRebirthStrategy) Propose(view SearchView, emit func(Move) bool
 			basePlan = stripOpDeploys(basePlan, bc.Operator)
 		}
 
-		scheduleStalledDependent(basePlan, sd.state, bc, minReady, "", 0, "策略清理联动目标")
+		queues = append(queues, collectStalledDependent(basePlan, sd.state, bc, minReady, "", 0, "策略清理联动目标"))
+	}
+
+	// Give each operator its next choice before spending quota on fallback tiles.
+	for pass := 0; !stopped && emitted < limit; pass++ {
+		remaining := false
+		for _, queue := range queues {
+			if pass >= len(queue) {
+				continue
+			}
+			remaining = true
+			move := queue[pass]
+			if !emitPlan(move.plan, move.state, move.label) || emitted >= limit {
+				break
+			}
+		}
+		if !remaining {
+			break
+		}
 	}
 
 	for _, bc := range tier1Ops {

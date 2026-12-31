@@ -871,3 +871,38 @@ func TestPRTSLinkedRebirthStalledDependentMultiTileFallback(t *testing.T) {
 		}
 	}
 }
+
+func TestPRTSLinkedRebirthTier1StalledDependentRoundRobin(t *testing.T) {
+	st := makePRTSTestStage()
+	cell := [2]int{st.Map.Width / 2, st.Map.Height / 2}
+	end := float64(st.Map.Width * 30)
+	v := &Verdict{Elapsed: end, VulnerabilityWindows: []VulnerabilityWindow{
+		{EnemyIndex: 1, Open: end / 2, Close: &end, Cell: cell},
+		{EnemyIndex: 2, Open: end / 4, Close: &end, Cell: cell},
+	}}
+	view := SearchView{
+		Stage: st, Seed: scoredState{plan: &core.PlayPlan{Stage: t.Name()}, v: v},
+		MaxOps: 3, Budget: 16, Targets: TargetSet{PrimaryIndices: []int{1}},
+	}
+	for i := 0; i < view.MaxOps; i++ {
+		view.BaseCands = append(view.BaseCands, CandidateRow{
+			Operator: string(rune('A' + i)), Skill: 1, activeCells: [][2]int{{0, 0}, {1, 0}, {2, 0}},
+		})
+	}
+
+	var got []string
+	prtsLinkedRebirthStrategy{}.Propose(view, func(m Move) bool {
+		if strings.HasPrefix(m.Candidate.label, "策略清理联动目标") {
+			got = append(got, m.Candidate.plan.Deploys[0].Operator)
+		}
+		return true
+	})
+	if len(got) != view.Budget/4 {
+		t.Fatalf("expected four Tier 1 moves, got %v", got)
+	}
+	for i, op := range got {
+		if want := view.BaseCands[i%view.MaxOps].Operator; op != want {
+			t.Fatalf("move %d: want %s in priority rotation, got %v", i, want, got)
+		}
+	}
+}
