@@ -498,7 +498,7 @@ func (s prtsLinkedRebirthStrategy) Propose(view SearchView, emit func(Move) bool
 		return
 	}
 	sd := view.Seed
-	if sd.v.Won || sd.v.Leaks > 1 || len(sd.v.CivilianLosses) > 0 {
+	if sd.v.Won || len(sd.v.CivilianLosses) > 0 || sd.v.Leaks > 2 || (sd.v.Leaks == 2 && sd.v.Elapsed < 300) {
 		return
 	}
 	primarySet := make(map[int]bool, len(view.Targets.PrimaryIndices))
@@ -578,6 +578,17 @@ func (s prtsLinkedRebirthStrategy) Propose(view SearchView, emit func(Move) bool
 	}
 
 	skills := windowSkills(view.Stage, view.Roster, view.BaseCands)
+	canAttackBossWindow := func(c CandidateRow) bool {
+		r := view.Roles[c.Operator]
+		if r.IsVanguard {
+			return false
+		}
+		if r.Profession != "MEDIC" {
+			return true
+		}
+		d := skills[c.Operator][c.Skill].damage
+		return d.CycleDmg >= 18000 || (s.hasOnHitCounter && d.EffectiveDPH >= 2200)
+	}
 	opBossScore := func(c CandidateRow) float64 {
 		sk := skills[c.Operator][c.Skill]
 		d := sk.damage
@@ -906,8 +917,7 @@ func (s prtsLinkedRebirthStrategy) Propose(view SearchView, emit func(Move) bool
 	// --- Tier 1: Vacant / Unlanded / Off-Field Window Entry ---
 	var tier1Ops []CandidateRow
 	for _, c := range bestCandByOp {
-		r := view.Roles[c.Operator]
-		if r.IsVanguard || r.Profession == "MEDIC" {
+		if !canAttackBossWindow(c) {
 			continue
 		}
 		if !landedOps[c.Operator] {
@@ -1018,8 +1028,7 @@ func (s prtsLinkedRebirthStrategy) Propose(view SearchView, emit func(Move) bool
 		// Priority A: Vacate a live DP vanguard deployed >= 45s to bring in an unlanded/bench high-DPH op.
 		var benchOrUnlanded []CandidateRow
 		for _, c := range bestCandByOp {
-			r := view.Roles[c.Operator]
-			if r.IsVanguard || r.Profession == "MEDIC" || landedOps[c.Operator] {
+			if !canAttackBossWindow(c) || landedOps[c.Operator] {
 				continue
 			}
 			benchOrUnlanded = append(benchOrUnlanded, c)
@@ -1085,11 +1094,7 @@ func (s prtsLinkedRebirthStrategy) Propose(view SearchView, emit func(Move) bool
 		// cd+1.5s ahead of a primary window so it can pivot onto the primary target.
 		var pivotOps []CandidateRow
 		for op := range opStillAlive {
-			r := view.Roles[op]
-			if isProtected(op) || r.IsVanguard || r.Profession == "MEDIC" {
-				continue
-			}
-			if bc, ok := bestCandByOp[op]; ok {
+			if bc, ok := bestCandByOp[op]; ok && !isProtected(op) && canAttackBossWindow(bc) {
 				pivotOps = append(pivotOps, bc)
 			}
 		}
@@ -1126,8 +1131,7 @@ func (s prtsLinkedRebirthStrategy) Propose(view SearchView, emit func(Move) bool
 	// --- Tier 3: 1-for-1 Bench Swap-In ---
 	var benchOps []CandidateRow
 	for _, c := range bestCandByOp {
-		r := view.Roles[c.Operator]
-		if r.IsVanguard || r.Profession == "MEDIC" || inPlanOps[c.Operator] {
+		if !canAttackBossWindow(c) || inPlanOps[c.Operator] {
 			continue
 		}
 		benchOps = append(benchOps, c)

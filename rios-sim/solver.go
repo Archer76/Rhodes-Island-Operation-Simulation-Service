@@ -231,6 +231,7 @@ type rankKey struct {
 	escort                     escortProgress
 	stars                      int
 	life                       int
+	multipleLeaks              bool
 	negClearableRemnants       int
 	linkedSafe, linkedProgress int
 	kills                      int
@@ -245,6 +246,11 @@ type rankKey struct {
 func (a rankKey) better(b rankKey) bool {
 	if a.stars != b.stars {
 		return a.stars > b.stars
+	}
+	// A single expensive leak can cost more life than two cheap leaks.
+	// Group failures first, then retain the usual life and loss ordering.
+	if a.multipleLeaks != b.multipleLeaks {
+		return !a.multipleLeaks
 	}
 	if a.life != b.life {
 		return a.life > b.life
@@ -387,7 +393,7 @@ func rankOf(v *Verdict) rankKey {
 		clampedLife = 0
 	}
 	bucket := 0
-	if !v.Won && len(v.CivilianLosses) == 0 && (v.Leaks == 0 || (v.Leaks <= 1 && v.Elapsed >= 300)) {
+	if !v.Won && len(v.CivilianLosses) == 0 && (v.Leaks == 0 || (v.Leaks <= 2 && v.Elapsed >= 300)) {
 		bucket = int(math.Floor(v.bossNetProgress() * 200))
 	}
 	// Timeout executions can clamp both clean and leaky defenses to zero life.
@@ -422,6 +428,7 @@ func rankOf(v *Verdict) rankKey {
 		escort:               barrageProgress(v),
 		stars:                starsOf(v),
 		life:                 clampedLife,
+		multipleLeaks:        !v.Won && v.Leaks >= 2,
 		negClearableRemnants: negRem,
 		kills:                v.Kills,
 		negLost:              -lost,

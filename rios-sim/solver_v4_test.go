@@ -123,3 +123,53 @@ func TestSolverV4_SurvivalDiverseBeamProtectsLowDeathAndHealerSlot(t *testing.T)
 		t.Fatalf("expected survival diverse beam to preserve 0-death healer branch even when Vanguard is already present")
 	}
 }
+
+func TestMultiDirTargetFacing(t *testing.T) {
+	st := makePRTSTestStage()
+	target := [2]int{1, 2}
+	st.Routes = []Route{{Mode: "FLY", Start: target, End: target}}
+	c := CandidateRow{Operator: "克洛丝", CharID: "char_124_kroos", Position: [2]int{4, 2}, Direction: "Right", Dwell: 100, Value: 1000}
+	c.Cells = absoluteCells(resolvedRanges(c, nil).basic, c)
+	for _, tc := range []struct {
+		enemy string
+		want  bool
+	}{{"enemy_10211_murad", true}, {"enemy_1500_skulsr", true}, {"enemy_1007_slime", false}} {
+		st.Spawns = []EnemySpawn{{EnemyID: tc.enemy, Count: 1}}
+		got := buildMultiDirFallbackPool(st, nil, 1, []CandidateRow{c}, 1)
+		if !tc.want {
+			if len(got) != 0 {
+				t.Fatalf("ordinary enemy yielded %+v", got)
+			}
+			continue
+		}
+		if len(got) != 1 || got[0].Direction != "Left" || got[0].Dwell != 0 {
+			t.Fatalf("%s missing zero-dwell opposite facing: %+v", tc.enemy, got)
+		}
+	}
+}
+
+func TestMultiDirIndependentBudgets(t *testing.T) {
+	st := makePRTSTestStage()
+	st.Routes = []Route{
+		{Mode: "FLY", Start: [2]int{6, 1}, End: [2]int{6, 3}},
+		{Index: 1, Mode: "FLY", Start: [2]int{0, 2}, End: [2]int{2, 2}},
+	}
+	st.Spawns = []EnemySpawn{
+		{EnemyID: "enemy_1007_slime", Count: 10},
+		{EnemyID: "enemy_1500_skulsr", RouteIndex: 1, Count: 1},
+	}
+	var base []CandidateRow
+	for _, x := range []int{7, 4, 3} {
+		c := CandidateRow{Operator: "克洛丝", CharID: "char_124_kroos", Position: [2]int{x, 2}, Direction: "Right", Dwell: 100, Value: 1000}
+		if x == 7 {
+			c.Dwell, c.Value = 1, 10
+		}
+		c.Cells = absoluteCells(resolvedRanges(c, nil).basic, c)
+		base = append(base, c)
+	}
+	got := buildMultiDirFallbackPool(st, nil, 1, base, 1)
+	if len(got) != 2 || got[0].Position != base[0].Position || got[1].Position != base[1].Position ||
+		got[1].Direction != "Left" || got[1].Dwell <= 0 || got[1].Dwell >= 0.55*base[1].Dwell {
+		t.Fatalf("expected ordinary facing and one low-dwell boss visit facing: %+v", got)
+	}
+}

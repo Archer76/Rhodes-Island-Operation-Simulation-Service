@@ -621,3 +621,83 @@ func TestBossEliteSeedsCombinedProgress(t *testing.T) {
 		t.Fatalf("expected higher secondary progress, got %+v", got)
 	}
 }
+
+func TestPRTSMedicWindowsAndPlateau(t *testing.T) {
+	st := makePRTSTestStage()
+	lv := 7
+	roster := &core.RosterRead{Entries: []core.RosterEntry{
+		{Name: "凯尔希·思衡托", CharID: "char_1052_kalts2", Elite: 2, Level: 90, SkillLevel: &lv},
+		{Name: "闪灵", CharID: "char_147_shining", Elite: 2, Level: 90, SkillLevel: &lv},
+	}}
+	var rows []CandidateRow
+	roles := map[string]opRoleInfo{}
+	for _, e := range roster.Entries {
+		rows = append(rows, CandidateRow{Operator: e.Name, CharID: e.CharID, Skill: 2, SkillLevel: 7})
+		roles[e.Name] = opRoleInfo{Profession: "MEDIC", IsSupport: true}
+	}
+	closeAt := 240.0
+	v := &Verdict{VulnerabilityWindows: []VulnerabilityWindow{{Open: 150, Close: &closeAt, Cell: [2]int{2, 1}}}}
+	plan := core.PlayPlan{Stage: "fixture"}
+	view := SearchView{Stage: st, Seed: scoredState{plan: &plan, v: v}, Roles: roles, BaseCands: rows, Roster: roster, MaxOps: 1, Budget: 20}
+	moves := func() []core.PlayPlan {
+		var out []core.PlayPlan
+		prtsLinkedRebirthStrategy{hasOnHitCounter: true}.Propose(view, func(m Move) bool {
+			out = append(out, m.Candidate.plan)
+			return true
+		})
+		return out
+	}
+	for _, tc := range []struct {
+		leaks   int
+		elapsed float64
+		want    bool
+	}{{2, 299.9, false}, {2, 300, true}, {3, 420, false}, {2, 420, true}} {
+		v.Leaks, v.Elapsed = tc.leaks, tc.elapsed
+		got := moves()
+		if (len(got) > 0) != tc.want {
+			t.Fatalf("%+v got %d plans, skills %+v", tc, len(got), windowSkills(st, roster, rows))
+		}
+		for _, p := range got {
+			if len(p.Deploys) != 1 || p.Deploys[0].Operator != rows[0].Operator || p.Deploys[0].Time == nil {
+				t.Fatalf("unexpected window deploys %+v", p.Deploys)
+			}
+		}
+	}
+	// A full field permits both proactive pivots and bench swaps, unless protected.
+	pos := [2]int{6, 1}
+	plan.Deploys = []core.DeployOrder{{Operator: rows[0].Operator, Position: pos, Direction: "Right", Skill: 2}}
+	v.stints = []deploymentStint{{name: rows[0].Operator, cell: pos, start: 5, end: math.Inf(1)}}
+	view.Seed.state = rows[:1]
+	view.BaseCands = append(rows, CandidateRow{Operator: "bench", Skill: 1, activeCells: [][2]int{{0, 0}}})
+	if got := moves(); len(got) != 0 {
+		t.Fatalf("sole medic was displaced: %+v", got[0])
+	}
+	delete(roles, rows[0].Operator)
+	if len(moves()) == 0 {
+		t.Fatal("unprotected control had no moves")
+	}
+}
+
+func TestRankTwoLeakBossProgress(t *testing.T) {
+	low, high := farmVerdict(90, 10), farmVerdict(10, 10)
+	low.Leaks, high.Leaks = 2, 2
+	low.Elapsed, high.Elapsed = 300, 300
+	a, b := rankOf(low), rankOf(high)
+	if b.linkedSafe != 0 || b.linkedProgress != 0 || !b.better(a) || a.better(b) {
+		t.Fatalf("unexpected ranks %+v %+v", a, b)
+	}
+	high.Life = 1
+	for _, n := range []int{0, 1} {
+		clean := farmVerdict(100, 0)
+		clean.Leaks = n
+		for _, multi := range []rankKey{b, rankOf(high)} {
+			if !rankOf(clean).better(multi) || multi.better(rankOf(clean)) {
+				t.Fatalf("%d leaks lost to two: %+v", n, multi)
+			}
+		}
+	}
+	high.Elapsed = 299.9
+	if rankOf(high).bossProgressBucket != 0 {
+		t.Fatal("early two-leak progress counted")
+	}
+}

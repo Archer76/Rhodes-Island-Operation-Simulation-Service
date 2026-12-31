@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"math"
+	"slices"
 	"sort"
 
 	"rios-sim/core"
@@ -441,8 +442,7 @@ func expandDeathDrivenHealers(
 	return out
 }
 
-// buildMultiDirFallbackPool 为 baseCands 中的高频核心格位补充被 candidates.go 单朝向折叠掉的
-// 第二朝向（如 H17-4 圣聆初雪 [8,3] Left / JT8-3 棘刺 [5,2] Down），供漏怪时定向引入。
+// Keep traffic and newly covered boss or stationary cells on separate budgets.
 func buildMultiDirFallbackPool(
 	st *Stage,
 	inputs *buildInputs,
@@ -470,9 +470,28 @@ func buildMultiDirFallbackPool(
 	if speedScale == 0 {
 		speedScale = 1.0
 	}
-	arrivals, _, aerr := EnemyArrivals(st, lib, speedScale, nil)
+	plans, _, _ := st.RoutePlans()
+	arrivals, _, aerr := EnemyArrivals(st, lib, speedScale, plans)
 	if aerr != nil {
 		return nil
+	}
+	targetCells := map[[2]int]bool{}
+	for _, a := range arrivals {
+		if friendlyNeutralSpawn(a.EnemyID) {
+			continue
+		}
+		if a.Speed > 0 || a.Vanished {
+			es, err := StatsForSpawn(lib, st, a.EnemyID, a.Level)
+			if err != nil || !isEnemyBossLevelType(es.LevelType) {
+				continue
+			}
+		}
+		if points := plans[a.Route].Points; len(points) > 0 {
+			targetCells[cellOf(points[0])] = true
+		}
+		for _, visit := range a.Visits {
+			targetCells[visit.Cell] = true
+		}
 	}
 	index := NewArrivalIndex(arrivals)
 	var roster *core.RosterRead
@@ -485,13 +504,16 @@ func buildMultiDirFallbackPool(
 		existing[candKey(c)] = true
 	}
 	perOp := map[string]int{}
+	targetPerOp := map[string]int{}
 	var out []CandidateRow
 	for _, c := range baseCands {
-		if perOp[c.Operator] >= maxAltPerOp || c.GlobalSkill > 0 || c.Dwell <= 0 {
+		wantTarget := len(targetCells) > 0 && targetPerOp[c.Operator] < maxAltPerOp
+		if (!wantTarget && perOp[c.Operator] >= maxAltPerOp) || c.GlobalSkill > 0 || c.Dwell <= 0 {
 			continue
 		}
 		ranges := resolvedRanges(c, roster)
-		var best CandidateRow
+		var best, target CandidateRow
+		bestCount := 0
 		for _, dir := range cardinalDirections {
 			alt := c
 			alt.Direction = dir
@@ -502,11 +524,30 @@ func buildMultiDirFallbackPool(
 			if alt.Dwell > best.Dwell {
 				best = alt
 			}
+			if !wantTarget {
+				continue
+			}
+			// Stationary spawns may have no visits. Use geometry even at zero dwell.
+			count := 0
+			for _, cell := range alt.Cells {
+				if targetCells[cell] && !slices.Contains(c.Cells, cell) {
+					count++
+				}
+			}
+			// Equal scores and counts retain cardinalDirections order.
+			if count > 0 && (bestCount == 0 || alt.Value > target.Value || (alt.Value == target.Value && count > bestCount)) {
+				target, bestCount = alt, count
+			}
 		}
-		if best.Dwell >= c.Dwell*0.55 {
+		if perOp[c.Operator] < maxAltPerOp && best.Dwell > 0 && best.Dwell >= c.Dwell*0.55 {
 			out = append(out, best)
 			existing[candKey(best)] = true
 			perOp[c.Operator]++
+		}
+		if bestCount > 0 && !existing[candKey(target)] {
+			out = append(out, target)
+			existing[candKey(target)] = true
+			targetPerOp[c.Operator]++
 		}
 	}
 	return out

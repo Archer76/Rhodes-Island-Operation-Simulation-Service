@@ -69,8 +69,15 @@ func TestBossEliteSeeds(t *testing.T) {
 		return scoredState{state: []CandidateRow{{Operator: sig}}, v: v, key: rankOf(v)}
 	}
 	best, alt := mk("best", 80, 0), mk("alt", 15, 1)
-	batch := []scoredState{mk("best", 1, 0), mk("other", 30, 1), alt, mk("leaky", 5, 2)}
+	plateau := mk("leaky", 5, 2)
+	batch := []scoredState{mk("best", 1, 0), mk("other", 30, 1), alt, plateau}
 	got := bossEliteSeeds(best, batch, map[string]bool{})
+	if len(got) != 2 || got[0].v != best.v || got[1].v != plateau.v {
+		t.Fatal("expected two-leak progress seed beside clean winner")
+	}
+	plateau.v.Elapsed = 299
+	batch[3].key = rankOf(plateau.v)
+	got = bossEliteSeeds(best, batch, map[string]bool{})
 	if len(got) != 2 || got[0].v != best.v || got[1].v != alt.v {
 		t.Fatal("expected distinct boss-progress elite beside leak winner")
 	}
