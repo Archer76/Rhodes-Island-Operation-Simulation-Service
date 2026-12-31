@@ -4,8 +4,9 @@ import (
 	"rios-sim/core"
 )
 
-// wave19_ops_spec.go: Operators registered with exact gamedata blackboard claims.
-func init() {
+func init() { registerRosterC() }
+
+func registerRosterC() {
 	for _, d := range []declarativePluginOp{
 		{
 			charID: "char_274_astesi", name: "星极", sourceKey: "astesi_274_source",
