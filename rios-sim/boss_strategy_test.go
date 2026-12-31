@@ -624,11 +624,7 @@ func TestBossEliteSeedsCombinedProgress(t *testing.T) {
 
 func TestPRTSMedicWindowsAndPlateau(t *testing.T) {
 	st := makePRTSTestStage()
-	lv := 7
-	roster := &core.RosterRead{Entries: []core.RosterEntry{
-		{Name: "凯尔希·思衡托", CharID: "char_1052_kalts2", Elite: 2, Level: 90, SkillLevel: &lv},
-		{Name: "闪灵", CharID: "char_147_shining", Elite: 2, Level: 90, SkillLevel: &lv},
-	}}
+	roster := prtsMedicRoster()
 	var rows []CandidateRow
 	roles := map[string]opRoleInfo{}
 	for _, e := range roster.Entries {
@@ -699,5 +695,101 @@ func TestRankTwoLeakBossProgress(t *testing.T) {
 	high.Elapsed = 299.9
 	if rankOf(high).bossProgressBucket != 0 {
 		t.Fatal("early two-leak progress counted")
+	}
+}
+
+func prtsMedicRoster() *core.RosterRead {
+	lv := 7
+	return &core.RosterRead{Entries: []core.RosterEntry{
+		{Name: "凯尔希·思衡托", CharID: "char_1052_kalts2", Elite: 2, Level: 90, SkillLevel: &lv},
+		{Name: "闪灵", CharID: "char_147_shining", Elite: 2, Level: 90, SkillLevel: &lv},
+	}}
+}
+
+func TestPRTSFullSquadStalledDependent(t *testing.T) {
+	st := makePRTSTestStage()
+	state := []CandidateRow{
+		{Operator: "starter", Position: [2]int{0, 3}, Direction: "Right", Skill: 1},
+		{Operator: "pivot", Position: [2]int{0, 1}, Direction: "Right", Skill: 1, activeCells: [][2]int{{0, 0}}},
+	}
+	bench := CandidateRow{Operator: "reserve", Skill: 1, activeCells: [][2]int{{0, 0}}}
+	p := planFromState("fixture", state, nil)
+	st.Options.CharacterLimit = len(state)
+	closeAt, primaryEnd := 300., 220.
+	target := [2]int{3, 1}
+	v := &Verdict{Elapsed: closeAt, Events: []Event{{Kind: "deploy", Who: "starter", T: 5}, {Kind: "deploy", Who: "pivot", T: 15}},
+		VulnerabilityWindows: []VulnerabilityWindow{{EnemyIndex: 2, Open: 30, Close: &closeAt, Cell: target}, {EnemyIndex: 1, Open: 160, Close: &primaryEnd, Cell: [2]int{6, 1}}}}
+	view := SearchView{Stage: st, Seed: scoredState{plan: &p, state: state, v: v}, BaseCands: append(state, bench), Roles: map[string]opRoleInfo{"starter": {IsVanguard: true}}, MaxOps: len(state), Budget: 3, Targets: TargetSet{PrimaryIndices: []int{1}}, RespawnByOp: map[string]float64{"pivot": 60}}
+	var vacate, pivot, swap bool
+	count := 0
+	prtsLinkedRebirthStrategy{}.Propose(view, func(m Move) bool {
+		count++
+		c := m.Candidate
+		squad := map[string]bool{}
+		for _, row := range c.state {
+			squad[row.Operator] = true
+		}
+		if err := c.plan.Validate(); err != nil || len(squad) != view.MaxOps || len(c.state) != view.MaxOps {
+			t.Fatalf("invalid squad %+v: %v", c, err)
+		}
+		for _, d := range c.plan.Deploys {
+			if !squad[d.Operator] {
+				t.Fatalf("deployment outside squad: %+v", d)
+			}
+			if d.Time == nil || d.Position != target {
+				continue
+			}
+			if len(c.plan.Retreats) == 0 {
+				swap = d.Operator == "reserve"
+				continue
+			}
+			r := c.plan.Retreats[0]
+			switch r.Operator {
+			case "starter":
+				vacate = d.Operator == "reserve" && r.Time == 50 && *d.Time >= 50.5
+			case "pivot":
+				pivot = d.Operator == "pivot" && r.Time == 35 && *d.Time >= 95.5
+			}
+		}
+		return true
+	})
+	if count != view.Budget || !vacate || !pivot || !swap {
+		t.Fatalf("moves=%d vacate=%v pivot=%v swap=%v", count, vacate, pivot, swap)
+	}
+}
+
+func TestPRTSStalledDependentSlotSealAndBurst(t *testing.T) {
+	st := makePRTSTestStage()
+	st.Options.CharacterLimit = 1
+	roster := prtsMedicRoster()
+	e := roster.Entries[1]
+	c := CandidateRow{Operator: e.Name, CharID: e.CharID, Skill: 3, SkillLevel: 7, activeCells: [][2]int{{0, 0}}}
+	state := []CandidateRow{{Operator: "guard", Position: [2]int{4, 3}, Direction: "Right", Skill: 1}}
+	p := planFromState("fixture", state, nil)
+	closeAt := 300.
+	v := &Verdict{Elapsed: closeAt, Events: []Event{{Kind: "deploy", Who: "guard", T: 1}, {Kind: "death", Who: "guard", T: 40}},
+		VulnerabilityWindows: []VulnerabilityWindow{{EnemyIndex: 2, Open: 30, Close: &closeAt, Cell: [2]int{2, 1}}},
+		CardSealWindows:      []CardSealWindow{{Operator: c.Operator, Start: 35, End: 50}}}
+	view := SearchView{Stage: st, Seed: scoredState{plan: &p, state: state, v: v}, Roster: roster, BaseCands: []CandidateRow{c}, MaxOps: 2, Budget: 2, Targets: TargetSet{PrimaryIndices: []int{1}}}
+	sk := windowSkills(st, roster, view.BaseCands)[c.Operator][c.Skill]
+	var burst, hold bool
+	prtsLinkedRebirthStrategy{}.Propose(view, func(m Move) bool {
+		p := m.Candidate.plan
+		if len(p.Deploys) != 2 {
+			return true
+		}
+		d := p.Deploys[1]
+		if d.Time == nil || *d.Time != 50.1 || len(m.Candidate.state) != 2 {
+			t.Fatalf("bad entry %+v", p)
+		}
+		if len(p.Retreats) == 0 {
+			hold = true
+		} else {
+			burst = p.Retreats[0].Operator == c.Operator && p.Retreats[0].Time == sk.burstEnd(30, closeAt, *d.Time) && p.Retreats[0].Time < closeAt-5
+		}
+		return true
+	})
+	if !burst || !hold {
+		t.Fatalf("burst=%v hold=%v skill=%+v", burst, hold, sk)
 	}
 }

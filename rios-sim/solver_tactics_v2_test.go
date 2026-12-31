@@ -145,3 +145,60 @@ func TestBuildCrisisRetreatSkipsUnlandableBarrageRetreat(t *testing.T) {
 		t.Fatalf("expected landable pre-barrage retreat to remain allowed")
 	}
 }
+
+func TestBuildLeakRouteFastDropTemporaryIntercept(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		bench, flying bool
+		at            float64
+	}{
+		{"queued", false, false, 17.8}, {"bench", true, false, 17.8}, {"air", false, true, 17.8}, {"late", false, false, 41},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := &Stage{LevelID: "fixture"}
+			cell := [2]int{2, 1}
+			drop := CandidateRow{Operator: "fast", Position: cell, Direction: "Left", Skill: 1}
+			idx := &leakRouteIndex{entries: []opLeakCoverEntry{{cand: drop, isMelee: true}}}
+			state := []CandidateRow{{Operator: "later", Position: cell, Direction: "Right", Skill: 1}}
+			if !tc.bench {
+				state = append(state, CandidateRow{Operator: "fast", Position: [2]int{1, 1}, Direction: "Right", Skill: 2})
+			}
+			v := &Verdict{Leaks: 1, LeakEvents: [][3]any{{tc.at, "runner", 1}}, LeakPaths: []LeakPathRecord{{Name: "runner", Time: tc.at, IsFlying: tc.flying, Cells: [][2]int{cell}, Visits: []routeVisit{{Cell: cell, At: 12}}}},
+				Events:          []Event{{Kind: "deploy", Who: "later", T: 25}},
+				CardSealWindows: []CardSealWindow{{Operator: "fast", Start: 12, End: 13}, {Operator: "fast", Start: 11, End: 12}}}
+			if !tc.bench {
+				v.Events = append(v.Events, Event{Kind: "deploy", Who: "fast", T: 30})
+			}
+			got := buildLeakRouteFastDropCandidates(st, scoredState{state: state, v: v}, map[string]opRoleInfo{"fast": {IsMelee: true}}, idx, map[string]float64{"fast": 18}, nil, 2, 1)
+			if tc.flying || tc.at > 40 {
+				if len(got) != 0 {
+					t.Fatal("unexpected intercept")
+				}
+				return
+			}
+			if len(got) != 1 {
+				t.Fatalf("got %d intercepts", len(got))
+			}
+			p := got[0].plan
+			if err := p.Validate(); err != nil || len(p.Deploys) != 2 || len(p.Retreats) != 1 || len(got[0].state) != 2 {
+				t.Fatalf("invalid plan %+v %v", p, err)
+			}
+			n := 0
+			for _, d := range p.Deploys {
+				if d.Operator != "fast" {
+					continue
+				}
+				n++
+				if d.Time == nil || *d.Time != 13.1 || *d.Time >= tc.at || d.Position != cell || (!tc.bench && d.Skill != 2) {
+					t.Fatalf("bad drop %+v", d)
+				}
+				if r := p.Retreats[0]; r.Operator != d.Operator || r.Time != 21.1 {
+					t.Fatalf("bad refund %+v", r)
+				}
+			}
+			if n != 1 {
+				t.Fatalf("got %d fast deployments", n)
+			}
+		})
+	}
+}

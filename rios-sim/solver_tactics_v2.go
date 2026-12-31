@@ -264,6 +264,105 @@ func buildLeakRouteFastDropCandidates(
 	}
 	var out []tacticalCandidate
 
+	// Target the first observed ground route even when an air leak came first.
+	var early *LeakPathRecord
+	if leakTime <= 40 {
+		for i := range seed.v.LeakPaths {
+			lp := &seed.v.LeakPaths[i]
+			if !lp.IsFlying && len(lp.Visits) > 0 && lp.Time > 0 && lp.Time <= 40 && (early == nil || lp.Time < early.Time) {
+				early = lp
+			}
+		}
+	}
+	earlySeed := seed
+	earlyUsedPos := map[[2]int]bool{}
+	if early != nil {
+		v := *seed.v
+		path := *early
+		if path.Name == "" {
+			_, path.Name = firstLeakInfo(seed.v)
+		}
+		if len(path.Cells) == 0 {
+			for _, visit := range path.Visits {
+				path.Cells = append(path.Cells, visit.Cell)
+			}
+		}
+		v.LeakEvents = [][3]any{{path.Time, path.Name, 1}}
+		v.LeakPaths = []LeakPathRecord{path}
+		earlySeed.v = &v
+		for _, d := range basePlan.Deploys {
+			if at, ok := facts.firstDeployTime[d.Operator]; ok && at < early.Time {
+				earlyUsedPos[d.Position] = true
+			}
+		}
+	}
+
+	// A timed drop bypasses the automatic queue. Pair it with a retreat
+	// so the simulator can refund DP and reuse the slot for later orders.
+	temporaryDrop := func(op string, index int) {
+		r := roles[op]
+		if early == nil || !r.IsMelee || r.NoGroundBlockOnSkill || len(out) >= maxOut {
+			return
+		}
+		for _, drop := range leakIdx.findInterceptCandidates(earlySeed, roles, nil, earlyUsedPos, op, 2, 2) {
+			if len(out) >= maxOut {
+				break
+			}
+			dropT := early.Time - 3.5
+			for _, visit := range early.Visits {
+				if visit.Cell == drop.Position {
+					dropT = visit.At - 0.5
+					break
+				}
+			}
+			dropT = max(4, min(math.Floor((early.Time-1.5)*10)/10, math.Round(dropT*10)/10))
+			for {
+				before := dropT
+				for _, seal := range seed.v.CardSealWindows {
+					if seal.Operator == op && dropT >= seal.Start && dropT < seal.End {
+						dropT = math.Ceil((seal.End+0.1)*10) / 10
+					}
+				}
+				if dropT == before {
+					break
+				}
+			}
+			if dropT > early.Time-1 {
+				continue
+			}
+			retT := math.Round(min(early.Time+5, dropT+8)*10) / 10
+			if retT < dropT+3 {
+				continue
+			}
+			p := stripOpDeploys(basePlan, op)
+			p.Retreats = slices.DeleteFunc(p.Retreats, func(r core.RetreatOrder) bool { return r.Operator == op })
+			state := slices.Clone(seed.state)
+			if index >= 0 {
+				c := state[index]
+				drop.Skill, drop.Mastery, drop.SkillLevel = c.Skill, c.Mastery, c.SkillLevel
+				state[index] = drop
+			} else {
+				state = append(state, drop)
+			}
+			p.Deploys = insertTimedDeployOrdered(p.Deploys, deployOrderFromCand(drop, byName, &dropT))
+			p.Retreats = append(p.Retreats, core.RetreatOrder{Operator: op, Time: retT})
+			if p.Validate() != nil {
+				continue
+			}
+			label := fmt.Sprintf("快活临时拦截 %s@%.1fs->%v 撤退%.1fs", op, dropT, drop.Position, retT)
+			p.Title = fmt.Sprintf("%d 人（%s）", len(state), label)
+			out = append(out, tacticalCandidate{label: label, state: state, plan: p, allowSameCell: true})
+		}
+	}
+	if early != nil {
+		for i, c := range seed.state {
+			at, ok := facts.firstDeployTime[c.Operator]
+			if fastRedeploy(respawnByOp[c.Operator]) && (!ok || at >= early.Time-1) {
+				temporaryDrop(c.Operator, i)
+			}
+		}
+	}
+
 	for _, c := range seed.state {
 		if len(out) >= maxOut {
 			break
@@ -336,6 +435,7 @@ func buildLeakRouteFastDropCandidates(
 				break
 			}
 
+			temporaryDrop(opName, -1)
 			drops := leakIdx.findInterceptCandidates(seed, roles, nil, usedPos, opName, 2, 2)
 			for _, drop := range drops {
 				if len(out) >= maxOut {
