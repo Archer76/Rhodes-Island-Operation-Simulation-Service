@@ -2,10 +2,13 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"math"
 	"os"
 	"path/filepath"
 	"testing"
+
+	"rios-sim/mechanisms"
 )
 
 func batchBattle(id string, cfg any) *simCtx {
@@ -315,7 +318,12 @@ func TestBatch1Production(t *testing.T) {
 			if !found {
 				t.Fatal("boss absent")
 			}
-			if _, err = runSim(&spec); err != nil {
+			if stage.id == "main_17-17" {
+				var inc *mechanisms.IncompleteError
+				if v, err := runSim(&spec); v != nil || !errors.As(err, &inc) || len(inc.Placeholders) == 0 || inc.Placeholders[0].SourceID != "enemy_10207_mubrut_2" {
+					t.Fatalf("expected mubrut gate, got %v", err)
+				}
+			} else if _, err = runSim(&spec); err != nil {
 				t.Fatal(err)
 			}
 		})

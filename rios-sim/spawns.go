@@ -375,6 +375,21 @@ func bossTalentDurations(es *EnemyStats) (patriot, manfred float64) {
 // 把两个函数的 `e.<attr>` / `mark.<attr>` 读取点全抽出来，逐条核对这份结构
 // 覆盖了它——权威哪天多读一个字段，判据会红，而不是这里静默给零值。
 type enemyView struct {
+	DeathToken         string
+	DeathCnt           int
+	AuraHitRatio       float64
+	AuraHitRadius      float64
+	SpeedupMove        float64
+	SpeedupDuration    float64
+	SpeedupCooldown    float64
+	Pm2CleanRes        float64
+	Pm2PollutThreshold float64
+	AwakeValueEff      float64
+	SkillAtkTargets    int
+	ShieldHPRatio      float64
+	RebornPrefix       string
+	AwakeValue         float64
+
 	PatriotRebornDuration, ManfredDisableDuration float64
 	IntrinsicCountVisibility                      *IntrinsicCountVisibility
 	RawSources                                    []EnemyRawSource
@@ -548,6 +563,23 @@ func viewOf(es *EnemyStats, enemyID string, level int, legs []RouteLeg,
 	v.PhitPollut = es.PhitPollut
 	v.PhitBlockPollut = es.PhitBlockPollut
 
+	v.DeathToken = es.DeathToken
+	v.DeathCnt = es.DeathCnt
+	v.AuraHitRatio = es.AuraHitRatio
+	v.AuraHitRadius = es.AuraHitRadius
+	// The attack-timer variant is not an on-damage trigger.
+	if _, attackTimer := es.TalentBlackboard["SpeedUp.attack@duration"]; !attackTimer {
+		v.SpeedupMove = es.SpeedupMove
+		v.SpeedupDuration = es.SpeedupDuration
+		v.SpeedupCooldown = es.SpeedupCooldown
+	}
+	v.Pm2CleanRes = es.Pm2CleanRes
+	v.Pm2PollutThreshold = es.Pm2PollutThreshold
+	v.AwakeValueEff = es.AwakeValueEff
+	v.SkillAtkTargets = es.SkillAtkTargets
+	v.ShieldHPRatio = es.ShieldHPRatio
+	v.RebornPrefix = es.RebornPrefix
+	v.AwakeValue = es.AwakeValue
 	v.SkillAtkScalePhys = es.SkillAtkScalePhys
 	v.SkillAtkScaleMagic = es.SkillAtkScaleMagic
 	v.SkillAtkInit = es.SkillAtkInit
@@ -704,6 +736,48 @@ func unitSpecOf(v *enemyView, t float64, reborn []map[string]any) map[string]any
 		"pm2_invincible":  v.Pm2Invincible,
 
 		"legs": legsSpec(v.Legs),
+	}
+	if v.DeathToken != "" {
+		out["death_token"] = v.DeathToken
+	}
+	if v.DeathCnt != 0 {
+		out["death_cnt"] = v.DeathCnt
+	}
+	if v.AuraHitRatio != 0 {
+		out["aura_hit_ratio"] = v.AuraHitRatio
+	}
+	if v.AuraHitRatio != 0 {
+		out["aura_hit_radius"] = v.AuraHitRadius
+	}
+	if v.SpeedupMove != 0 {
+		out["speedup_move"] = v.SpeedupMove
+	}
+	if v.SpeedupDuration != 0 {
+		out["speedup_duration"] = v.SpeedupDuration
+	}
+	if v.SpeedupCooldown != 0 {
+		out["speedup_cooldown"] = v.SpeedupCooldown
+	}
+	if v.Pm2CleanRes != 0 {
+		out["pm2_clean_res"] = v.Pm2CleanRes
+	}
+	if v.Pm2PollutThreshold != 0 {
+		out["pm2_pollut_threshold"] = v.Pm2PollutThreshold
+	}
+	if v.AwakeValueEff != 0 {
+		out["awake_value_eff"] = v.AwakeValueEff
+	}
+	if v.SkillAtkTargets != 0 {
+		out["skill_atk_targets"] = v.SkillAtkTargets
+	}
+	if v.ShieldHPRatio != 0 {
+		out["shield_hp_ratio"] = v.ShieldHPRatio
+	}
+	if v.RebornPrefix != "" {
+		out["reborn_prefix"] = v.RebornPrefix
+	}
+	if v.AwakeValue != 0 {
+		out["awake_value"] = v.AwakeValue
 	}
 	if v.PatriotRebornDuration > 0 {
 		out["patriot_reborn_duration"] = v.PatriotRebornDuration

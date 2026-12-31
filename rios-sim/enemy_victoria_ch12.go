@@ -65,6 +65,7 @@ const (
 
 func init() {
 	registerActivityBattleHook(victoriaCh12BattleHook{})
+	registerActivityMechSpecBuilder(victoriaCh12ID, buildBurningReeds)
 }
 
 func isVictoriaCh12Duskls(id string) bool {
@@ -494,8 +495,76 @@ type victoriaCh12BattleHook struct{}
 
 func (victoriaCh12BattleHook) ActivityID() string { return victoriaCh12ID }
 
+// Reed terrain belongs to the map, including event maps outside Victoria.
+// The suffix f means non-deployable. Only mode=1 starts lit.
+func buildBurningReeds(st *Stage, raw map[string]json.RawMessage, _ string, out *MechOut) error {
+	if st == nil || out == nil || len(raw["mapData"]) == 0 {
+		return nil
+	}
+	for _, s := range st.Spawns {
+		if !isVictoriaCh12Duskls(s.EnemyID) {
+			continue
+		}
+		var md struct {
+			Map   [][]int
+			Tiles []struct {
+				TileKey    string
+				Blackboard []BlackboardEntry
+			}
+		}
+		if err := json.Unmarshal(raw["mapData"], &md); err != nil {
+			return err
+		}
+		var cells [][2]float64
+		for y, row := range md.Map {
+			for x, i := range row {
+				if i < 0 || i >= len(md.Tiles) {
+					continue
+				}
+				tile := md.Tiles[i]
+				switch tile.TileKey {
+				case "tile_reed", "tile_reedw", "tile_reedf":
+					if mode := bbNumber(tile.Blackboard, "mode"); mode != nil && *mode == 1 {
+						cells = append(cells, [2]float64{float64(x), float64(y)})
+					}
+				}
+			}
+		}
+		if len(cells) > 0 {
+			// The unconditional Ch12 hook has no standalone mechanism ID.
+			for _, id := range []string{"act22sre", mainVictoriaID} {
+				if blob := out.MechConfig[id]; len(blob) > 0 {
+					var cfg map[string]json.RawMessage
+					if err := json.Unmarshal(blob, &cfg); err != nil {
+						return err
+					}
+					cfg["burning_reeds"] = mustJSON(cells)
+					out.MechConfig[id] = mustJSON(cfg)
+					break
+				}
+			}
+		}
+		break
+	}
+	return nil
+}
+
 func (victoriaCh12BattleHook) OnBattleStart(ctx *simCtx, spec *Spec) {
-	ensureVictoriaCh12Ctx(ctx)
+	cs := ensureVictoriaCh12Ctx(ctx)
+	if spec == nil || cs == nil {
+		return
+	}
+	for _, id := range []string{"act22sre", mainVictoriaID} {
+		if blob := spec.MechConfig[id]; len(blob) > 0 {
+			var cfg struct {
+				Cells [][2]float64 `json:"burning_reeds"`
+			}
+			if json.Unmarshal(blob, &cfg) == nil {
+				cs.BurningReeds = cfg.Cells
+			}
+			break
+		}
+	}
 }
 
 func (victoriaCh12BattleHook) OnEnemyInit(e *enemy) {
@@ -762,7 +831,10 @@ func (victoriaCh12BattleHook) OnEnemyAttackHit(e *enemy, op *operator, ops []*op
 	case isVictoriaCh12Duskls(id):
 		if st != nil && st.DusklsPhase == dusklsWarrior && op != nil && op.alive() {
 			if victoriaCh12HasBurningReedNearby(e.sim, e.position, 1.5) {
-				op.applyElementDamage(elemFire, e.atk()*1.0, t)
+				op.applyElementDamage(elemFire, e.atk(), t)
+				if e.sim.verdict != nil {
+					e.sim.verdict.Events = append(e.sim.verdict.Events, Event{T: t, Kind: "duskls_reed_burn", Who: op.spec.Name})
+				}
 			}
 		}
 

@@ -208,7 +208,7 @@ func buildMainVictoriaMechSpec(st *Stage, raw map[string]json.RawMessage, diffic
 		Chapter:            ch,
 		StageCode:          st.Code, HardMode: hard,
 	}
-	if ch == 9 {
+	if ch == 9 || ch == 11 {
 		for y, row := range st.Map.Tiles {
 			for x, tile := range row {
 				if strings.EqualFold(tile.Height, "HIGHLAND") {
@@ -295,6 +295,30 @@ func buildMainVictoriaMechSpec(st *Stage, raw map[string]json.RawMessage, diffic
 				cfg.Blasters = append(cfg.Blasters, cell)
 			}
 		}
+	}
+	// Chapter 11 branches share the H11 scheduler, including release on wave clear.
+	if ch == 11 && cfg.H11 == nil && len(cfg.Larvas) > 0 && len(st.Branches) > 0 {
+		h, err := buildH11Config(st, raw)
+		if err != nil {
+			return err
+		}
+		for i := range h.Branches {
+			p := &h.Branches[i].Pollution
+			if p.Low == 0 {
+				p.Low = 50
+			}
+			if p.High == 0 {
+				p.High = 25
+			}
+		}
+		// The base variants do not have the H11 elite pollution overrides.
+		if h.Warrior.Low == 0 {
+			h.Warrior = ch11Pollution{50, 25}
+		}
+		if h.Tank.Low == 0 {
+			h.Tank = ch11Pollution{50, 25}
+		}
+		cfg.H11 = h
 	}
 	blob, err := json.Marshal(cfg)
 	if err != nil {
@@ -421,6 +445,7 @@ type victoriaOpEffect struct {
 }
 
 type victoriaCtxState struct {
+	LarvaField        *h11Battle
 	ForbiddenRedeploy map[string]bool
 	Destroyed         map[[2]int]bool
 	Cfg               mainVictoriaConfig
@@ -751,6 +776,26 @@ func (mainVictoriaBattleHook) OnBattleStart(ctx *simCtx, spec *Spec) {
 	cs := &victoriaCtxState{
 		Cfg:       cfg,
 		OpEffects: map[*operator]*victoriaOpEffect{},
+	}
+	// Coordinate-only specs have no release branch. Keep their units local.
+	if cfg.H11 == nil && len(cfg.Larvas) > 0 && ctx.enemies != nil {
+		h := &h11Battle{high: map[[2]int]bool{}}
+		cs.LarvaField = h
+		for _, c := range cfg.HighGroundCells {
+			h.high[c] = true
+		}
+		pollution := ch11Pollution{50, 25}
+		if cfg.HardMode {
+			pollution = ch11Pollution{100, 50}
+		}
+		for _, c := range cfg.Larvas {
+			pos := [2]float64{float64(c[0]), float64(c[1])}
+			sp := SpawnSpec{EnemyID: larvaID, Name: "汲营枯枝", HP: 40000, ATK: 250, RES: 10, TauntLevel: -1, Unblockable: true, SkillAtkNoNormal: true, NotCountInTotal: true, Legs: []LegSpec{{Kind: "static", Points: [][2]float64{pos}}}}
+			e := newEnemy(sp, ctx.nextEnemyIndex, pos, ctx)
+			ctx.nextEnemyIndex++
+			*ctx.enemies = append(*ctx.enemies, e)
+			h.larvas = append(h.larvas, &h11Larva{branch: ch11Branch{Cell: c, Pollution: pollution}, unit: e})
+		}
 	}
 	for _, c := range cfg.Altars {
 		cs.Altars = append(cs.Altars, &victoriaAltarState{Cell: c, Alive: true, PulseTimer: 20.0})
@@ -1767,20 +1812,19 @@ func (mainVictoriaBattleHook) TickEnemies(ctx *simCtx, dt, t float64) {
 	// Ch 11 trap_086_larva 污染侵蚀 (近战 50/s、远程 25/s 真实伤害，突袭/磨难翻倍)
 	if ctx.h11 != nil {
 		ctx.h11.tickLarvas(ctx, dt, t)
-	} else if len(cs.Cfg.Larvas) > 0 && ctx.ops != nil {
-		mul := 1.0
-		if cs.Cfg.HardMode {
-			mul = 2.0
-		}
+	} else if h := cs.LarvaField; h != nil && ctx.ops != nil {
+		h.tickLarvas(ctx, dt, t)
 		for _, op := range *ctx.ops {
 			if op == nil || !op.alive() {
 				continue
 			}
-			dps := 50.0
-			if op.spec.BlockCnt <= 0 {
-				dps = 25.0
+			dmg, high := h.larvaExposure(op.cell, dt)
+			if h.high[mrOpCell(op)] || len(h.high) == 0 && op.spec.BlockCnt <= 0 {
+				dmg = high
 			}
-			victoriaApplyOpDamage(cs, op, dps*mul*dt, "TRUE")
+			if dmg > 0 {
+				victoriaApplyOpDamage(cs, op, dmg, "TRUE")
+			}
 		}
 	}
 	// Ch 10 & Ch 13 伦蒂尼姆城防副炮 (trap_058_gunctrl)

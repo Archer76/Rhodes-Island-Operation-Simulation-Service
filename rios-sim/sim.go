@@ -32,6 +32,7 @@ import (
 	"fmt"
 	"maps"
 	"math"
+	"reflect"
 	"slices"
 	"sort"
 	"strconv"
@@ -72,13 +73,19 @@ const coldASPDDown = 30.0
 const frozenResDown = 15.0
 
 type enemy struct {
-	juWound              *juWound
-	juMarked             bool
-	thornsPoison         *thornsPoison
-	countWasBlocked      bool
-	countHiddenRestoreAt float64
-	countClock           float64
-	spec                 SpawnSpec
+	shieldHP, weakDamage      float64
+	speedUntil, speedReady    float64
+	awakeWarning, pm2Polluted bool
+	valveContacts             map[[2]int]bool
+	proseFrames               int64
+	proseStarted              bool
+	juWound                   *juWound
+	juMarked                  bool
+	thornsPoison              *thornsPoison
+	countWasBlocked           bool
+	countHiddenRestoreAt      float64
+	countClock                float64
+	spec                      SpawnSpec
 
 	hp            float64
 	position      [2]float64
@@ -725,7 +732,35 @@ func newEnemy(spec SpawnSpec, index int, position [2]float64, c *simCtx) *enemy 
 	initAct55Enemy(e)
 	c.bossTarget(e)
 	dispatchActivityEnemyInit(e)
+	if c != nil && c.ownsProseSkill(&spec) {
+		c.hasProseSkills = true
+	}
+	// The activity hook owns its barrier (including nearby weakness suppression).
+	// Override its profile after initialization, never add a second shield.
+	if st, ok := getEnemyActState[act54EnemyState](e, act54ID); ok && st.HasP3R {
+		if spec.P3RFallDuration != nil && *spec.P3RFallDuration > 0 {
+			st.FallDur = *spec.P3RFallDuration
+		}
+		if spec.ShieldHPRatio > 0 {
+			st.BarrierHP = spec.HP * spec.ShieldHPRatio
+		}
+	} else if spec.ShieldHPRatio > 0 {
+		e.shieldHP = spec.HP * spec.ShieldHPRatio
+	}
+	// Victoria intercepts lethal damage in-place for stone statues.
+	if spec.RebornPrefix == "stone." {
+		if st, ok := getEnemyActState[victoriaEnemyState](e, mainVictoriaID); ok && st.Kind == "dugago" {
+			e.rebornLeft = 0
+		}
+	}
 	return e
+}
+
+func (e *enemy) movementHaste() float64 {
+	if e.speedUntil > 0 && e.sim != nil && e.sim.time != nil && e.sim.Now() < e.speedUntil {
+		return e.haste * (1 + e.spec.SpeedupMove)
+	}
+	return e.haste
 }
 
 func (e *enemy) reachedEnd() bool {
@@ -1594,6 +1629,21 @@ func runSimContext(cancelCtx context.Context, spec *Spec) (*Verdict, error) {
 		time: &t, frame: &frameNo, verdict: verdict, cost: &cost,
 		//: 召唤物的下标发号从**出怪表之后**开始。见 `simCtx.nextEnemyIndex`。
 		nextEnemyIndex: len(spec.Spawns)}
+	if raw := spec.MechConfig[string(mech.FarmlandID)]; len(raw) > 0 {
+		ctx.farmland = battleFarmland(mechanisms)
+		if ctx.farmland == nil {
+			return nil, missingFarmlandAccess()
+		}
+		var field struct {
+			Severed [][2]int `json:"severed"`
+		}
+		if err := json.Unmarshal(raw, &field); err != nil {
+			return nil, err
+		}
+		for _, cell := range field.Severed {
+			ctx.valves = append(ctx.valves, flowValve{cell: cell, hpRatio: 1})
+		}
+	}
 	if rawDream, ok := spec.MechConfig[string(mech.Act56DreamID)]; ok && len(rawDream) > 0 {
 		var dspec mech.Act56DreamSpec
 		if err := json.Unmarshal(rawDream, &dspec); err == nil {
@@ -2058,6 +2108,22 @@ func runSimContext(cancelCtx context.Context, spec *Spec) (*Verdict, error) {
 			var remEntityDeploys []EntityDeploySpec
 			for i, req := range entityDeploys {
 				if timing.Reached(int64(frameNo), req.Time) && req.Owner == "" && req.OwnerCharID == "" {
+					if req.TokenKey == mechBlockerKey {
+						if ctx.deathTokens[req.TokenKey] <= 0 || ctx.hasValve(req.Position) || ctx.farmland != nil && !ctx.farmland.IsFarmland(req.Position[0], req.Position[1]) {
+							verdict.DeployRejected = append(verdict.DeployRejected, [3]any{t, req.TokenKey, "valve unavailable"})
+							continue
+						}
+						if float64(req.Cost) > cost {
+							verdict.CostDenied = append(verdict.CostDenied, [4]any{t, req.TokenKey, req.Cost, cost})
+							continue
+						}
+						ctx.deathTokens[req.TokenKey]--
+						cost -= float64(req.Cost)
+						// DEVICE_REGISTRY: a deployed flow valve takes three seconds to build.
+						ctx.valves = append(ctx.valves, flowValve{cell: req.Position, hpRatio: 1, buildAt: t + 3})
+						verdict.Events = append(verdict.Events, Event{T: t, Kind: "entity_deploy", Who: req.TokenKey})
+						continue
+					}
 					if trapDeployer, ok := isRegisteredActivityTrapKey(req.TokenKey); ok {
 						if float64(req.Cost) > cost {
 							verdict.CostDenied = append(verdict.CostDenied, [4]any{t, req.TokenKey, req.Cost, cost})
@@ -2557,6 +2623,11 @@ func runSimContext(cancelCtx context.Context, spec *Spec) (*Verdict, error) {
 			// 挪到帧末会让天标的每秒伤害晚一整帧到账。
 			mechanisms.PileTick(ctx, dt)
 		}
+		if len(ctx.valves) > 0 {
+			if err := ctx.tickValves(t); err != nil {
+				return nil, err
+			}
+		}
 		ctx.tickAct56Enemies(dt, t)
 		ctx.tickAct55Enemies(dt, t)
 		dispatchActivityTickEnemies(ctx, dt, t)
@@ -2763,6 +2834,11 @@ func runSimContext(cancelCtx context.Context, spec *Spec) (*Verdict, error) {
 				return nil, err
 			}
 		}
+		if ctx.hasProseSkills {
+			if err := ctx.tickProseSkills(); err != nil {
+				return nil, err
+			}
+		}
 
 		// ---- 7.5 关卡特有机制：**两次出手之后、结算之前**（原版 2221）
 		//
@@ -2900,6 +2976,12 @@ func runSimContext(cancelCtx context.Context, spec *Spec) (*Verdict, error) {
 	verdict.SimMS = float64(time.Since(start).Microseconds()) / 1000.0
 	// 机制状态进判决，供对拍逐项比（判决本身不读它，见 `mech.Snapshotter`）。
 	verdict.MechState = mechanisms.States()
+	if len(ctx.deathTokens) > 0 {
+		if verdict.MechState == nil {
+			verdict.MechState = map[string]any{}
+		}
+		verdict.MechState["death_tokens"] = ctx.deathTokens
+	}
 	if ctx.countError != nil {
 		return nil, ctx.countError
 	}
@@ -2914,12 +2996,16 @@ func runSimContext(cancelCtx context.Context, spec *Spec) (*Verdict, error) {
 // 每次现取，不能在第一帧把切片头存下来（否则机制看到的是一个冻结的、越用越旧的
 // 列表——这类错只在"敌人变多的那一刻"才现形）。
 type simCtx struct {
-	life          *int
-	pendingBranch []SpawnSpec
-	bossReleased  bool
-	bossRelease   float64
-	skipBossWave  bool
-	skippedWave   int
+	deathTokens    map[string]int
+	valves         []flowValve
+	farmland       *mech.Farmland
+	hasProseSkills bool
+	life           *int
+	pendingBranch  []SpawnSpec
+	bossReleased   bool
+	bossRelease    float64
+	skipBossWave   bool
+	skippedWave    int
 
 	enemyProjectiles   ProjectileEngine
 	h11                *h11Battle
@@ -3086,6 +3172,9 @@ func (c *simCtx) Enemies() []mech.EnemyView {
 		if b := e.blockedBy; b != nil && b.alive() {
 			v.HasBlocker = true
 			v.BlockerCell = [2]int{int(b.cell[0]), int(b.cell[1])}
+		}
+		if c.hasProseSkills && c.ownsProseSkill(&e.spec) {
+			v.SkillAtkScalePhys, v.SkillAtkScaleMagic = 0, 0
 		}
 		c.enemyViewBuf = append(c.enemyViewBuf, v)
 	}
@@ -3550,6 +3639,15 @@ func (c *simCtx) SetEnemyHP(index int, hp float64) {
 			return
 		}
 		e.hp = hp
+		// Pile monitor HP tracks actual pollution / pollut_full. value_eff is
+		// the warning threshold. The pile mechanic alone owns activation.
+		if e.invincible && e.spec.AwakeValueEff > 0 && e.spec.AwakeValue > 0 && c.farmland != nil {
+			warning := c.pollutionAt(e.cell()) >= e.spec.AwakeValueEff
+			if warning && !e.awakeWarning && c.verdict != nil {
+				c.verdict.Events = append(c.verdict.Events, Event{T: c.Now(), Kind: "awake_warning", Who: e.spec.Name})
+			}
+			e.awakeWarning = warning
+		}
 	}
 }
 
@@ -3796,7 +3894,7 @@ func (c *simCtx) EnemyMoveSpeed(index int) float64 {
 		//: 与 `advance` 同一口径、同一顺序（原版六项连乘，见那里的注释）：
 		//: 机制看到的移速与真正推进用的移速必须**逐位**相同，否则
 		//: "机制按 A 减速、主循环按 B 推进"会在末位长期分家。
-		speed := e.spec.MoveSpeed * c.spec.SpeedScale * c.speedFor(index) * e.haste
+		speed := e.spec.MoveSpeed * c.spec.SpeedScale * c.speedFor(index) * e.movementHaste()
 		if e.juWound != nil {
 			speed *= e.juWound.speed
 		}
@@ -3917,7 +4015,7 @@ func advance(e *enemy, dt, speedScale, speedMult float64) {
 	if e.juWound != nil {
 		speedMult *= e.juWound.speed
 	}
-	speed := e.spec.MoveSpeed * speedScale * speedMult * e.haste * e.sluggishFactor() * e.act56MoveSpeedMul() * e.act55MoveSpeedMul()
+	speed := e.spec.MoveSpeed * speedScale * speedMult * e.movementHaste() * e.sluggishFactor() * e.act56MoveSpeedMul() * e.act55MoveSpeedMul()
 	if e.clemntSlow != 0 {
 		speed *= 1 + e.clemntSlow
 	}
@@ -6210,6 +6308,15 @@ func resolve(enemies []*enemy, cost *float64, life *int, t float64,
 					}
 				}
 			}
+			if key := e.spec.DeathToken; key != "" && e.spec.DeathCnt > 0 && e.sim != nil && !e.pendingReborn() && e.rebornLeft == 0 {
+				if e.sim.deathTokens == nil {
+					e.sim.deathTokens = map[string]int{}
+				}
+				e.sim.deathTokens[key] += e.spec.DeathCnt
+				if verdict != nil {
+					verdict.Events = append(verdict.Events, Event{T: t, Kind: "token_grant", Who: key})
+				}
+			}
 			e.costAwarded = true
 			if e.sim != nil && e.sim.ops != nil {
 				act56OnEnemyDeath(e, *e.sim.ops, t)
@@ -6524,6 +6631,11 @@ func (e *enemy) takeTyped(amount float64, dmgType string, src *operator, ignores
 	amount = act55FilterDamage(e, amount, dmgType, src)
 	// Finish typed mitigation and redirects before any phase changes.
 	amount = dispatchActivityFilterEnemyDamageTyped(e, amount, dmgType, src)
+	if amount > 0 && e.shieldHP > 0 && isTypedPhysOrArtsDamage(dmgType) {
+		absorbed := math.Min(amount, e.shieldHP)
+		e.shieldHP -= absorbed
+		amount -= absorbed
+	}
 	amount = dispatchActivityFilterEnemyDamage(e, amount, src)
 	amount = act55InterceptLethal(e, amount)
 	if e.act56 != nil && amount >= e.hp && e.hp > 0 && startWitchRebirth(e) {
@@ -6584,6 +6696,21 @@ func (e *enemy) takeTyped(amount float64, dmgType string, src *operator, ignores
 		// 各个调用点上：普攻、技能、机制伤害都会走到这里，漏一个就是
 		// "某一族效果静默不生效"。
 		e.sim.onEnemyHit(e, src)
+		if e.spec.P3RArmed != nil && *e.spec.P3RArmed && e.alive() && !e.isDowned() && isTypedPhysOrArtsDamage(dmgType) {
+			if _, owned := getEnemyActState[act54EnemyState](e, act54ID); !owned && e.spec.P3RWeakMax != nil && *e.spec.P3RWeakMax > 0 && e.spec.P3RFallDuration != nil && *e.spec.P3RFallDuration > 0 {
+				slot := "physical"
+				if dmgType == "MAGIC" {
+					slot = "magical"
+				}
+				if a, ok := e.spec.P3R[slot]; ok && a == act54AffinityWeak {
+					e.weakDamage += dealt
+					if e.weakDamage >= *e.spec.P3RWeakMax {
+						e.weakDamage = 0
+						e.applyDowned(*e.spec.P3RFallDuration)
+					}
+				}
+			}
+		}
 		if e.sim.thumpy != nil && src != nil && dmgType == "PHYSICAL" {
 			thumpyPhysical(e.sim.thumpy, src, e)
 		}
@@ -6715,12 +6842,13 @@ func (c *simCtx) nextDeploySeq() int {
 }
 
 // onEnemyHit 是一只敌人**挨了一次伤害**之后要发生的事（原版 `_enemy_on_hit`
-// 里与蜕皮有关的那一段，`sim.py:1248-1265`）。
-//
-// 目前只有蜕皮（`Passive_Hit.*`）与明识形态的**记名**（`PassiveM2.*`）；
-// 速度提升（`SpeedUp.*`）还没接，接的时候**加在这里**，不要另开调用点。
+// 里与蜕皮、受击加速有关的分支）。
 func (c *simCtx) onEnemyHit(e *enemy, src *operator) {
 	sp := &e.spec
+	if sp.SpeedupMove > 0 && sp.SpeedupDuration > 0 && e.blockedBy == nil && c.time != nil && c.Now() >= e.speedReady {
+		e.speedUntil = c.Now() + sp.SpeedupDuration
+		e.speedReady = c.Now() + sp.SpeedupCooldown
+	}
 	// 明识形态记名：形态里**被我方打中**就把那位记下来（原版
 	// `marked_ops.add(id(source))`）。机制造成的伤害没有来源，不记。
 	//
@@ -6817,6 +6945,13 @@ func (c *simCtx) enterPm2(e *enemy, t float64) {
 	}
 }
 
+func (c *simCtx) pollutionAt(x, y int) float64 {
+	if c.farmland != nil {
+		return c.farmland.ActualAt(x, y)
+	}
+	return 0
+}
+
 // pm2Tick 是明识形态的逐帧部分（原版 `_pm2_tick`，`sim.py:4044-4088`）。
 //
 // 两件事：**清水**开关（重新算防御与移速乘区）与**标记退场**（被记名的干员
@@ -6847,13 +6982,25 @@ func (c *simCtx) pm2Tick(ctx mech.Ctx, t float64, ops []*operator) {
 		//: 实测停在 `4000×0.3 − 50 = 1150`）。症状是**物理伤害被顶到 5% 保底**
 		//: （`525.20 × 5% = 26.26`），一只 BOSS 因此整场打不死。
 		//: 进去那一次不需要这里补：`enterPm2` 已经乘过 `(1 + Pm2Def)` 了。
+		if threshold := e.spec.Pm2PollutThreshold; threshold > 0 {
+			polluted := c.pollutionAt(cx, cy) >= threshold
+			if polluted && !e.pm2Polluted && c.verdict != nil {
+				c.verdict.Events = append(c.verdict.Events, Event{T: t, Kind: "pm2_pollution_threshold", Who: e.spec.Name})
+			}
+			e.pm2Polluted = polluted
+		}
 		if clean != e.pm2Clean {
 			e.pm2Clean = clean
 			// 防御**从基准重算**，不是加减：清水能来回切，累乘会指数漂。
 			e.spec.DEF = e.rebornDefBase *
 				(1.0 + e.spec.Pm2Def + boolToFloat(clean, e.spec.Pm2CleanDef))
 			// 移速乘区：清水时不加成（原版 4070）
-			e.haste = 1.0 + boolToFloat(!clean, e.spec.Pm2Move)
+			e.haste = 1 + e.spec.Pm2Move + boolToFloat(clean, e.spec.Pm2CleanMove)
+			if clean {
+				e.spec.RES += e.spec.Pm2CleanRes
+			} else {
+				e.spec.RES -= e.spec.Pm2CleanRes
+			}
 		}
 		// ---- 标记退场：被它打过的干员里，已经不在场上的那些
 		if len(e.marked) == 0 || e.spec.Pm2MarkPollut <= 0 {
@@ -7556,4 +7703,168 @@ func appendActionTrace(v *Verdict, tr core.ActionTrace) {
 		tr.CostDelta = tr.Cost - v.ActionTraces[n-1].Cost
 	}
 	v.ActionTraces = append(v.ActionTraces, tr)
+}
+
+// Flow valves are the only AuraHit targets. Their damage is expressed entirely
+// as a fraction of maximum HP, so no device stat lookup or rounding is needed.
+type flowValve struct {
+	cell             [2]int
+	hpRatio, buildAt float64
+}
+
+func (c *simCtx) hasValve(cell [2]int) bool {
+	for _, v := range c.valves {
+		if v.hpRatio > 0 && v.cell == cell {
+			return true
+		}
+	}
+	return false
+}
+
+// mech.Set currently exposes snapshots but no accessor for the live field.
+// Resolve the exact *mech.Farmland once per battle. No offsets or struct
+// layout casts: fail closed if the registry or pointer type changes.
+// Replace this bridge with Set.Farmland when the mech API exposes it.
+func battleFarmland(set *mech.Set) *mech.Farmland {
+	if set == nil {
+		return nil
+	}
+	idx := slices.Index(set.IDs(), mech.FarmlandID)
+	if idx < 0 {
+		return nil
+	}
+	all := reflect.ValueOf(set).Elem().FieldByName("all")
+	if all.Kind() != reflect.Slice || idx >= all.Len() || all.Index(idx).Kind() != reflect.Interface {
+		return nil
+	}
+	owner := all.Index(idx).Elem()
+	if owner.Kind() != reflect.Pointer || owner.Elem().Kind() != reflect.Struct {
+		return nil
+	}
+	field := owner.Elem().FieldByName("field")
+	if !field.IsValid() || field.Type() != reflect.TypeFor[*mech.Farmland]() {
+		return nil
+	}
+	return (*mech.Farmland)(field.UnsafePointer())
+}
+
+func missingFarmlandAccess() error {
+	return &mechanisms.IncompleteError{Placeholders: []mechanisms.Gap{{
+		ID: "farmland.live", Status: "unimplemented", SourceID: string(mech.FarmlandID), Key: "field",
+		Reason: "live farmland unavailable for valve and pollution mechanics",
+	}}}
+}
+
+func (c *simCtx) tickValves(t float64) error {
+	for i := range c.valves {
+		v := &c.valves[i]
+		if v.buildAt > 0 && t >= v.buildAt {
+			if c.farmland != nil {
+				c.farmland.Sever(v.cell[0], v.cell[1])
+			}
+			v.buildAt = 0
+		}
+	}
+	for _, e := range *c.enemies {
+		if e.spec.AuraHitRatio <= 0 || e.spec.AuraHitRadius <= 0 {
+			continue
+		}
+		if !e.alive() || e.leaked || e.offMap || e.pendingReborn() {
+			e.valveContacts = nil
+			continue
+		}
+		for i := range c.valves {
+			v := &c.valves[i]
+			if v.hpRatio <= 0 || v.buildAt > 0 || math.Hypot(e.position[0]-float64(v.cell[0]), e.position[1]-float64(v.cell[1])) > e.spec.AuraHitRadius {
+				delete(e.valveContacts, v.cell)
+				continue
+			}
+			if e.valveContacts[v.cell] {
+				continue
+			}
+			if e.valveContacts == nil {
+				e.valveContacts = map[[2]int]bool{}
+			}
+			e.valveContacts[v.cell] = true
+			v.hpRatio = math.Max(0, v.hpRatio-e.spec.AuraHitRatio)
+			c.verdict.Events = append(c.verdict.Events, Event{T: t, Kind: "valve_hit", Who: e.spec.Name})
+			if v.hpRatio == 0 {
+				if c.farmland != nil {
+					c.farmland.Restore(v.cell[0], v.cell[1])
+				}
+				c.verdict.Events = append(c.verdict.Events, Event{T: t, Kind: "valve_destroyed", Who: mechBlockerKey})
+			}
+		}
+	}
+	return nil
+}
+
+// Farmland already runs the single-center Drink clock. Own explicit
+// multi-center attacks here, and explicit prose attacks outside farmland.
+// Legacy specs without a target count retain their original clock.
+func (c *simCtx) ownsProseSkill(s *SpawnSpec) bool {
+	if s.SkillAtkTargets <= 0 || s.SkillAtkScalePhys == 0 && s.SkillAtkScaleMagic == 0 {
+		return false
+	}
+	return s.SkillAtkTargets > 1 || c.spec == nil || len(c.spec.MechConfig[string(mech.FarmlandID)]) == 0
+}
+
+func (c *simCtx) tickProseSkills() error {
+	for _, e := range *c.enemies {
+		sp := &e.spec
+		if !c.ownsProseSkill(sp) || !e.alive() || e.leaked || e.offMap || e.frozen() || blocksAbility(e.abnormalFlags()) {
+			continue
+		}
+		wait := sp.SkillAtkInit
+		if e.proseStarted {
+			wait = sp.SkillAtkInterval
+			if wait == 0 {
+				wait = e.interval()
+			}
+		}
+		frames, err := timing.SkillFrames(wait)
+		if err != nil {
+			return err
+		}
+		e.proseFrames++
+		if e.proseFrames < frames {
+			continue
+		}
+		e.proseFrames, e.proseStarted = 0, true
+		ops := c.Operators()
+		centers := make([][2]int, 0, min(len(ops), sp.SkillAtkTargets))
+		for i := len(ops) - 1; i >= 0 && len(centers) < sp.SkillAtkTargets; i-- {
+			op := ops[i]
+			if op.Alive && op.HP > 0 && (!sp.SkillAtkGroundOnly || op.BlockCnt > 0) {
+				centers = append(centers, op.Cell)
+			}
+		}
+		if len(centers) == 0 {
+			continue
+		}
+		c.PauseEnemy(e.index, c.EnemyWindup())
+		polluted := c.pollutionAt(e.cell()) > 0
+		offsets := [][2]int{{0, 0}, {1, 0}, {-1, 0}, {0, 1}, {0, -1}}
+		if sp.SkillAtkCross <= 0 {
+			offsets = offsets[:1]
+		}
+		for _, center := range centers {
+			for _, d := range offsets {
+				cell := [2]int{center[0] + d[0], center[1] + d[1]}
+				for _, op := range ops {
+					if op.Alive && op.Cell == cell {
+						c.HitOperator(op.Index, e.atk()*sp.SkillAtkScalePhys, "PHYSICAL")
+						if polluted && sp.SkillAtkScaleMagic > 0 {
+							c.HitOperator(op.Index, e.atk()*sp.SkillAtkScaleMagic, "MAGIC")
+						}
+						break
+					}
+				}
+			}
+			if polluted && sp.SkillAtkPollut > 0 {
+				c.farmland.PolluteCell(center[0], center[1], sp.SkillAtkPollut)
+			}
+		}
+	}
+	return nil
 }

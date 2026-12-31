@@ -179,8 +179,9 @@ func TestEnemyOverwriteDeferredProduction(t *testing.T) {
 			if _, exists := base.MechConfig[bossOverwriteGapsID]; exists {
 				t.Fatal("unexpected gap without stage overrides")
 			}
-			if _, err := runSim(&base); err != nil {
-				t.Fatal(err)
+			var generic *mechanisms.IncompleteError
+			if _, err := runSim(&base); !errors.As(err, &generic) || len(generic.Placeholders) != 1 || generic.Placeholders[0].Source != "activity" {
+				t.Fatalf("expected generic activity gap without overrides, got %v", err)
 			}
 			s := overwriteSpec(t, newBuildInputs(tc.level, "", ""), nil, 1)
 			v, err := runSim(&s)

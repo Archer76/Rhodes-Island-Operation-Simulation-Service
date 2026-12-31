@@ -19,13 +19,20 @@ func init() {
 	registerActivityBattleHook(act2MainBattleHook{})
 }
 
+type act2MainGrabTarget struct {
+	EnemyID    string
+	Cell       [2]int
+	HighGround bool
+}
+
 type act2MainMechConfig struct {
-	Enabled         bool     `json:"enabled"`
-	StageCode       string   `json:"stage_code,omitempty"`
-	WeakNodes       [][2]int `json:"weak_nodes,omitempty"`
-	DeployableCells [][2]int `json:"deployable_cells,omitempty"`
-	PrtsTimeout     float64  `json:"prts_timeout,omitempty"` // 默认 420s，测试可覆写
-	AsclShieldHP    float64  `json:"ascl_shield_hp,omitempty"`
+	Grabs           map[int]act2MainGrabTarget `json:"grabs,omitempty"`
+	Enabled         bool                       `json:"enabled"`
+	StageCode       string                     `json:"stage_code,omitempty"`
+	WeakNodes       [][2]int                   `json:"weak_nodes,omitempty"`
+	DeployableCells [][2]int                   `json:"deployable_cells,omitempty"`
+	PrtsTimeout     float64                    `json:"prts_timeout,omitempty"` // 默认 420s，测试可覆写
+	AsclShieldHP    float64                    `json:"ascl_shield_hp,omitempty"`
 }
 
 func buildAct2MainMechSpec(st *Stage, raw map[string]json.RawMessage, difficulty string, out *MechOut) error {
@@ -43,6 +50,41 @@ func buildAct2MainMechSpec(st *Stage, raw map[string]json.RawMessage, difficulty
 		Enabled:     true,
 		StageCode:   st.Code,
 		PrtsTimeout: 420.0,
+	}
+	// GrabBegin/GrabEnd have zero cooldown. The wave author pairs a hand
+	// command with the next payload action; its route start is the drop cell.
+	commands := map[[3]int]bool{}
+	for _, s := range st.Spawns {
+		if isAct2MainMobMpprhd(s.EnemyID) {
+			commands[[3]int{s.WaveIndex, s.FragmentIndex, s.ActionIndex + 1}] = true
+		}
+		if s.EnemyID == "enemy_1566_mpascl" {
+			lib, err := LoadEnemyLibrary()
+			if err != nil {
+				return err
+			}
+			es, err := StatsForSpawn(lib, st, s.EnemyID, s.Level)
+			if err != nil {
+				return err
+			}
+			muls := ParseRuneMuls(st.Runes, difficulty)
+			es, _ = ApplyBBMuls(ApplyAttrMuls(es, muls), muls)
+			if es.MaxHP != nil {
+				cfg.AsclShieldHP = *es.MaxHP * bbFloat(es.TalentBlackboard, "Shield.hp_ratio")
+			}
+		}
+	}
+	for index, ev := range st.Timeline() {
+		s := ev.Spawn
+		if !commands[[3]int{s.WaveIndex, s.FragmentIndex, s.ActionIndex}] || isAct2MainMobMpprhd(s.EnemyID) || !strings.HasPrefix(s.EnemyID, "enemy_100") || s.RouteIndex < 0 || s.RouteIndex >= len(st.Routes) {
+			continue
+		}
+		cell := st.Routes[s.RouteIndex].Start
+		if cfg.Grabs == nil {
+			cfg.Grabs = map[int]act2MainGrabTarget{}
+		}
+		high := cell[1] >= 0 && cell[1] < len(st.Map.Tiles) && cell[0] >= 0 && cell[0] < len(st.Map.Tiles[cell[1]]) && st.Map.Tiles[cell[1]][cell[0]].Height == "HIGHLAND"
+		cfg.Grabs[index] = act2MainGrabTarget{s.EnemyID, cell, high}
 	}
 	for y := 0; y < st.Map.Height && y < len(st.Map.Tiles); y++ {
 		for x := 0; x < st.Map.Width && x < len(st.Map.Tiles[y]); x++ {
@@ -83,6 +125,7 @@ type act2MainWeakNode struct {
 }
 
 type act2MainCtxState struct {
+	Grabs           map[int]act2MainGrabTarget
 	Enabled         bool
 	PrtsTimeout     float64
 	AsclShieldHP    float64
@@ -132,19 +175,29 @@ type act2MainEnemyState struct {
 
 type act2MainBattleHook struct{}
 
+var _ ActivityEnemyTypedDamageHook = act2MainBattleHook{}
+
 func (act2MainBattleHook) ActivityID() string { return act2MainID }
 
 func (act2MainBattleHook) OnBattleStart(ctx *simCtx, spec *Spec) {
-	if ctx == nil || spec == nil || spec.MechConfig == nil {
-		return
-	}
-	raw, ok := spec.MechConfig[act2MainID]
-	if !ok {
+	if ctx == nil || spec == nil {
 		return
 	}
 	var cfg act2MainMechConfig
-	if err := json.Unmarshal(raw, &cfg); err != nil || !cfg.Enabled {
-		return
+	if raw, ok := spec.MechConfig[act2MainID]; ok {
+		if json.Unmarshal(raw, &cfg) != nil || !cfg.Enabled {
+			return
+		}
+	} else {
+		for i := range spec.Spawns {
+			if spec.Spawns[i].EnemyID == "enemy_1566_mpascl" {
+				cfg.Enabled = true
+				break
+			}
+		}
+		if !cfg.Enabled {
+			return
+		}
 	}
 	if cfg.PrtsTimeout <= 0 {
 		cfg.PrtsTimeout = 420.0
@@ -161,6 +214,7 @@ func (act2MainBattleHook) OnBattleStart(ctx *simCtx, spec *Spec) {
 		Enabled:         true,
 		PrtsTimeout:     cfg.PrtsTimeout,
 		AsclShieldHP:    cfg.AsclShieldHP,
+		Grabs:           cfg.Grabs,
 		WeakNodes:       nodes,
 		DeployableCells: depCells,
 		OpDefDebuff:     map[*operator]float64{},
@@ -209,11 +263,24 @@ func (act2MainBattleHook) OnEnemyInit(e *enemy) {
 			FlyRayRem:    10.0,
 		})
 	case strings.HasPrefix(id, "enemy_1566_mpascl"):
-		broken := cs.AsclShieldHP <= 0
+		shield := cs.AsclShieldHP
+		if shield <= 0 {
+			// Synthetic spawns can still carry ordered database and stage overrides.
+			ratio := 0.7 // enemy_database level 0
+			for _, src := range e.spec.RawSources {
+				var raw struct{ TalentBlackboard []BlackboardEntry }
+				if json.Unmarshal(src.Raw, &raw) == nil {
+					if v := bbNumber(raw.TalentBlackboard, "Shield.hp_ratio"); v != nil && *v > 0 {
+						ratio = *v
+					}
+				}
+			}
+			shield = e.spec.HP * ratio
+		}
 		setEnemyActState(e, act2MainID, &act2MainEnemyState{
 			Kind:         "mpascl",
-			ShieldHP:     cs.AsclShieldHP,
-			ShieldBroken: broken,
+			ShieldHP:     shield,
+			ShieldBroken: shield <= 0,
 		})
 	default:
 		setEnemyActState(e, act2MainID, &act2MainEnemyState{Kind: "normal"})

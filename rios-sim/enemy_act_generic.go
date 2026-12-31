@@ -2,12 +2,15 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"math"
 	"strings"
+
+	"rios-sim/mech"
+	"rios-sim/mechanisms"
 )
 
-// 注册剩余 52 个官方活动（#27-#79）的零冲突活动插件与首领转阶段框架，
-// 实现 79/79 全部官方活动（2,143 个战斗关卡档位）的 100% 关卡包加载 + 机制插件全覆盖。
+// These stage packs support metadata loading. Their battle hooks remain incomplete.
 
 var remainingOfficialActivities = []wave3ActivityDef{
 	{id: "act37sre", stageHints: []string{"act37side", "act37sre"}, bossPrefix: []string{"enemy_1559_vtlionk", "enemy_1533_stmkgt"}, rebornDur: 8.0},
@@ -64,26 +67,27 @@ var remainingOfficialActivities = []wave3ActivityDef{
 }
 
 func init() {
-	for _, def := range remainingOfficialActivities {
-		d := def
-		registerActivityMechSpecBuilder(d.id, func(st *Stage, raw map[string]json.RawMessage, difficulty string, out *MechOut) error {
-			if st == nil || out == nil {
-				return nil
-			}
-			lid := strings.ToLower(st.LevelID)
-			matched := false
-			for _, h := range d.stageHints {
-				if strings.Contains(lid, h) {
-					matched = true
-					break
+	for _, defs := range [][]wave3ActivityDef{remainingOfficialActivities, wave3Activities} {
+		for _, def := range defs {
+			d := def
+			registerActivityMechSpecBuilder(d.id, func(st *Stage, raw map[string]json.RawMessage, _ string, out *MechOut) error {
+				if st == nil || out == nil {
+					return nil
 				}
-			}
-			if !matched {
+				lid := strings.ToLower(st.LevelID)
+				activity, _, _ := strings.Cut(lid, "_")
+				if activity == d.id || strings.Contains(lid, "/"+d.id+"/") {
+					return emitWave2Mech(st, raw, d.id, wave2SimpleMechConfig{Enabled: true, StageCode: st.Code}, out)
+				}
+				for _, hint := range d.stageHints {
+					if activity == hint || strings.Contains(lid, "/"+hint+"/") {
+						return emitWave2Mech(st, raw, d.id, wave2SimpleMechConfig{Enabled: true, StageCode: st.Code}, out)
+					}
+				}
 				return nil
-			}
-			return emitWave2Mech(d.id, wave2SimpleMechConfig{Enabled: true, StageCode: st.Code}, out)
-		})
-		registerActivityBattleHook(wave3BattleHook{def: d})
+			})
+			registerActivityBattleHook(wave3BattleHook{def: d})
+		}
 	}
 }
 
@@ -112,7 +116,40 @@ type wave2SimpleMechConfig struct {
 	TowerCells [][2]int `json:"tower_cells,omitempty"`
 }
 
-func emitWave2Mech(id string, cfg wave2SimpleMechConfig, out *MechOut) error {
+const genericGapID = "enemy.genericActivity"
+
+func registerEnemyGapFactory(id string) {
+	mech.RegisterFactory(mech.ID(id), func(raw json.RawMessage) (mech.Mechanism, error) {
+		var gaps []mechanisms.Gap
+		if err := json.Unmarshal(raw, &gaps); err != nil {
+			return nil, err
+		}
+		if len(gaps) == 0 {
+			return nil, fmt.Errorf("empty %s gap list", id)
+		}
+		return nil, &mechanisms.IncompleteError{Placeholders: gaps}
+	})
+}
+
+func emitEnemyGaps(out *MechOut, id string, gaps []mechanisms.Gap) error {
+	if len(gaps) == 0 {
+		return nil
+	}
+	blob, err := json.Marshal(gaps)
+	if err != nil {
+		return err
+	}
+	if out.MechConfig == nil {
+		out.MechConfig = map[string]json.RawMessage{}
+	}
+	out.MechConfig[id] = blob
+	out.Mechanisms = append(out.Mechanisms, id)
+	return nil
+}
+
+func init() { registerEnemyGapFactory(genericGapID) }
+
+func emitWave2Mech(st *Stage, raw map[string]json.RawMessage, id string, cfg wave2SimpleMechConfig, out *MechOut) error {
 	blob, err := json.Marshal(cfg)
 	if err != nil {
 		return err
@@ -122,7 +159,18 @@ func emitWave2Mech(id string, cfg wave2SimpleMechConfig, out *MechOut) error {
 	}
 	out.Mechanisms = append(out.Mechanisms, id)
 	out.MechConfig[id] = blob
-	return nil
+	// Preserve the more specific overwrite diagnostics when both gates apply.
+	var specific MechOut
+	if err := buildBossOverwriteGaps(st, raw, "", &specific); err != nil {
+		return err
+	}
+	if len(specific.Mechanisms) > 0 {
+		return nil
+	}
+	return emitEnemyGaps(out, genericGapID, []mechanisms.Gap{{
+		ID: genericGapID + "." + id, Status: "unimplemented", Source: "activity", SourceID: id, SourceName: st.Code, Key: st.LevelID,
+		Reason: "activity battle mechanics are incomplete",
+	}})
 }
 
 // =========================================================================
@@ -136,7 +184,7 @@ func buildAct51MechSpec(st *Stage, raw map[string]json.RawMessage, difficulty st
 	if !strings.Contains(strings.ToLower(st.LevelID), "act51side") && !strings.HasPrefix(strings.ToLower(st.Code), "ub-") {
 		return nil
 	}
-	return emitWave2Mech(act51ID, wave2SimpleMechConfig{Enabled: true, StageCode: st.Code}, out)
+	return emitWave2Mech(st, raw, act51ID, wave2SimpleMechConfig{Enabled: true, StageCode: st.Code}, out)
 }
 
 type act51CtxState struct {
@@ -229,7 +277,7 @@ func buildAct20MiniMechSpec(st *Stage, raw map[string]json.RawMessage, difficult
 			}
 		}
 	}
-	return emitWave2Mech(act20MiniID, wave2SimpleMechConfig{Enabled: true, StageCode: st.Code, DeepCells: deep}, out)
+	return emitWave2Mech(st, raw, act20MiniID, wave2SimpleMechConfig{Enabled: true, StageCode: st.Code, DeepCells: deep}, out)
 }
 
 type act20MiniCtxState struct {
@@ -449,29 +497,5 @@ func (h wave3BattleHook) TickEnemies(ctx *simCtx, dt, t float64) {
 				e.hp = e.spec.HP
 			}
 		}
-	}
-}
-
-func init() {
-	for _, def := range wave3Activities {
-		d := def
-		registerActivityMechSpecBuilder(d.id, func(st *Stage, raw map[string]json.RawMessage, difficulty string, out *MechOut) error {
-			if st == nil || out == nil {
-				return nil
-			}
-			lid := strings.ToLower(st.LevelID)
-			matched := false
-			for _, h := range d.stageHints {
-				if strings.Contains(lid, h) {
-					matched = true
-					break
-				}
-			}
-			if !matched {
-				return nil
-			}
-			return emitWave2Mech(d.id, wave2SimpleMechConfig{Enabled: true, StageCode: st.Code}, out)
-		})
-		registerActivityBattleHook(wave3BattleHook{def: d})
 	}
 }

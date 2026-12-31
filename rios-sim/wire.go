@@ -633,6 +633,20 @@ type RebornSummonSpec struct {
 // 「按 id 再查一次」就等于在 Go 侧重写一遍 `_build_enemy`，而它里面有关卡乘区、
 // 难度档位、召唤体默认档这些东西——多一处就会漂。
 type SpawnSpec struct {
+	DeathToken         string  `json:"death_token,omitempty"`
+	DeathCnt           int     `json:"death_cnt,omitempty"`
+	AuraHitRatio       float64 `json:"aura_hit_ratio,omitempty"`
+	AuraHitRadius      float64 `json:"aura_hit_radius,omitempty"`
+	SpeedupMove        float64 `json:"speedup_move,omitempty"`
+	SpeedupDuration    float64 `json:"speedup_duration,omitempty"`
+	SpeedupCooldown    float64 `json:"speedup_cooldown,omitempty"`
+	Pm2CleanRes        float64 `json:"pm2_clean_res,omitempty"`
+	Pm2PollutThreshold float64 `json:"pm2_pollut_threshold,omitempty"`
+	AwakeValueEff      float64 `json:"awake_value_eff,omitempty"`
+	SkillAtkTargets    int     `json:"skill_atk_targets,omitempty"`
+	ShieldHPRatio      float64 `json:"shield_hp_ratio,omitempty"`
+	RebornPrefix       string  `json:"reborn_prefix,omitempty"`
+
 	BranchPhase  int                    `json:"branch_phase,omitempty"`
 	BossBranches map[string][]SpawnSpec `json:"boss_branches,omitempty"`
 	BossWave     int                    `json:"boss_wave,omitempty"`

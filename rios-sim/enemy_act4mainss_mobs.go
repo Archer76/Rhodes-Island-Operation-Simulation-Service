@@ -1,9 +1,12 @@
 package main
 
 import (
+	"encoding/json"
 	"math"
 	"sort"
 	"strings"
+
+	"rios-sim/mechanisms"
 )
 
 // enemy_act4mainss_mobs.go 实现主线第十七章「相变临界」(act4mainss) 其余 16 名特有敌人（8 对）
@@ -148,7 +151,38 @@ const (
 	act4MainMuradPollutCadence    = 3.0
 )
 
+const muradAttackGapID = "enemy.muradNextAttack"
+
+func buildMuradAttackGaps(st *Stage, raw map[string]json.RawMessage, _ string, out *MechOut) error {
+	if st == nil || out == nil || len(raw["enemyDbRefs"]) == 0 {
+		return nil
+	}
+	var refs []struct {
+		ID    string `json:"id"`
+		Level int    `json:"level"`
+	}
+	if err := json.Unmarshal(raw["enemyDbRefs"], &refs); err != nil {
+		return err
+	}
+	var gaps []mechanisms.Gap
+	for _, r := range refs {
+		var reason string
+		switch r.ID {
+		case "enemy_10207_mubrut", "enemy_10207_mubrut_2":
+			reason = "leak exposure triggers a three-hit next attack"
+		case "enemy_10202_mubow", "enemy_10202_mubow_2":
+			reason = "leak exposure converts the next attack to Arts"
+		default:
+			continue
+		}
+		gaps = append(gaps, mechanisms.Gap{ID: muradAttackGapID + "." + r.ID, Status: "unimplemented", Source: "enemyDbRefs", SourceID: r.ID, SourceName: st.Code, Level: r.Level, Key: "next_attack", Reason: reason})
+	}
+	return emitEnemyGaps(out, muradAttackGapID, gaps)
+}
+
 func init() {
+	registerEnemyGapFactory(muradAttackGapID)
+	registerActivityMechSpecBuilder(muradAttackGapID, buildMuradAttackGaps)
 	registerActivityBattleHook(act4MainMobsBattleHook{})
 }
 

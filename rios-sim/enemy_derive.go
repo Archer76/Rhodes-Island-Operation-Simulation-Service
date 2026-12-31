@@ -12,13 +12,6 @@ package main
 // （`rescale_talent_blackboard`，`:691-711`）——所以它是「黑板的一个纯函数」，
 // 与属性层分开摆。
 //
-// ## 本轮**仍未**移植的
-//
-// `mech_fields()`（`enemy.py:276-424`）那一族——`Passive.` / `DeathPassive.` /
-// `AuraHit.` / `SpeedUp.` / `Passive_Hit.` / `PassiveM2.` / `CheckAwake.`
-// 七个前缀派生的 `aura_hit_*` / `passive_*` / `death_*` / `speedup_*` /
-// `phit_*` / `awake_*`。对拍工具会继续把它们按名字列出来。
-
 import (
 	"math"
 	"strings"
@@ -51,7 +44,7 @@ func AffinityOf(bb map[string]any, prefix string) map[string]int {
 
 // rebornSpec 是 `_REBORN_SPECS` 的一项（`enemy.py:71-74`）。
 //
-// ⚠ 两套拼法在真实数据里并存，且**只收在 gamedata 里逐条核过的**：
+// stone.duration 标记石像期，石像的额外防御与法抗由 Victoria 钩子读取。
 // 写死成单个键会漏掉整整一类敌人（瘴 / 鄙瘴 / 「祟」用的是 `Reborning.`）。
 type rebornSpec struct {
 	prefix   string
@@ -62,6 +55,7 @@ type rebornSpec struct {
 var rebornSpecs = []rebornSpec{
 	{"Reborn.", "Reborn.reborn_duration", "Reborn.max_hp_ratio"},
 	{"Reborning.", "Reborning.duration", ""},
+	{"stone.", "stone.duration", ""},
 }
 
 // RebornFields 是重生与充能那一组字段（`enemy.py:77-118`）。

@@ -79,7 +79,7 @@ func TestAct2MainPrtsTimeoutAndMpascl11Pct(t *testing.T) {
 	}
 
 	// 2. mpascl 破盾后每次受击 11% 最大生命（10 次命中即死，即便干员 ATK 极低）
-	cfgAscl, _ := json.Marshal(act2MainMechConfig{Enabled: true, AsclShieldHP: 0})
+	cfgAscl, _ := json.Marshal(act2MainMechConfig{Enabled: true, AsclShieldHP: 50})
 	specAscl := &Spec{
 		Stage: "main_15-test-ascl", FPS: 30, MaxTime: 15.0, Life: 3,
 		CostInit: 99, CostMax: 99, CostTime: 1, SpeedScale: 1,
@@ -103,7 +103,7 @@ func TestAct2MainPrtsTimeoutAndMpascl11Pct(t *testing.T) {
 		t.Fatalf("runSimContext(ascl): %v", err)
 	}
 	if !vA.Won || vA.Kills < 1 {
-		t.Fatalf("expected mpascl to take 11%% maxHP per hit and die in 10 hits, won=%v kills=%d dmg=%.1f", vA.Won, vA.Kills, vA.DamageDealt)
+		t.Fatalf("expected mpascl to take 11%% maxHP per hit and die in 10 hits after one shield-breaking hit, won=%v kills=%d dmg=%.1f", vA.Won, vA.Kills, vA.DamageDealt)
 	}
 }
 

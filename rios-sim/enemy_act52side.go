@@ -25,6 +25,8 @@ type act52BeamSource struct {
 }
 
 type act52MechConfig struct {
+	SynthRoutes  [][][2]int        `json:"synth_routes,omitempty"`
+	Matrix       *SpawnSpec        `json:"matrix,omitempty"`
 	Enabled      bool              `json:"enabled"`
 	MapW         int               `json:"map_w"`
 	MapH         int               `json:"map_h"`
@@ -34,6 +36,25 @@ type act52MechConfig struct {
 	KlljsCDMul   float64           `json:"klljs_cd_mul,omitempty"`
 	StackAddEX6  int               `json:"stack_add_ex6,omitempty"`
 	BossLevel    int               `json:"boss_level,omitempty"` // 0=YW-8, 1=EX-8, 2=EX-8 4*
+}
+
+// A synthesizer may be on a wall. Prefer the nearest walkable tile,
+// breaking ties in map order, then use the stage's automatic ground route.
+func act52SynthRoute(st *Stage, cell [2]int) [][2]int {
+	best := math.Inf(1)
+	var start [2]int
+	for y, row := range st.Map.Tiles {
+		for x := range row {
+			if d := math.Hypot(float64(x-cell[0]), float64(y-cell[1])); d < best && st.Map.Walkable(x, y) {
+				start = [2]int{x, y}
+				best = d
+			}
+		}
+	}
+	if math.IsInf(best, 1) {
+		return nil
+	}
+	return st.PathFrom(start)
 }
 
 func buildAct52MechSpec(st *Stage, raw map[string]json.RawMessage, difficulty string, out *MechOut) error {
@@ -81,7 +102,23 @@ func buildAct52MechSpec(st *Stage, raw map[string]json.RawMessage, difficulty st
 				})
 			case "trap_331_spksum":
 				cfg.Synthesizers = append(cfg.Synthesizers, cell)
+				cfg.SynthRoutes = append(cfg.SynthRoutes, act52SynthRoute(st, cell))
 			}
+		}
+	}
+	if len(cfg.Synthesizers) > 0 {
+		lib, err := LoadEnemyLibrary()
+		if err != nil {
+			return err
+		}
+		es, err := StatsForSpawn(lib, st, "enemy_10212_klhz", 0)
+		if err != nil {
+			return err
+		}
+		es = ApplyAttrMuls(es, ParseRuneMuls(st.Runes, difficulty))
+		v := viewOf(es, es.EnemyID, es.Level, nil, nil, lib, false)
+		if err := json.Unmarshal(mustJSON(unitSpecOf(v, 0, nil)), &cfg.Matrix); err != nil {
+			return err
 		}
 	}
 	for _, r := range st.Runes {
@@ -155,11 +192,14 @@ type act52BurnZone struct {
 }
 
 type act52SynthState struct {
-	Cell [2]int
-	SP   float64
+	Route [][2]int
+	Cell  [2]int
+	SP    float64
 }
 
 type act52CtxState struct {
+	Matrix       *SpawnSpec
+	SynthRNG     *probRNG
 	Enabled      bool
 	MapW, MapH   int
 	AlchemyCells map[[2]int]bool
@@ -361,10 +401,15 @@ func (act52BattleHook) OnBattleStart(ctx *simCtx, spec *Spec) {
 		ac[c] = true
 	}
 	synths := make([]*act52SynthState, 0, len(cfg.Synthesizers))
-	for _, sc := range cfg.Synthesizers {
-		synths = append(synths, &act52SynthState{Cell: sc, SP: 0})
+	for i, sc := range cfg.Synthesizers {
+		synth := &act52SynthState{Cell: sc}
+		if i < len(cfg.SynthRoutes) {
+			synth.Route = cfg.SynthRoutes[i]
+		}
+		synths = append(synths, synth)
 	}
 	cs := &act52CtxState{
+		Matrix:       cfg.Matrix,
 		Enabled:      true,
 		MapW:         cfg.MapW,
 		MapH:         cfg.MapH,
@@ -616,6 +661,45 @@ func (act52BattleHook) OnDeviceSkillUse(ctx *simCtx, cell [2]int, t float64) boo
 		if s.SP >= 5.0 && ctx.cost != nil && *ctx.cost >= 12.0 {
 			s.SP = 0
 			*ctx.cost -= 12.0
+			// sktok_spksum_1: cnt=3, enemy_key=enemy_10212_klhz.
+			for i := 0; i < 3; i++ {
+				sp := SpawnSpec{EnemyID: "enemy_10212_klhz", Name: "塑能基质", HP: 3000, ATK: 300, DEF: 300, RES: 50, Interval: 1.8, DamageType: "PHYSICAL"}
+				if cs.Matrix != nil {
+					sp = *cs.Matrix
+				}
+				sp.Time = t
+				pos := [2]float64{float64(cell[0]), float64(cell[1])}
+				if len(s.Route) > 1 {
+					if cs.SynthRNG == nil {
+						seed := defaultProbRNGSeed
+						for _, op := range ctx.spec.Operators {
+							if op.RNGSeed != 0 {
+								seed = op.RNGSeed
+								break
+							}
+						}
+						cs.SynthRNG = newProbRNG(seed)
+					}
+					points := make([][2]float64, len(s.Route))
+					for j, c := range s.Route {
+						points[j] = [2]float64{float64(c[0]), float64(c[1])}
+					}
+					for k := range points[0] {
+						points[0][k] += 0.6 * (cs.SynthRNG.float() - 0.5)
+					}
+					pos = points[0]
+					sp.Legs = []LegSpec{{Kind: "walk", Points: points, Length: legLength(points)}}
+				} else {
+					// Coordinate-only fixtures do not carry a map or a protection point.
+					sp.MoveSpeed = 0
+					sp.NotCountInTotal = true
+					sp.LifeCost = 0
+					sp.Legs = []LegSpec{{Kind: "static", Points: [][2]float64{pos}}}
+				}
+				e := newEnemy(sp, ctx.nextEnemyIndex, pos, ctx)
+				ctx.nextEnemyIndex++
+				*ctx.enemies = append(*ctx.enemies, e)
+			}
 			if ctx.verdict != nil {
 				ctx.verdict.Events = append(ctx.verdict.Events, Event{
 					T: t, Kind: "act52_spksum_activate", Who: "基质合成台",

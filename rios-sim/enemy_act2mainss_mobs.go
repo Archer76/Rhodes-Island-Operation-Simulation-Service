@@ -151,6 +151,7 @@ func isAct2MainMobTarget(id string) bool {
 
 // act2MainGrabOrder 表示侵入式调用 (enemy_10072_mpprhd) 的一次抓取-部署指令。
 type act2MainGrabOrder struct {
+	passenger  *enemy
 	TargetCell [2]int
 	HighGround bool
 	IsWeakNode bool
@@ -549,7 +550,18 @@ func (act2MainMobsBattleHook) OnBattleStart(ctx *simCtx, spec *Spec) {
 }
 
 func (act2MainMobsBattleHook) OnEnemyInit(e *enemy) {
-	if e == nil || e.sim == nil || !isAct2MainMobTarget(e.spec.EnemyID) {
+	if e == nil || e.sim == nil {
+		return
+	}
+	// Keep the scheduled unit and its index. While carried it cannot move,
+	// attack or be selected. GrabEnd resumes its original route exactly once.
+	if main, ok := getCtxActState[act2MainCtxState](e.sim, act2MainID); ok && main != nil {
+		if target, found := main.Grabs[e.index]; found && target.EnemyID == e.spec.EnemyID {
+			e.offMap, e.routePaused = true, true
+			QueueAct2MainMpprhdGrab(e.sim, act2MainGrabOrder{TargetCell: target.Cell, HighGround: target.HighGround, IsWeakNode: target.EnemyID == "enemy_10082_mpweak", Spawn: e.spec, passenger: e})
+		}
+	}
+	if !isAct2MainMobTarget(e.spec.EnemyID) {
 		return
 	}
 	cs := ensureAct2MainMobsCtx(e.sim)
@@ -962,6 +974,9 @@ func (act2MainMobsBattleHook) TickEnemies(ctx *simCtx, dt, t float64) {
 				st.ActiveGrab = &ord
 				st.GrabCount++
 				st.LastSkillUsed = act2MainSkillGrabBegin
+				if ctx.verdict != nil {
+					ctx.verdict.Events = append(ctx.verdict.Events, Event{T: t, Kind: "mpprhd_grab", Who: ord.Spawn.EnemyID})
+				}
 			}
 			if st.ActiveGrab != nil {
 				tx, ty := float64(st.ActiveGrab.TargetCell[0]), float64(st.ActiveGrab.TargetCell[1])
@@ -969,7 +984,20 @@ func (act2MainMobsBattleHook) TickEnemies(ctx *simCtx, dt, t float64) {
 					ord := *st.ActiveGrab
 					st.ActiveGrab = nil
 					// GrabEnd: 若目标格被占据且待部署敌人非飞行单位 -> 部署失败并 Angry
-					if !ord.Spawn.IsFlying && act2MainMobCellOccupied(ctx, ord.TargetCell) {
+					failed := !ord.Spawn.IsFlying && act2MainMobCellOccupied(ctx, ord.TargetCell)
+					if p := ord.passenger; p != nil && (failed || ord.IsWeakNode) {
+						p.hp = 0
+						p.costAwarded = true
+						p.routePaused = false
+					}
+					if ctx.verdict != nil {
+						kind := "mpprhd_drop"
+						if failed {
+							kind = "mpprhd_angry"
+						}
+						ctx.verdict.Events = append(ctx.verdict.Events, Event{T: t, Kind: kind, Who: ord.Spawn.EnemyID})
+					}
+					if failed {
 						st.AngryCount++
 						st.AngryRem = 1.0
 						st.LastSkillUsed = act2MainSkillAngry
@@ -996,13 +1024,19 @@ func (act2MainMobsBattleHook) TickEnemies(ctx *simCtx, dt, t float64) {
 							sp.Weight = 0
 							sp.MoveSpeed = 0
 						}
-						if len(sp.Legs) == 0 {
-							sp.Legs = []LegSpec{{Kind: "walk", Points: [][2]float64{pos, pos}, Length: 0}}
+						if len(sp.Legs) == 0 || sp.MoveSpeed == 0 {
+							sp.MoveSpeed = 0
+							sp.Legs = []LegSpec{{Kind: "static", Points: [][2]float64{pos}}}
 						}
-						idx := ctx.nextEnemyIndex
-						ctx.nextEnemyIndex++
-						ne := newEnemy(sp, idx, pos, ctx)
-						*ctx.enemies = append(*ctx.enemies, ne)
+						if p := ord.passenger; p != nil {
+							p.position = pos
+							p.offMap, p.routePaused = false, false
+							p.spec.TauntLevel, p.spec.Weight, p.spec.MoveSpeed, p.spec.Legs = sp.TauntLevel, sp.Weight, sp.MoveSpeed, sp.Legs
+						} else {
+							ne := newEnemy(sp, ctx.nextEnemyIndex, pos, ctx)
+							ctx.nextEnemyIndex++
+							*ctx.enemies = append(*ctx.enemies, ne)
+						}
 						st.DeployCount++
 						st.LastSkillUsed = act2MainSkillGrabEnd
 					}
