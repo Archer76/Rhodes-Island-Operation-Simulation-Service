@@ -1275,6 +1275,18 @@ type farmlandMech struct {
 	checkedSkills map[int]bool
 }
 
+// Farmland returns the live field for this battle, or nil when inactive.
+func (s *Set) Farmland() *Farmland {
+	if s != nil {
+		for _, m := range s.all {
+			if f, ok := m.(*farmlandMech); ok {
+				return f.field
+			}
+		}
+	}
+	return nil
+}
+
 func newFarmlandMech(cfg json.RawMessage) (Mechanism, error) {
 	if len(cfg) == 0 {
 		return nil, fmt.Errorf("没收到田地规格（点名了 %s，规格里却没有它的参数）",

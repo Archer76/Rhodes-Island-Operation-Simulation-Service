@@ -32,7 +32,6 @@ import (
 	"fmt"
 	"maps"
 	"math"
-	"reflect"
 	"slices"
 	"sort"
 	"strconv"
@@ -1630,7 +1629,7 @@ func runSimContext(cancelCtx context.Context, spec *Spec) (*Verdict, error) {
 		//: 召唤物的下标发号从**出怪表之后**开始。见 `simCtx.nextEnemyIndex`。
 		nextEnemyIndex: len(spec.Spawns)}
 	if raw := spec.MechConfig[string(mech.FarmlandID)]; len(raw) > 0 {
-		ctx.farmland = battleFarmland(mechanisms)
+		ctx.farmland = mechanisms.Farmland()
 		if ctx.farmland == nil {
 			return nil, missingFarmlandAccess()
 		}
@@ -2886,7 +2885,7 @@ func runSimContext(cancelCtx context.Context, spec *Spec) (*Verdict, error) {
 			won = false
 			break
 		}
-		if cursor >= len(spec.Spawns) && len(ctx.pendingBranch) == 0 && !anyActive(enemies) {
+		if cursor >= len(spec.Spawns) && !anyActive(enemies) && !ctx.hasPendingSpawns() {
 			won = true
 			break
 		}
@@ -6396,6 +6395,18 @@ func extractEnemyRouteCells(e *enemy) [][2]int {
 	return cells
 }
 
+func (c *simCtx) hasPendingSpawns() bool {
+	if len(c.pendingBranch) > 0 {
+		return true
+	}
+	// The last enemy can die a full second before its reborn unit appears.
+	if ch, ok := getCtxActState[victoriaCh10CtxState](c, victoriaCh10ID); ok && ch != nil && len(ch.PendingSpawns) > 0 {
+		return true
+	}
+	ch, ok := getCtxActState[victoriaCh13CtxState](c, victoriaCh13ID)
+	return ok && ch != nil && len(ch.PendingSpawns) > 0
+}
+
 // anyActive：场上还有"活着的、没漏的、清得掉的"敌人吗（run 1907-1912）。
 func anyActive(enemies []*enemy) bool {
 	for _, e := range enemies {
@@ -6437,6 +6448,14 @@ func (e *enemy) cannotClear() bool {
 	}
 	if !e.invincible {
 		return false
+	}
+	// A stationary flamethrower is invincible only until the explosion tick.
+	if isVictoriaDuspfr(e.spec.EnemyID) {
+		if ch, ok := getCtxActState[victoriaCh09CtxState](e.sim, victoriaCh09ID); ok && ch != nil {
+			if st := ch.Enemies[e]; st != nil && st.DeadBoomActive {
+				return false
+			}
+		}
 	}
 	for _, leg := range e.spec.Legs {
 		if leg.Kind != "static" {
@@ -7719,33 +7738,6 @@ func (c *simCtx) hasValve(cell [2]int) bool {
 		}
 	}
 	return false
-}
-
-// mech.Set currently exposes snapshots but no accessor for the live field.
-// Resolve the exact *mech.Farmland once per battle. No offsets or struct
-// layout casts: fail closed if the registry or pointer type changes.
-// Replace this bridge with Set.Farmland when the mech API exposes it.
-func battleFarmland(set *mech.Set) *mech.Farmland {
-	if set == nil {
-		return nil
-	}
-	idx := slices.Index(set.IDs(), mech.FarmlandID)
-	if idx < 0 {
-		return nil
-	}
-	all := reflect.ValueOf(set).Elem().FieldByName("all")
-	if all.Kind() != reflect.Slice || idx >= all.Len() || all.Index(idx).Kind() != reflect.Interface {
-		return nil
-	}
-	owner := all.Index(idx).Elem()
-	if owner.Kind() != reflect.Pointer || owner.Elem().Kind() != reflect.Struct {
-		return nil
-	}
-	field := owner.Elem().FieldByName("field")
-	if !field.IsValid() || field.Type() != reflect.TypeFor[*mech.Farmland]() {
-		return nil
-	}
-	return (*mech.Farmland)(field.UnsafePointer())
 }
 
 func missingFarmlandAccess() error {
