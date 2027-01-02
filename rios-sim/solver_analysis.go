@@ -189,6 +189,33 @@ func resolvedRanges(c CandidateRow, roster *core.RosterRead) loadoutRanges {
 	}
 	return r
 }
+
+// An enemy-priority projectile is useful even when no ally needs healing.
+// A reference to damage alone may just describe mitigation or reflection.
+func enemyPriorityMedic(c CandidateRow, roster *core.RosterRead) bool {
+	if c.Skill <= 0 {
+		return false
+	}
+	e := rosterForCandidate(c, roster)
+	id, _, err := selectedSkillID(e.CharID, c.Skill)
+	if err != nil {
+		return false
+	}
+	lv := c.SkillLevel
+	if lv == 0 {
+		lv, _, err = core.ResolveSkillTraining(core.DeployOrder{Operator: c.Operator, Skill: c.Skill}, &e, id)
+		if err != nil {
+			return false
+		}
+	}
+	sk, err := SkillMetaFor(id, lv)
+	if err != nil {
+		return false
+	}
+	scale, _ := toFloat(sk.Blackboard["attack@atk_scale"])
+	return scale > 0 && strings.Contains(sk.Description, "优先选择敌人")
+}
+
 func solverSkillCells(c CandidateRow, roster *core.RosterRead) []Cell {
 	return resolvedRanges(c, roster).active
 }
@@ -372,6 +399,11 @@ type VulnerabilityWindow struct {
 	Close      *float64 `json:"close,omitempty"`
 }
 
+type bossVisit struct {
+	at   float64
+	cell [2]int
+}
+
 func closeWindow(e *enemy, t float64, v *Verdict) {
 	if e.openWindow != 0 {
 		v.VulnerabilityWindows[e.openWindow-1].Close = &t
@@ -393,6 +425,12 @@ func observeWindow(e *enemy, t float64, v *Verdict) {
 		// Retain the existing wire projection for time-only clients.
 		if len(v.VulnerableAt) == 0 || v.VulnerableAt[len(v.VulnerableAt)-1] != t {
 			v.VulnerableAt = append(v.VulnerableAt, t)
+		}
+	}
+	if b := v.bossTargets[e.index]; b != nil && b.conditionalRebirth && !protected {
+		cell := cellOf(e.position)
+		if n := len(b.track); n == 0 || e.protected || b.track[n-1].cell != cell {
+			b.track = append(b.track, bossVisit{t, cell})
 		}
 	}
 	e.protected = protected
@@ -1679,14 +1717,15 @@ func buildAllyCoveragePool(
 
 // leakEnemyRoute 记录单次出怪的真实路径格、到达时间与客观威胁度，供漏怪反查与高威胁拦截使用。
 type leakEnemyRoute struct {
-	enemyName  string
-	enemyID    string
-	route      int
-	isFlying   bool
-	spawnTime  float64
-	arriveTime float64
-	threat     float64
-	cellDwell  map[[2]int]float64
+	goal, approach [2]int
+	enemyName      string
+	enemyID        string
+	route          int
+	isFlying       bool
+	spawnTime      float64
+	arriveTime     float64
+	threat         float64
+	cellDwell      map[[2]int]float64
 }
 
 // opLeakCoverEntry 记录一名干员在某合法部署格×朝向上的真实攻击/技能覆盖格集合。
@@ -1964,6 +2003,9 @@ func buildLeakRouteIndex(
 			threat:     tc.threat,
 			cellDwell:  cd,
 		}
+		if n := len(arr.Visits); n >= 2 {
+			rec.goal, rec.approach = arr.Visits[n-1].Cell, arr.Visits[n-2].Cell
+		}
 		if rec.enemyName != "" {
 			idx.byName[rec.enemyName] = append(idx.byName[rec.enemyName], rec)
 			if rec.threat > idx.threatByName[rec.enemyName] {
@@ -2014,10 +2056,6 @@ func buildLeakRouteIndex(
 		if !ok {
 			continue
 		}
-		// 纯医疗不用于漏怪路径输出拦截（医疗保活走 allyCoveragePool）
-		if meta.Profession == "MEDIC" {
-			continue
-		}
 		melee, err := isMeleeChar(cid)
 		if err != nil {
 			continue
@@ -2033,8 +2071,16 @@ func buildLeakRouteIndex(
 		isVan := meta.Profession == "PIONEER"
 
 		for _, loadout := range q.loadouts[name] {
+			medic := meta.Profession == "MEDIC"
+			if medic && !enemyPriorityMedic(loadout, roster) {
+				continue
+			}
 			ranges := resolvedRanges(loadout, roster)
 			air := airEligibility(entry, loadout.Skill)
+			if medic {
+				// Normal attacks heal allies. Only count the offensive skill's range.
+				ranges.basic = nil
+			}
 			for _, sp := range spotList {
 				for _, dir := range dirs {
 					c := loadout
@@ -2046,7 +2092,7 @@ func buildLeakRouteIndex(
 					for _, p := range c.Cells {
 						cover[p] = true
 					}
-					idx.entries = append(idx.entries, opLeakCoverEntry{cand: c, coverSet: cover, isMelee: melee, isVanguard: isVan, deployCost: deployCost, air: air})
+					idx.entries = append(idx.entries, opLeakCoverEntry{cand: c, coverSet: cover, isMelee: melee, isMedic: medic, isVanguard: isVan, deployCost: deployCost, air: air})
 				}
 			}
 		}

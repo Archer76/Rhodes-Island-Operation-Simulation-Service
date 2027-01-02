@@ -227,6 +227,7 @@ type SolveOut struct {
 // 在余命超时残局（TimedOut && Life > 0）中，优先比较剩余残兵数（越少越接近清场 3★），
 // 避免无限刷新召唤物导致的高击杀数掩盖真实清场进度。
 type rankKey struct {
+	defense                    float64
 	negDeaths                  int
 	escort                     escortProgress
 	stars                      int
@@ -249,6 +250,9 @@ func (a rankKey) better(b rankKey) bool {
 	}
 	// A single expensive leak can cost more life than two cheap leaks.
 	// Group failures first, then retain the usual life and loss ordering.
+	if a.defense != b.defense {
+		return a.defense > b.defense
+	}
 	if a.multipleLeaks != b.multipleLeaks {
 		return !a.multipleLeaks
 	}
@@ -470,7 +474,19 @@ func rankOf(v *Verdict) rankKey {
 			}
 		}
 	}
-	return rankKey{
+	// Before a linked encounter reaches its final windows, favor holding
+	// longer over an early fatal boss leak counted as just one enemy.
+	var defense float64
+	for _, b := range v.bossTargets {
+		if b != nil && b.conditionalRebirth && len(v.CivilianLosses) == 0 {
+			defense, _ = firstLeakInfo(v)
+			if v.Leaks == 0 || v.Elapsed >= 300 && v.Leaks <= 1 {
+				defense = math.MaxFloat64
+			}
+			break
+		}
+	}
+	return rankKey{defense: defense,
 		linkedSafe: linkedSafe, linkedProgress: linkedProgress,
 		negDeaths:            -v.OperatorDeaths,
 		escort:               barrageProgress(v),
@@ -1012,9 +1028,10 @@ func solveSinglePass(level, path string, q SolveQuery, started time.Time, notify
 	inputs.roster = roster
 
 	// 关卡感知干员匹配与开局形态裁定（空名单或显式 auto_match=true 时自动选人；同时裁定 OpenerPolicy）
+	linkedBoss := false
 	openerPolicy := OpenerPolicy(strings.TrimSpace(q.OpenerPolicy))
 	if roster != nil && (q.AutoMatch || len(q.Operators) == 0) {
-		if matched, merr := MatchSquadForStage(st, inputs, roster, SquadMatchQuery{
+		matchQuery := SquadMatchQuery{
 			skills:        q.Skills,
 			directDefense: q.directDefense,
 			baseline:      !q.weighted,
@@ -1022,7 +1039,21 @@ func solveSinglePass(level, path string, q SolveQuery, started time.Time, notify
 			MaxSquad:      q.MaxSquad,
 			SpeedScale:    q.SpeedScale,
 			Support:       q.Support,
-		}); merr == nil && len(matched.Operators) > 0 {
+		}
+		matched, merr := MatchSquadForStage(st, inputs, roster, matchQuery)
+		if merr == nil && !q.weighted && q.MaxWallSec == 0 && q.MaxOps >= 8 && preferFlightMatch(matched) && stageHasSplitFlights(st, inputs, q.SpeedScale) {
+			matchQuery.baseline = false
+			if weighted, err := MatchSquadForStage(st, inputs, roster, matchQuery); err == nil && len(weighted.Operators) > 0 {
+				matched = weighted
+				q.weighted = true
+				inputs.weighted = true
+				out.Params["weighted"] = true
+			}
+		}
+		if merr == nil && len(matched.Operators) > 0 {
+			for _, boss := range matched.Profile.BossProfiles {
+				linkedBoss = linkedBoss || boss.HasLinkedRebirth
+			}
 			q.Operators = matched.Operators
 			q.supported = matched.supported
 			if openerPolicy == OpenerAuto {
@@ -1111,6 +1142,7 @@ func solveSinglePass(level, path string, q SolveQuery, started time.Time, notify
 
 	var stats SolveStats
 	var beamStates []scoredState
+	var flights [][]CandidateRow
 	var overall *scoredState
 	slowStage := false
 	beamWallBudget, lnsWallBudget := solveWallBudgets(q)
@@ -1123,7 +1155,20 @@ func solveSinglePass(level, path string, q SolveQuery, started time.Time, notify
 		}
 		layerStarted := time.Now()
 		stats.Depths++
-		states, tried := expandDepthStatesV5(beamStates, baseCands, fallbackCands, roles, altSkills, allyPool, leakIdx)
+		expand := func(seeds []scoredState) ([][]CandidateRow, int) {
+			return expandDepthStatesV5(seeds, baseCands, fallbackCands, roles, altSkills, allyPool, leakIdx)
+		}
+		var states [][]CandidateRow
+		var tried int
+		if linkedBoss && len(beamStates) > 1 {
+			states, tried = expandBalancedBeam(beamStates, expand, 128)
+		} else {
+			states, tried = expand(beamStates)
+		}
+		if depth == 3 && len(flights) > 0 {
+			states = append(slices.Clone(flights), states...)
+			tried += len(flights)
+		}
 		if slowStage && len(states) > 48 {
 			states = states[:48]
 		} else if depth >= 2 && len(states) > 128 {
@@ -1212,7 +1257,14 @@ func solveSinglePass(level, path string, q SolveQuery, started time.Time, notify
 				break
 			}
 		}
-		uniq = selectDiverseBeamV5WithOpener(uniq, beam, roles, leakIdx, openerPolicy)
+		if depth == 1 && linkedBoss && q.weighted && openerPolicy == OpenerDoubleVanguard {
+			flights = flightOpeners(uniq, leakIdx, roles)
+		}
+		if len(flights) > 0 && depth >= 3 {
+			uniq = flightBeam(uniq, beam)
+		} else {
+			uniq = selectDiverseBeamV5WithOpener(uniq, beam, roles, leakIdx, openerPolicy)
+		}
 		beamStates = uniq
 		snap.Kept = len(uniq)
 		best := uniq[0]
@@ -1289,7 +1341,7 @@ func solveSinglePass(level, path string, q SolveQuery, started time.Time, notify
 				effectiveLNSBudget = 90 * time.Second
 			}
 		}
-		emit("refining", "静态挂机未达三星，尝试 v5 递增 LNS（顺序重排/1-opt/手动技能轴/撤退再部署）...")
+		emit("refining", "初始方案未达三星，正在通过大邻域搜索调整部署顺序、位置、技能时机和再部署。")
 		if refined, extraEvals, label := refineWithV5LNSWithBudget(
 			searchCtx, st, seeds, baseCands, fallbackCands, roles, altSkills, allyPool, leakIdx, respawnByOp, roster, minOps, maxOps, effectiveLNSBudget,
 			func(ctx context.Context, p core.PlayPlan) (*core.PlayPlan, *Verdict, string, error) {
@@ -1325,7 +1377,7 @@ func solveSinglePass(level, path string, q SolveQuery, started time.Time, notify
 	}
 	// Preserve explicit wall budgets and manual searches. Run this only on
 	// the final plan, so tactic reconstruction cannot undo a moved return.
-	if _, matched := out.Params["matched_squad"]; matched && q.MaxWallSec == 0 && overall != nil && (overall.v.Leaks == 1 || len(overall.v.CivilianLosses) > 0) {
+	if _, matched := out.Params["matched_squad"]; matched && q.MaxWallSec == 0 && overall != nil && (len(flights) > 0 && overall.v.Leaks > 0 || overall.v.Leaks == 1 || len(overall.v.CivilianLosses) > 0 || (overall.key.linkedSafe > 0 && !overall.v.Won)) {
 		eval := func(p core.PlayPlan) postEvaluation {
 			if n := len(planState(p, nil)); n < minOps || n > maxOps {
 				return postEvaluation{skipped: true}
@@ -1334,9 +1386,25 @@ func solveSinglePass(level, path string, q SolveQuery, started time.Time, notify
 			return postEvaluation{v: v, why: why, err: err}
 		}
 		p, v := overall.plan, overall.v
+		view := SearchView{
+			Stage: st, BaseCands: baseCands, Roles: roles, RespawnByOp: respawnByOp, AllyPool: allyPool, Roster: roster, MaxOps: maxOps, Support: q.Support,
+		}
+		if len(flights) > 0 && v.Leaks > 0 {
+			p, v = repairFlightReturns(p, v, leakIdx, view, &stats, eval)
+		}
 		if v.Leaks == 1 {
-			p, v, _ = refineSingleLeak(p, v, st.Map.MeleeSpots(), roles, st.Options.CharacterLimit, minOps, &stats, eval)
-		} else if v.Leaks == 0 {
+			p, v, _ = refineSingleLeak(p, v, leakIdx, st.Map.MeleeSpots(), roles, st.Options.CharacterLimit, minOps, &stats, eval)
+			if plans := sealInterceptions(p, v, view, q); len(plans) > 0 {
+				seen := map[string]bool{}
+				p, v = bestPostPlan(p, v, plans, seen, &stats, eval)
+				if rankOf(v).linkedSafe > 0 {
+					p, v = bestPostPlan(p, v, primaryOpeningMoves(p, v, leakIdx), seen, &stats, eval)
+				}
+			}
+		}
+		if v.Leaks == 0 && rankOf(v).linkedSafe > 0 && !v.Won {
+			p, v = repairLinkedReturns(p, v, leakIdx, view, &stats, eval)
+		} else if v.Leaks == 0 && len(v.CivilianLosses) > 0 {
 			p, v, _ = barrageEscortStrategy{}.RefineWindow(st, p, v, roles, respawnByOp, func(p core.PlayPlan) *Verdict { return eval(p).record(&stats) })
 		}
 		if p != overall.plan {

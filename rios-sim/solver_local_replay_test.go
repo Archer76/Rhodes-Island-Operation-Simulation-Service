@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -122,12 +124,16 @@ func TestSolverLocalReplay(t *testing.T) {
 		if tc.level == "H12-4" && len(v.escortBlockers) > 0 {
 			t.Error("blocked escort")
 		}
-		// The archived plan predates wave release, fireball trajectory, and burn rules.
-		// Its first screen kills unprotected civilians once the barrage begins.
-		archivedScreen := tc.run == "check" && tc.level == "H8-4"
-		if archivedScreen {
-			if v.Won || v.Kills != 38 || v.Leaks != 0 || len(v.CivilianLosses) < 3 || mrCountEvents(v, "main_reunion_bsnake_screen_wave") < 3 {
-				t.Fatalf("unexpected first-screen witness kills=%d leaks=%d losses=%v", v.Kills, v.Leaks, v.CivilianLosses)
+		// The drone now acquires both escorts on the edge of its range.
+		// The separate v5 replay in TestSnakeArchivedScreen reaches the barrage.
+		if tc.run == "check" && tc.level == "H8-4" {
+			if v.Won || v.Kills != 22 || v.Leaks != 0 || len(v.CivilianLosses) != 2 || mrCountEvents(v, "main_reunion_bsnake_screen_wave") != 0 {
+				t.Fatalf("unexpected drone witness kills=%d leaks=%d losses=%v", v.Kills, v.Leaks, v.CivilianLosses)
+			}
+			for _, loss := range v.CivilianLosses {
+				if loss.LastHit != act55EnemyEmppnt {
+					t.Fatalf("unexpected fatal hit: %+v", loss)
+				}
 			}
 		}
 		if tc.run == "check" && os.Getenv("RIOS_REFINE") == tc.level {
@@ -135,7 +141,7 @@ func TestSolverLocalReplay(t *testing.T) {
 		}
 		t.Logf("%s %s stars=%d kills=%d losses=%+v leaks=%+v", tc.run, tc.level, starsOf(v), v.Kills, v.CivilianLosses, v.LeakPaths)
 		// Note: 2026-12-26 archived review-final-H8-4 predates current fireball/burn rules;
-		// current 3-star 0-civilian-loss H8-4 verification lives in TestSnakeLocal (H8-4-v5.json).
+		// current 3-star 0-civilian-loss H8-4 verification lives in TestSnakeLocal (v6 orders, v5 training).
 		// Similarly, 2026-12-26 review-check-H12-4 predates Batch 2B two-stage 30s spy detection,
 		// so brief blocks no longer reveal spies instantaneously.
 		if tc.level == "H12-4" && len(v.LeakPaths) == 0 {
@@ -214,5 +220,105 @@ func refineSaved(t *testing.T, root, level string, st *Stage, in *buildInputs, q
 	}
 	if err := os.WriteFile(filepath.Join(root, "out", prefix+level+".json"), mustJSON(map[string]any{"plan": best.plan, "verdict": check, "stars": starsOf(check), "evaluated": n}), 0600); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// TestSolverStarRegression verifies saved responses from the eleven-stage
+// automatic benchmark. Replay each plan with a fresh stage and the actual roster.
+func TestSolverStarRegression(t *testing.T) {
+	prefix := os.Getenv("RIOS_STAR_PREFIX")
+	if prefix == "" {
+		t.Skip("set RIOS_STAR_PREFIX to the path before -<level>.json")
+	}
+	rosterPath := os.Getenv("RIOS_STAR_ROSTER")
+	rr, err := core.ReadRoster(rosterPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byName := map[string]core.RosterEntry{}
+	for _, e := range rr.Entries {
+		byName[e.Name] = e
+	}
+	const levels = "1-7 5-3 6-5 7-18 15-20 JT8-3 H11-4 H12-4 H14-4 H8-4 H15-4"
+	for _, level := range strings.Fields(levels) {
+		t.Run(level, func(t *testing.T) {
+			raw, err := os.ReadFile(prefix + "-" + level + ".json")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var resp struct{ Solve SolveOut }
+			if err = json.Unmarshal(raw, &resp); err != nil {
+				t.Fatal(err)
+			}
+			s := resp.Solve
+			if !s.OK || s.Stars != 3 || s.Support != "" || s.Params["matched_squad"] == nil || s.Params["level"] != level || s.Evaluated < 1 {
+				t.Fatalf("automatic search failed: stars=%d evaluated=%d %s", s.Stars, s.Evaluated, s.Note)
+			}
+			var doc map[string]json.RawMessage
+			if err = json.Unmarshal(s.Plan, &doc); err != nil {
+				t.Fatal(err)
+			}
+			p, err := core.ParsePlan(doc)
+			if err != nil {
+				t.Fatal(err)
+			}
+			st, err := LoadStage(level)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if p.Stage != st.LevelID {
+				t.Fatalf("wrong stage %q", p.Stage)
+			}
+			topo := newStageTopology(st)
+			seen := map[string]bool{}
+			for i, d := range p.Deploys {
+				seen[d.Operator] = true
+				e, ok := byName[d.Operator]
+				if !ok {
+					t.Fatalf("deployment %d absent from roster", i)
+				}
+				melee, err := isMeleeChar(e.CharID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if (melee && !topo.CanDeployMelee(d.Position)) || (!melee && !topo.CanDeployRanged(d.Position)) {
+					t.Errorf("%s cannot deploy at %v", d.Operator, d.Position)
+				}
+				if d.Elite == nil || *d.Elite != e.Elite || d.Level == nil || *d.Level != e.Level || d.Potential == nil || *d.Potential != e.Potential ||
+					!reflect.DeepEqual(e.Trust, d.Trust) || !reflect.DeepEqual(e.Module, d.Module) || (d.ModuleLevel == nil && e.ModuleLevel != 0) || (d.ModuleLevel != nil && *d.ModuleLevel != e.ModuleLevel) {
+					t.Errorf("deployment %d %s training mismatch", i, d.Operator)
+				}
+				id, _, err := selectedSkillID(e.CharID, d.Skill)
+				if err != nil || d.Skill < 1 || d.Skill > e.Elite+1 {
+					t.Fatalf("invalid skill %s S%d", d.Operator, d.Skill)
+				}
+				if d.SkillLevel == nil || !d.MasterySet {
+					t.Errorf("skill training missing for %s", d.Operator)
+				}
+				if _, _, err = core.ResolveSkillTraining(d, &e, id); err != nil {
+					t.Error(err)
+				}
+			}
+			if len(seen) < 1 || len(seen) > 10 {
+				t.Fatalf("squad size %d", len(seen))
+			}
+			var prev Verdict
+			if err = json.Unmarshal(s.Verdict, &prev); err != nil {
+				t.Fatal(err)
+			}
+			_, v, why, err := evalPlanWithInputsContext(context.Background(), level, "", SolveQuery{Roster: rosterPath}, st, p, nil)
+			if err != nil || v == nil {
+				t.Fatalf("replay: %s %v", why, err)
+			}
+			clean := func(v *Verdict) bool {
+				return v.Won && !v.TimedOut && starsOf(v) == 3 && v.Leaks == 0 && len(v.CivilianLosses) == 0 &&
+					allDropsExecuted(&p, v) && v.Life == st.Options.MaxLifePoint
+			}
+			if !clean(v) || !clean(&prev) || v.Kills != prev.Kills || v.Elapsed != prev.Elapsed {
+				t.Errorf("replay: life=%d kills=%d leaks=%d civilians=%d deployed=%d/%d rejected=%v denied=%v time=%.2f", v.Life, v.Kills, v.Leaks, len(v.CivilianLosses), v.Deployed, len(p.Deploys), v.DeployRejected, v.CostDenied, v.Elapsed)
+			} else {
+				t.Logf("life=%d kills=%d ops=%d deployments=%d seconds=%.2f", v.Life, v.Kills, len(seen), len(p.Deploys), v.Elapsed)
+			}
+		})
 	}
 }

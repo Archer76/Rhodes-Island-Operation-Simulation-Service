@@ -175,7 +175,7 @@ CASES: list[tuple[str, bytes, str, tuple[str, ...]]] = [
 
 def go_plan(path: Path) -> tuple[bool, object]:
     env = dict(os.environ)
-    env["RIOS_DATA"] = str(DATA)
+    env.setdefault("RIOS_DATA", str(DATA))
     req = json.dumps({"id": 1, "cmd": "plan", "path": str(path)}) + "\n"
     p = subprocess.run([GO_BIN], input=req.encode("utf-8"),
                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
@@ -260,8 +260,11 @@ def diff_plan(got: dict, want: dict) -> list[str]:
             out.append("第 %d 条 position：Go=%r Python=%r"
                        % (i, g["position"], list(w["position"])))
         for f in DEPLOY_FIELDS:
-            if g[f] != w[f]:
-                out.append("第 %d 条 %s：Go=%r Python=%r" % (i, f, g[f], w[f]))
+            # Go omits unspecified mastery. The Python projection uses zero.
+            # Do not conflate an explicit null or another absent field with zero.
+            actual = g.get(f, 0) if f == "mastery" else g[f]
+            if actual != w[f]:
+                out.append("第 %d 条 %s：Go=%r Python=%r" % (i, f, actual, w[f]))
     #: Go 的空切片出 `null`、原版是 `[]`——形状不同、语义相同，这里按语义比。
     gret = [(r["operator"], float(r["time"])) for r in (got["retreats"] or [])]
     wret = [(r[0], float(r[1])) for r in want["retreats"]]

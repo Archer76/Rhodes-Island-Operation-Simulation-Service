@@ -333,3 +333,60 @@ func TestBlackSnakeH84LogosS3ProductionClear(t *testing.T) {
 	t.Logf("H8-4 production Logos S3: spawns=%d clears=%d screen_waves=%d top=%.2fs bottom=%.2fs",
 		spawns, clears, mrCountEvents(v, "main_reunion_bsnake_screen_wave"), earliestTop, earliestBottom)
 }
+
+func TestBlackSnakeDroneRangeAndImpact(t *testing.T) {
+	op := &operator{hp: 2000, cell: [2]float64{2.25, 0}}
+	civ := &enemy{hp: 500, civilian: true, spec: SpawnSpec{EnemyID: act55EnemyUpeopl}, act55: &act55EnemyState{kind: act55EnemyUpeopl}, position: [2]float64{2.1, 0}}
+	ops, enemies := []*operator{op}, []*enemy{civ}
+	ctx := &simCtx{ops: &ops, enemies: &enemies, verdict: &Verdict{}}
+	drone := &enemy{hp: 100, sim: ctx, spec: SpawnSpec{ATK: 1000, AttackRange: 2}, act55: &act55EnemyState{kind: act55EnemyEmppnt}}
+	if pos, ok := act55EmpPickTarget(drone, ops, enemies); !ok || pos != civ.position {
+		t.Fatal("civilian should win equal taunt at edge", pos)
+	}
+	civ.position[0] += 0.001
+	if pos, ok := act55EmpPickTarget(drone, ops, enemies); !ok || pos != op.cell {
+		t.Fatal("operator at edge", pos)
+	}
+	op.cell[0] += 0.001
+	if _, ok := act55EmpPickTarget(drone, ops, enemies); ok {
+		t.Fatal("both beyond range")
+	}
+	civ.position[0] = 2
+	if !act55OnEnemyAttack(drone, nil, ops, enemies, nil, 0) {
+		t.Fatal("no strike")
+	}
+	drone.hp = 0
+	for f := 1; f < 90; f++ {
+		ctx.tickAct55Enemies(gameLogicDT, float64(f)/30)
+	}
+	if !civ.alive() || op.hp != 2000 {
+		t.Fatal("early impact")
+	}
+	ctx.tickAct55Enemies(gameLogicDT, 3)
+	if civ.alive() || op.hp != 1000 {
+		t.Fatalf("impact hp=%g/%g", civ.hp, op.hp)
+	}
+	life := 2
+	act55OnEnemyDeath(civ, ctx, &life, 3)
+	if life != 1 || ctx.verdict.CivilianLosses[0].LastHit != act55EnemyEmppnt {
+		t.Fatal(ctx.verdict.CivilianLosses)
+	}
+}
+
+func TestBlackSnakeExplodeSequence(t *testing.T) {
+	for _, hp := range []float64{500, 1500} {
+		cs := &mainReunionCtxState{}
+		src := &operator{hp: hp}
+		adj := &operator{hp: 2000, cell: [2]float64{1, 0}}
+		cs.applyDragonFire(src)
+		st := &mainReunionEnemyState{Phase: 1, IgniteTimer: 19}
+		cs.tickBsnake(&simCtx{}, &enemy{spec: SpawnSpec{ATK: 1000}}, st, []*operator{src, adj}, gameLogicDT, 0)
+		wantHP := 2000.0
+		if hp > 1000 {
+			wantHP = 1000
+		}
+		if cs.hasDragonFire(src) || cs.hasDragonFire(adj) != (hp > 1000) || adj.hp != wantHP {
+			t.Fatalf("hp=%g adj=%g fire=%v", hp, adj.hp, cs.hasDragonFire(adj))
+		}
+	}
+}

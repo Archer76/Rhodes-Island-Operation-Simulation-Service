@@ -153,3 +153,21 @@ func TestPRTSLinkedRebirthStalledRoundRobinTiers(t *testing.T) {
 		t.Fatalf("mixed-window rotation: %v", got)
 	}
 }
+
+func TestBalancedBeamDeduplication(t *testing.T) {
+	seeds := []scoredState{{state: []CandidateRow{{Operator: "A"}}}, {state: []CandidateRow{{Operator: "B"}}}}
+	expand := func(seed []scoredState) ([][]CandidateRow, int) {
+		name := seed[0].state[0].Operator
+		return [][]CandidateRow{{{Operator: "common"}}, {{Operator: name}}, {{Operator: name + "2"}}}, 3
+	}
+	for limit, want := range map[int][]string{0: nil, 1: {"common"}, 3: {"common", "B", "A"}, 8: {"common", "B", "A", "B2", "A2"}} {
+		rows, n := expandBalancedBeam(seeds, expand, limit)
+		var got []string
+		for _, r := range rows {
+			got = append(got, r[0].Operator)
+		}
+		if n != 6 || !slices.Equal(got, want) {
+			t.Fatalf("limit %d: tried %d got %v want %v", limit, n, got, want)
+		}
+	}
+}

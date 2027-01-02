@@ -1115,7 +1115,9 @@ func MatchSquadForStage(st *Stage, inputs *buildInputs, roster *core.RosterRead,
 			if strings.EqualFold(c.meta.SubProfessionID, "agent") {
 				bonus += 40.0
 			}
-			if (prof.HasSpyDisguise || prof.MaxCost <= 35) && c.tags["melee"] && c.tags["vanguard_combat"] {
+			// With several exits and a front-loaded rush, reserve an actual blocker.
+			splitRush := prof.GoalCount > 1 && prof.TotalEnemies > 0 && prof.EarlyRushCount*2 >= prof.TotalEnemies
+			if (prof.HasSpyDisguise || prof.MaxCost <= 35 || splitRush) && c.tags["melee"] && c.tags["vanguard_combat"] {
 				if prof.MaxCost > 0 && float64(c.cost) <= prof.MaxCost {
 					bonus += 90.0
 				} else {

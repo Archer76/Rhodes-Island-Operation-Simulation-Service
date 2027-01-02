@@ -101,7 +101,7 @@ type HarukaConfig struct {
 type harukaBubbleState struct {
 	Popping   bool
 	PopRemain float64
-	LastHP    float64
+	DeploySeq int
 	GrantATK  float64
 	ArmedAt   float64
 }
@@ -350,7 +350,9 @@ func (harukaHandler) OnExit(op *operator, t float64, verdict *Verdict) {
 	if !ok {
 		return
 	}
-	rt.Bubbles = map[*operator]*harukaBubbleState{}
+	for ally := range rt.Bubbles {
+		harukaDetachBubble(op, rt, ally)
+	}
 	rt.S3Dots = map[*enemy]*harukaS3DotState{}
 }
 
@@ -399,15 +401,32 @@ func (rt *HarukaRuntime) effectiveShelter(op *operator) float64 {
 
 // The bubble is a Shelter source. Its pop condition is independent of
 // mitigation: enemy true damage can pop a bubble but bypasses Shelter.
-func harukaSelfBubble(op *operator) (*HarukaRuntime, *harukaBubbleState) {
-	if op.spec.CharID != harukaCharID || !op.alive() {
-		return nil, nil
+func harukaBubbleFor(ally *operator) (*operator, *HarukaRuntime, *harukaBubbleState) {
+	owner := ally.harukaBubbleOwner
+	if owner == nil || !owner.alive() || !ally.alive() {
+		return nil, nil, nil
 	}
-	rt, ok := getOperatorState[HarukaRuntime](op)
+	rt, ok := getOperatorState[HarukaRuntime](owner)
 	if !ok {
-		return nil, nil
+		return nil, nil, nil
 	}
-	return rt, rt.Bubbles[op]
+	b := rt.Bubbles[ally]
+	if b == nil || b.DeploySeq != ally.deploySeq {
+		return nil, nil, nil
+	}
+	return owner, rt, b
+}
+
+func harukaAttachBubble(owner *operator, rt *HarukaRuntime, ally *operator) {
+	ally.harukaBubbleOwner = owner
+	rt.Bubbles[ally] = &harukaBubbleState{GrantATK: owner.atk(), DeploySeq: ally.deploySeq}
+}
+
+func harukaDetachBubble(owner *operator, rt *HarukaRuntime, ally *operator) {
+	delete(rt.Bubbles, ally)
+	if ally != nil && ally.harukaBubbleOwner == owner {
+		ally.harukaBubbleOwner = nil
+	}
 }
 
 func (b *harukaBubbleState) damaged(op *operator, rt *HarukaRuntime, attacker *enemy) {
@@ -427,7 +446,12 @@ func harukaTriggerS3Counter(op *operator, rt *HarukaRuntime, attacker *enemy) {
 	if attacker == nil || !attacker.alive() {
 		return
 	}
-	attacker.applyLevitate(rt.Config.S3LevitateDur)
+	if attacker.sim != nil && attacker.sim.time != nil && *attacker.sim.time < attacker.invincibleUntil {
+		return
+	}
+	if attacker.invincible || attacker.targetFree&tfInvincible != 0 || attacker.offMap || attacker.leaked || !attacker.applyLevitate(rt.Config.S3LevitateDur) {
+		return
+	}
 	rt.S3Dots[attacker] = &harukaS3DotState{
 		Remain:    rt.Config.S3LevitateDur,
 		TickAccum: 0,
@@ -495,7 +519,7 @@ func harukaGrantBubbles(op *operator, rt *HarukaRuntime, ops []*operator, count 
 		if ally == nil || !ally.alive() {
 			continue
 		}
-		if _, has := rt.Bubbles[ally]; has {
+		if _, _, b := harukaBubbleFor(ally); b != nil {
 			continue
 		}
 		ac := [2]int{int(math.RoundToEven(ally.cell[0])), int(math.RoundToEven(ally.cell[1]))}
@@ -516,14 +540,14 @@ func harukaGrantBubbles(op *operator, rt *HarukaRuntime, ops []*operator, count 
 		cands = cands[:count]
 	}
 	for _, ally := range cands {
-		rt.Bubbles[ally] = &harukaBubbleState{GrantATK: op.atk(), LastHP: ally.hp}
+		harukaAttachBubble(op, rt, ally)
 	}
 }
 
 func harukaPopBubble(op *operator, rt *HarukaRuntime, ally *operator, ops []*operator, enemies []*enemy, t float64, verdict *Verdict) {
 	bubble := rt.Bubbles[ally]
-	delete(rt.Bubbles, ally)
-	if bubble == nil || ally == nil || !ally.alive() {
+	harukaDetachBubble(op, rt, ally)
+	if bubble == nil || ally == nil || !ally.alive() || bubble.DeploySeq != ally.deploySeq {
 		return
 	}
 	// T2 扶摇花火: heal ally for 25% (P6 28%) ATK; modY 20% chance +1 SP.
@@ -552,7 +576,7 @@ func harukaPopBubble(op *operator, rt *HarukaRuntime, ally *operator, ops []*ope
 			if other == nil || other == ally || !other.alive() {
 				continue
 			}
-			if _, has := rt.Bubbles[other]; has {
+			if _, _, b := harukaBubbleFor(other); b != nil {
 				continue
 			}
 			oc := [2]int{int(math.RoundToEven(other.cell[0])), int(math.RoundToEven(other.cell[1]))}
@@ -566,7 +590,7 @@ func harukaPopBubble(op *operator, rt *HarukaRuntime, ally *operator, ops []*ope
 			}
 		}
 		if best != nil {
-			rt.Bubbles[best] = &harukaBubbleState{GrantATK: op.atk(), LastHP: best.hp}
+			harukaAttachBubble(op, rt, best)
 		}
 	}
 }
@@ -689,51 +713,19 @@ func (harukaHandler) Tick(ops []*operator, enemies []*enemy, dt, t float64, spec
 			harukaGrantBubbles(op, rt, ops, cnt)
 		}
 
-		// Allies still use the existing per-tick HP accounting.
-		shelter := rt.effectiveShelter(op)
+		// Damage resolution arms each bubble. Process simultaneous pops in deployment order.
 		var toPop []*operator
 		for _, ally := range ops {
 			b := rt.Bubbles[ally]
 			if b == nil {
 				continue
 			}
-			if ally == nil || !ally.alive() {
-				delete(rt.Bubbles, ally)
+			if ally == nil || !ally.alive() || b.DeploySeq != ally.deploySeq || ally.harukaBubbleOwner != op {
+				harukaDetachBubble(op, rt, ally)
 				continue
 			}
-			if ally != op && ally.hp < b.LastHP-1e-6 {
-				loss := b.LastHP - ally.hp
-				if shelter > 0 {
-					ally.hp = math.Min(ally.maxHP(), ally.hp+loss*shelter)
-				}
-				if !b.Popping {
-					b.Popping = true
-					b.PopRemain = rt.Config.T1PopDelay
-				}
-				if op.skillActive && rt.Config.Slot == 3 {
-					var attacker *enemy
-					if len(ally.blocking) > 0 && ally.blocking[0] != nil && ally.blocking[0].alive() {
-						attacker = ally.blocking[0]
-					} else {
-						bestD := math.Inf(1)
-						for _, e := range enemies {
-							if e != nil && e.alive() && !e.leaked && !e.offMap && !e.isNeutralAlly() {
-								d := math.Hypot(e.position[0]-ally.cell[0], e.position[1]-ally.cell[1])
-								if d < bestD {
-									bestD = d
-									attacker = e
-								}
-							}
-						}
-					}
-					if attacker != nil {
-						harukaTriggerS3Counter(op, rt, attacker)
-					}
-				}
-			}
-			b.LastHP = ally.hp
 			if b.Popping {
-				if ally == op && op.sim != nil && op.sim.time != nil {
+				if op.sim != nil && op.sim.time != nil {
 					b.PopRemain = b.ArmedAt + rt.Config.T1PopDelay - t
 				} else {
 					b.PopRemain -= dt

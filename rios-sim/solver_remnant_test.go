@@ -187,3 +187,32 @@ func TestShouldBreakBeamForRemnantFinisher(t *testing.T) {
 		t.Fatal("near-cap timeout should hand off to LNS finisher")
 	}
 }
+
+func TestRemnantMedicUsesOnlyOffensiveSlot(t *testing.T) {
+	c := CandidateRow{Operator: "凯尔希·思衡托", CharID: kalts2CharID, Skill: 2, SkillLevel: 10, Mastery: 3}
+	heal := c
+	heal.Skill = 1
+	if !enemyPriorityMedic(c, nil) || enemyPriorityMedic(heal, nil) {
+		t.Fatal("wrong enemy-priority loadout")
+	}
+	st := &Stage{LevelID: "test"}
+	st.Map.Width, st.Map.Height = 5, 1
+	st.Map.Tiles = [][]Tile{{{Buildable: "RANGED"}, {Buildable: "RANGED"}, {}, {Buildable: "RANGED"}, {Buildable: "RANGED"}}}
+	v := &Verdict{RemnantPositions: []RemnantPosRecord{{Cell: [2]int{2, 0}}}}
+	sd := scoredState{v: v, state: []CandidateRow{{Operator: "taken", Position: [2]int{0, 0}}}}
+	roles := map[string]opRoleInfo{c.Operator: {Profession: "MEDIC"}}
+	got := buildRemnantFinisherCandidates(st, sd, []CandidateRow{heal, c}, roles, nil, 4)
+	if len(got) == 0 {
+		t.Fatal("offensive medic ignored")
+	}
+	for _, x := range got {
+		row := x.state[1]
+		if row.Skill != 2 || row.Position == sd.state[0].Position || pathHits(solverSkillCells(row, nil), row.Position, row.Direction, [][2]int{{2, 0}}) == 0 {
+			t.Fatal(row)
+		}
+	}
+	v.RemnantPositions[0].Invincible = true
+	if len(buildRemnantFinisherCandidates(st, sd, []CandidateRow{heal, c}, roles, nil, 4)) != 0 {
+		t.Fatal("invincible target")
+	}
+}

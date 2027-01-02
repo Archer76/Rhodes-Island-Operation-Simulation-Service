@@ -1167,7 +1167,7 @@ func (mainReunionBattleHook) FilterEnemyDamage(e *enemy, amount float64, src *op
 		case mrBossBsnake:
 			if st.Phase == 1 || st.Phase == 2 {
 				e.routePaused = true
-				e.sim.blackSnakeReleases = append(e.sim.blackSnakeReleases, t)
+				e.sim.blackSnakeReleases = append(e.sim.blackSnakeReleases, int64(math.Round(t*gameLogicFPS)))
 				st.Reborning = true
 				st.SnakeVanishAt = t + 5
 				st.PendingNext = st.Phase + 1
@@ -1963,10 +1963,18 @@ func (cs *mainReunionCtxState) tickBsnake(ctx *simCtx, e *enemy, st *mainReunion
 		if len(afflicted) > 0 {
 			atk := e.atk()
 			for _, srcOp := range afflicted {
+				// PRTS「引爆」按目标顺序结算。前一次溅射可能已击倒后续目标。
+				if !srcOp.alive() || !cs.hasDragonFire(srcOp) {
+					continue
+				}
 				srcCell := mrOpCell(srcOp)
-				delete(cs.DragonFire, srcOp)
 				dmg := resolveDamage(atk, "MAGIC", 1.0, srcOp.defense(), srcOp.res(), srcOp.dodgeVs("MAGIC"))
 				srcOp.takeWithMeta(dmg, "MAGIC", nil, 0)
+				// 目标已退场时无法移除灼息，后续溅射中断。
+				delete(cs.DragonFire, srcOp)
+				if !srcOp.alive() {
+					continue
+				}
 				for _, adj := range ops {
 					if adj == nil || !adj.alive() || adj == srcOp {
 						continue
@@ -2464,7 +2472,12 @@ func (cs *mainReunionCtxState) snakeRay(ctx *simCtx, _ []*operator, origin, dir 
 		} else {
 			mrEmitEvent(ctx, hitT, "main_reunion_fireball_hit", c.spec.Name)
 		}
-		c.takeTyped(resolveDamage(atk, "MAGIC", 1, c.def(), c.res(), 0), "MAGIC", nil, false)
+		if c.takeTyped(resolveDamage(atk, "MAGIC", 1, c.def(), c.res(), 0), "MAGIC", nil, false) > 0 && !c.alive() && c.act55 != nil {
+			c.act55.civilianFatalSource = mrBossBsnake + "/ScreenAttack"
+			if burn {
+				c.act55.civilianFatalSource = "trap_021_flame"
+			}
+		}
 	}
 	projKey := "projectile_enemy_bsnake"
 	abilityHint := "ScreenAttack"

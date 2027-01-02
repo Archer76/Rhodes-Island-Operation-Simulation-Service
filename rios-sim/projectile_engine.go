@@ -146,10 +146,14 @@ func spawnEnemySkillProjectile(ctx *simCtx, e *enemy, target *operator, dest [2]
 // Snapshot attack parameters at launch. Resolve defenses and hit hooks against
 // the original target and the current battlefield at impact.
 func spawnEnemyAttack(e *enemy, target *operator, ops []*operator, atk float64, times int, t float64) bool {
+	return spawnEnemyAttackMode(e, target, ops, atk, times, t, e.blockedBy != nil)
+}
+
+func spawnEnemyAttackMode(e *enemy, target *operator, ops []*operator, atk float64, times int, t float64, blockedAtLaunch bool) bool {
 	if e.sim == nil || e.spec.ApplyWay != "RANGED" {
 		return false
 	}
-	if e.blockedBy != nil {
+	if blockedAtLaunch {
 		// Hybrid units switch to a melee Combat action when blocked.
 		profile, ok := lookupEnemyAttackProfile(e.spec.EnemyID)
 		if !ok {

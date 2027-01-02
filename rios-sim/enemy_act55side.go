@@ -63,12 +63,13 @@ type act55SkillSpec struct {
 }
 
 type act55EnemyState struct {
-	kind       string
-	elite      bool
-	isBoss     bool
-	isPhase2   bool
-	isReinforc bool // _1 suffix (e.g. blksnk2_1, hlystp2_1)
-	deathFired bool
+	kind                string
+	elite               bool
+	isBoss              bool
+	isPhase2            bool
+	isReinforc          bool // _1 suffix (e.g. blksnk2_1, hlystp2_1)
+	deathFired          bool
+	civilianFatalSource string
 
 	// dsjxb 【驱使】
 	drivenTimer float64
@@ -767,7 +768,7 @@ func act55EmpPickTarget(e *enemy, ops []*operator, enemies []*enemy) (pos [2]flo
 		if other == nil || !other.alive() || other.leaked || other.offMap || !other.isNeutralAlly() {
 			continue
 		}
-		if math.Hypot(e.position[0]-other.position[0], e.position[1]-other.position[1]) <= e.spec.AttackRange {
+		if math.Hypot(e.position[0]-other.position[0], e.position[1]-other.position[1]) <= e.spec.AttackRange+enemyHitRadius {
 			tl := float64(other.spec.TauntLevel)
 			if !ok || tl > bestTaunt || (tl == bestTaunt && 1 > bestPriority) {
 				pos = other.position
@@ -778,10 +779,10 @@ func act55EmpPickTarget(e *enemy, ops []*operator, enemies []*enemy) (pos [2]flo
 		}
 	}
 	for _, op := range ops {
-		if op == nil || !op.alive() || op.dozeTimer > 0 || (op.hasCamouflage() && camouflageBlocks(selProjectile, false)) {
+		if op == nil || !op.alive() || op.imprisoned() || op.dozeTimer > 0 || (op.hasCamouflage() && camouflageBlocks(selProjectile, false)) {
 			continue
 		}
-		if math.Hypot(e.position[0]-op.cell[0], e.position[1]-op.cell[1]) <= e.spec.AttackRange {
+		if math.Hypot(e.position[0]-op.cell[0], e.position[1]-op.cell[1]) <= e.spec.AttackRange+operatorHitRadius {
 			tl := op.tauntLevel() + op.trenchTauntDelta
 			if !ok || tl > bestTaunt || (tl == bestTaunt && bestPriority == 0 && op.deploySeq >= bestDeploySeq) {
 				pos = op.cell
@@ -1015,14 +1016,14 @@ func (c *simCtx) tickAct55Enemies(dt, t float64) {
 			kept := c.act55State.empStrikes[:0]
 			for _, s := range c.act55State.empStrikes {
 				s.Delay -= dt
-				if s.Delay <= 0 {
+				if s.Delay <= 1e-9 {
 					for _, op := range ops {
 						if op == nil || !op.alive() || op.dozeTimer > 0 {
 							continue
 						}
 						if math.Hypot(op.cell[0]-s.Pos[0], op.cell[1]-s.Pos[1]) <= s.Radius {
 							dmg := resolveDamage(s.CachedATK, "PHYSICAL", 1.0, op.defense(), op.res(), op.dodgeVs("PHYSICAL"))
-							dealt := op.take(dmg)
+							dealt := op.takeWithMeta(dmg, "PHYSICAL", nil, 0)
 							spOnHit(op, dealt)
 						}
 					}
@@ -1033,6 +1034,9 @@ func (c *simCtx) tickAct55Enemies(dt, t float64) {
 						if math.Hypot(en.position[0]-s.Pos[0], en.position[1]-s.Pos[1]) <= s.Radius {
 							dmg := resolveDamage(s.CachedATK, "PHYSICAL", 1.0, en.def(), en.res(), 0)
 							en.takeTyped(dmg, "PHYSICAL", nil, false)
+							if !en.alive() && en.act55 != nil {
+								en.act55.civilianFatalSource = act55EnemyEmppnt
+							}
 						}
 					}
 				} else {
@@ -1516,7 +1520,7 @@ func act55OnEnemyDeath(e *enemy, c *simCtx, life *int, t float64) {
 	if st.kind == act55EnemyUpeopl && life != nil {
 		*life -= 1
 		if c != nil && c.verdict != nil {
-			loss := CivilianLoss{Time: t, Cell: mrEnemyCell(e)}
+			loss := CivilianLoss{Time: t, Cell: mrEnemyCell(e), LastHit: st.civilianFatalSource}
 			if e.lastHitBy != nil {
 				loss.LastHit = e.lastHitBy.spec.Name
 			}
