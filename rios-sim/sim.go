@@ -59,7 +59,7 @@ func clampASPD(speed float64) float64 {
 // : 【寒冷】的攻击速度折减。出处：PRTS《敌人一览/数据》tooltip 词典——
 // : 「寒冷：攻击速度下降 30，如果在持续时间内再次受到寒冷效果则会变为冻结」。
 // : 这是项目此前**明确记为"拿不到"**的那个数（`异常效果`页不给数、
-// : `excel/buff_table.json` 两个公开镜像都 404），2026-09-19 由博士提供该页解开。
+// : `excel/buff_table.json` 两个公开镜像都 404），2026-09-19 由用户提供该页解开。
 const coldASPDDown = 30.0
 
 // : 【冻结】期间敌方法术抗性的降低值。与 `coldASPDDown` 同一条 tooltip：
@@ -213,7 +213,7 @@ type enemy struct {
 	traceSpeed float64
 	//: 【停顿】剩余秒数（原版 `sluggish_timer`）。
 	//:
-	//: ★★ **2026-09-25 博士裁定：停顿＝减速 80%**（「梓兰特性的停顿与其他的相同，
+	//: ★★ **2026-09-25 项目裁定：停顿＝减速 80%**（「梓兰特性的停顿与其他的相同，
 	//: 都是减速 80%」）。落点因此从「整帧不移动」改成**乘在 `advance` 的速度式上**
 	//: （`sluggishFactor`）——见 `sluggishSlowPct`。
 	//:
@@ -263,7 +263,7 @@ type enemy struct {
 	freezeFriendly bool
 	//: 【寒冷】剩余秒数（原版 `cold_timer`）。
 	//:
-	//: 数值效果出自 **PRTS《敌人一览/数据》** 的 tooltip 词典（2026-09-19 博士提供）：
+	//: 数值效果出自 **PRTS《敌人一览/数据》** 的 tooltip 词典（2026-09-19 用户提供）：
 	//: 「寒冷：**攻击速度下降 30**，如果在持续时间内**再次**受到寒冷效果则会变为冻结」。
 	//: 折减落在 `interval()`（与干员侧同一条攻速公式），"再次中招转冻结"落在
 	//: `applyCold()`。此前这条数两台引擎都拿不到——见 `docs/mechanics-dictionary.md`。
@@ -1817,7 +1817,7 @@ func runSimContext(cancelCtx context.Context, spec *Spec) (*Verdict, error) {
 					[3]any{t, op.spec.Name, fmt.Sprintf("目标格 (%d,%d) 已有干员 %s 在场", op.spec.Cell[0], op.spec.Cell[1], cellBlockedBy)})
 				continue
 			}
-			// ③ 部署位满了吗（博士 2026-09-29 定的规则）
+			// ③ 部署位满了吗（项目记录 2026-09-29 定的规则）
 			//
 			// 「即时关卡部署上限是 9 人或更少，**编队中的 12 人依旧都可以上场**，
 			// 只要**同时在场**的部署位占用不超过关卡上限即可。」
@@ -2225,7 +2225,7 @@ func runSimContext(cancelCtx context.Context, spec *Spec) (*Verdict, error) {
 			}
 		}
 
-		// ---- 1c. 撤退请求（博士 2026-09-25：「你现在把撤退机制做了吧」）----
+		// ---- 1c. 撤退请求（项目记录 2026-09-25：「你现在把撤退机制做了吧」）----
 		//
 		// 位置：与部署同一族（都是「到点对某个人做一件事」），排在部署与手动开技
 		// 之后、出怪之前——**这一帧刚撤走的人，这一帧就不该再出手**。
@@ -3966,7 +3966,7 @@ func initMechTrace() {
 //
 // sluggishSlowPct 是【停顿】的减速比例。
 //
-// ★ 博士 2026-09-25 裁定：「梓兰特性的停顿与其他的相同，都是**减速 80%**」。
+// ★ 项目记录 2026-09-25 裁定：「梓兰特性的停顿与其他的相同，都是**减速 80%**」。
 // 依 `<@ba.…>` 无关的既有约定，这是一个**全局常数**，不是每名干员各带一个数——
 // 干员黑板里的 `sluggish`（梓兰 0.8）是**持续秒数**（出处：`formula.py:585` 的
 // note「文案未给时长，数值在黑板 sluggish」，与 `attack@sluggish` 同一条口径）。
@@ -3998,7 +3998,7 @@ func advance(e *enemy, dt, speedScale, speedMult float64) {
 	//:                * (1 - slow_pct) * lock_slow
 	//: （后两项在本关恒为 1.0，乘 1.0 是精确的，省略无害。）
 	//:
-	//: ★ 2026-09-25 起末尾多一项 `sluggishFactor()`（【停顿】＝减速 80%，博士裁定）。
+	//: ★ 2026-09-25 起末尾多一项 `sluggishFactor()`（【停顿】＝减速 80%，项目裁定）。
 	//: 它**必须挂在最末**、不许并进前面任何一项：没停顿的敌人乘的是精确的 1.0，
 	//: 于是这次改语义对它们**逐位无影响**——这是能用既有读数当参照的前提。
 	//:
@@ -4286,7 +4286,7 @@ func traitDrainTick(ops []*operator, dt, t float64) {
 //
 // 技能期间的三个数（倍率 / 连击数 / 末击倍率）都由 `Profile` 送来：
 //
-//   - `atk_scale` 乘在 `resolve_damage(scale=…)` 那一处（2026-09-18 博士裁定：
+//   - `atk_scale` 乘在 `resolve_damage(scale=…)` 那一处（2026-09-18 项目裁定：
 //     主循环**不**再自己乘一遍）；
 //   - `hit_count` 是"一次出手打几下"，**每一击都各减一次防御**；
 //   - `final_hit_scale` 只改最后一击的倍率。
@@ -4791,7 +4791,7 @@ func operatorsAttackMode(ops []*operator, enemies []*enemy, dt, t float64, spec 
 		for _, target := range targets {
 			//: ---- 特性「可以进行远程攻击，但攻击力降低至 v」（领主那一族，月见夜）----
 			//:
-			//: ★ 判据**不是格子几何**——博士 2026-09-25 裁定：「只要被攻击的敌人在攻击
+			//: ★ 判据**不是格子几何**——项目记录 2026-09-25 裁定：「只要被攻击的敌人在攻击
 			//: 范围内**并且未被月见夜阻挡**，这个时候对这名敌人的攻击就是远程攻击；
 			//: 如果是被阻挡的敌人那么无论是前后左右都算近战攻击」。
 			//: ⇒ 现读 `target.blockedBy != op`。写成按格距/按前后排判都会与这条不符。
@@ -4986,7 +4986,7 @@ func operatorsAttackMode(ops []*operator, enemies []*enemy, dt, t float64, spec 
 			}
 			//: 特性「攻击附带停顿」（梓兰 凝滞师）：**每个主目标各一次**，与溅射同一处。
 			//:
-			//: ★ 减速比例是全局常数 80%（`sluggishSlowPct`，博士 2026-09-25 裁定），
+			//: ★ 减速比例是全局常数 80%（`sluggishSlowPct`，项目记录 2026-09-25 裁定），
 			//: 规格里送来的只有**秒数**。取 max 续期，与全仓的时限状态一致。
 			//:
 			//: ⚠ 位置在主目标循环里、**连击循环外**：一次出手只挂一次，不是每一击
@@ -5423,7 +5423,7 @@ func pickTargets(op *operator, enemies []*enemy, n int, t float64) []*enemy {
 			return a.def() > b.def()
 		}
 		if op.spec.PreferRanged {
-			//: 口径见 `isRangedWeaponTarget`：**有远程攻击范围的地面敌人**（博士裁定）。
+			//: 口径见 `isRangedWeaponTarget`：**有远程攻击范围的地面敌人**（项目裁定）。
 			ar, br := isRangedWeaponTarget(a), isRangedWeaponTarget(b)
 			if ar != br {
 				return ar
@@ -5472,7 +5472,7 @@ func pickTargets(op *operator, enemies []*enemy, n int, t float64) []*enemy {
 
 // isRangedWeaponTarget 判「这一只算不算『使用远程武器的敌人』」（安德切尔 短板突破）。
 //
-// ★★ 口径由博士 2026-09-25 给定：「**有远程攻击范围的地面敌人**」——
+// ★★ 口径由项目记录 2026-09-25 给定：「**有远程攻击范围的地面敌人**」——
 // **不是**飞行敌人。两条判据缺一不可：
 //
 //	!e.spec.IsFlying          地面（飞行的一律不算）
@@ -5560,7 +5560,7 @@ func inRangeOf(op *operator, enemies []*enemy) []*enemy {
 //  1. **按目标逐个算**，不能先算一份再刷给所有人——「万众巨潮」对
 //     【乌萨斯学生自治团】翻倍、对别人不翻，取值因人而异。
 //  2. 多条光环**相加**，不是连乘。
-//  3. ★ **2026-09-25 博士裁定：光环主人倒下/撤退后光环消失** ⇒ 内层循环判
+//  3. ★ **2026-09-25 项目裁定：光环主人倒下/撤退后光环消失** ⇒ 内层循环判
 //     `owner.alive()`（`alive() = hp > 0 && !o.retreated`，「阵亡」与「已撤退」
 //     由同一个判据兑现）。所以这里**不是**「主人倒了光环照旧」——
 //     那一版读法已被裁定取代，见 `docs/golden-baseline.md` 节点十三。
@@ -5576,7 +5576,7 @@ func teamAuraTick(ops []*operator) {
 		//: 只打「吃到了多少」而不打「谁给的」，出分歧时归因不到人。
 		from := make([]string, 0, len(ops))
 		for _, owner := range ops {
-			//: ★★ **光环主人倒下/撤退之后，光环消失**——博士 2026-09-25 裁定。
+			//: ★★ **光环主人倒下/撤退之后，光环消失**——项目记录 2026-09-25 裁定。
 			//:
 			//: 这一句是「口径落地」，不是"顺手补一个判据"：它**会改判决**
 			//: （实测 `plan-hsex03` 的伤害 23280.1 → 23086.6），所以它配了一次
@@ -5585,7 +5585,7 @@ func teamAuraTick(ops []*operator) {
 			//: ⚠ 另一条同族的路（下方的 `give := owner.alive()`）**本来就判了**
 			//: ⇒ 这一句同时把 Go 内部两处对上口径。参照实现两侧都没过滤
 			//: （`talents.py:702` 的 `TeamAura.current(target)` 不看主人死活），
-			//: 所以这是**博士裁定的口径**，不是"与 Python 对齐"。
+			//: 所以这是**项目裁定的口径**，不是"与 Python 对齐"。
 			if !owner.alive() {
 				continue
 			}

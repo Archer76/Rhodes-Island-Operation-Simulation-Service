@@ -4,7 +4,7 @@
 
 ## 1. Summary Metrics (Traffic-Light Honesty Standard)
 
-> **红黄绿判据**（自动化审计工具：[tools/audit_mechanism_traffic_light.py](file:///d:/home/DSH/ak-tactic/tools/audit_mechanism_traffic_light.py)）：
+> **红黄绿判据**（自动化审计工具：[tools/audit_mechanism_traffic_light.py](../tools/audit_mechanism_traffic_light.py)）：
 > - **🟢 绿（深审闭环）**：专用深度插件 + 零未建模敌人黑板/技能键 + 完整三层测试。
 > - **🟡 黄（部分实现）**：已有深度插件（首领/主装置已通），但仍有 ≤50% 的带机制普通/精英敌人未闭合，或干员仅声明式封装未过严格三层闭环。
 > - **🔴 红（占位/未审/大缺口）**：仅 `wave2`/`wave3`/`remaining` 纯首领重生骨架占位，或 >50% 的带机制敌人尚未实现。

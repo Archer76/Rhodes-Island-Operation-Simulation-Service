@@ -49,7 +49,7 @@ type LogosSourceSpec struct {
 	SkillRangeAbsCells [][2]int `json:"skill_range_abs_cells,omitempty"`
 	// RNGSeed 是概率事件（第一天赋「语汇演化」）的**采样种子**。
 	//
-	// 博士 2026-10-25 裁定：概率事件走「规格内固定 seed 的确定性伪随机逐次抽取」。
+	// 项目记录 2026-10-25 裁定：概率事件走「规格内固定 seed 的确定性伪随机逐次抽取」。
 	// 因此种子必须住在**规格**里：
 	//   - 同一份 spec 反序列化后必然得到同一条序列（不依赖进程、时间、调用顺序）；
 	//   - 搜索侧所有计划共用同一个 seed，判决才可比；
@@ -298,7 +298,7 @@ func attachLogosSkillRange(spec *LogosSourceSpec, direction string, pos [2]int) 
 //
 // 与黍同一个纪律：豁免必须是「已消费」的断言，不是「这一支我写了个空 else」。
 //
-// ★ 第一天赋「语汇演化」**不在这里**了：博士 2026-10-25 裁定 V-2「概率机制的结果
+// ★ 第一天赋「语汇演化」**不在这里**了：项目记录 2026-10-25 裁定 V-2「概率机制的结果
 // 语义」——「只要是能精准判定的都精准判定，很难做精准的才用期望值」。它的
 // `prob` / `atk_scale` / `sluggish` / 模组 `emit_count` 现在都是**精确抽样**的
 // 离散事件（`logosTalent1OnAttack`），因此不再有概率缺口。

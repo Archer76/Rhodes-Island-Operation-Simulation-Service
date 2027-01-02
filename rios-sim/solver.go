@@ -84,7 +84,7 @@ type SolveQuery struct {
 
 	//: 助战干员的名字（界面 `cmd/rios-tui` 在 `solveParams.support` 里送过来）。
 	//:
-	//: ★ 口径（博士 2026-09-26）：**用助战 ⇒ 编队上限 13**（自己的 12 ＋ 助战 1，
+	//: ★ 口径（项目记录 2026-09-26）：**用助战 ⇒ 编队上限 13**（自己的 12 ＋ 助战 1，
 	//: 助战占一格）；不用 ⇒ 12。**练度不填、只写名字** —— 官方协议里 `opers[]`
 	//: 只有 `name` 必填，`requirements` 是"练度要求，自动编队时校验。可选，
 	//: 默认为空"，MAA 也不识别助战干员的练度。
@@ -331,7 +331,7 @@ func numOf(v any) (float64, bool) {
 //
 // 打赢且**一只没漏** → 三星；打赢但漏了怪 → **二星**（漏几只都一样 —— 只要目标
 // 生命没扣完就是二星）；目标生命扣完 → 零星。**没有"一星"这一档**（旧实现写过
-// 「漏 2 只及以上 1 星」，博士 2026-09-18 实机口述确认那是错的）。
+// 「漏 2 只及以上 1 星」，项目记录 2026-09-18 实机口述确认那是错的）。
 //
 // 突袭（`challenge`）那一档 +1 是四星，本项目不做六星档，故不参数化。
 func starsOf(v *Verdict) int {
@@ -1130,7 +1130,7 @@ func solveSinglePass(level, path string, q SolveQuery, started time.Time, notify
 			states = states[:128]
 		}
 		stats.StatesBuilt += len(states)
-		//: ★★ 2026-09-28 博士裁：「多线程要做，出三星直接给结果」——见 `evalDepthParallel`
+		//: ★★ 2026-09-28 项目决策：「多线程要做，出三星直接给结果」——见 `evalDepthParallel`
 		//: 的注释（并行 ＋ 出三星即收工 ＋ 先串行热一次表缓存）。
 		snap.Depth, snap.Completed, snap.Total = depth, 0, len(states)
 		emit("evaluating", fmt.Sprintf("第 %d 层：%d 个状态", depth, len(states)))

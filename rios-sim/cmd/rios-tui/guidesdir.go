@@ -39,7 +39,7 @@ func (*guidesDirScreen) help() string {
 func (s *guidesDirScreen) view(c *appCtx) string {
 	var b strings.Builder
 	b.WriteString(styleTitle.Render("数据目录") + "\n")
-	b.WriteString(styleDim.Render("MAA 作业的输出根目录。默认在**本工具根目录**下的 Guides/。") + "\n")
+	b.WriteString(styleDim.Render("MAA 作业默认导出到程序根目录下的 Guides/。") + "\n")
 	b.WriteString(styleDim.Render("按 Tab 补全路径；留空或按 Esc 则不修改。") + "\n\n")
 	s.in.Width = max(20, c.w-4)
 	b.WriteString("> " + s.in.View() + "\n\n")

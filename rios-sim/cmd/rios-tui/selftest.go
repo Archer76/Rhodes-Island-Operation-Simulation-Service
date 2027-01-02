@@ -112,7 +112,7 @@ func runSelftest(stages []data.StageRecord, zones []data.ZoneRecord) (rc int) {
 		}
 	}
 	//: ★★ 2026-09-27 **反转**：09-26 那笔「六星档不做」是**弄错了** —— 15～17 章的
-	//: 六星是**险地作战**（等效于突袭），博士裁定加回；模拟器不做沙盘推演 ⇒ 实际
+	//: 六星是**险地作战**（等效于突袭），项目裁定加回；模拟器不做沙盘推演 ⇒ 实际
 	//: 打的是它的四星版本（`#s` 与同名普通档共用 `data_path`）。⇒ 这一条从
 	//: 「必须为 0」翻成「必须在场」，并钉住**数据事实**：45 = 16（15 章）＋15（16 章）
 	//: ＋14（17 章）。它与建库白名单无关，所以不随口径漂；将来上游加了新的险地作战
@@ -148,7 +148,7 @@ func runSelftest(stages []data.StageRecord, zones []data.ZoneRecord) (rc int) {
 			{"没账号", &appCtx{}},
 			{"有名册", &appCtx{roster: &rosterData{Source: "skland", Count: 12}}},
 			{"名册取不到", &appCtx{rosterErr: "★ 名册读不出来"}},
-			//: ★ 2026-09-28 新增（博士："已经登陆也会提示未登录，两句提示共存了"）：
+			//: ★ 2026-09-28 新增（需求记录："已经登陆也会提示未登录，两句提示共存了"）：
 			//: 刚登录成功、名册还没到 —— 这一档**不许**出现"当前没有登录的账号"。
 			{"刚登录但名册未到", &appCtx{accountNote: "已登录：Archer#6725　游戏uid=10404662"}},
 		}
@@ -158,18 +158,18 @@ func runSelftest(stages []data.StageRecord, zones []data.ZoneRecord) (rc int) {
 				blank = s.what
 			}
 		}
-		check("c011", "登录账号栏四档都有话说（不留空白）", blank == "",
+		check("c011", "账号栏在四种登录状态下均有提示", blank == "",
 			fmt.Sprintf("空白的那一档：%q（四档：没账号／有名册／名册取不到／刚登录名册未到）", blank))
 		//: ★ 自相矛盾那条：刚登录成功时**不许**再说"当前没有登录的账号"
 		justLogged := ansi.Strip((&appCtx{
 			accountNote: "已登录：Archer#6725　游戏uid=10404662"}).accountLine())
-		check("c012", "★ 刚登录成功 ⇒ 不再说「当前没有登录的账号」（两句提示不许共存）",
+		check("c012", "登录成功后仅提示名册状态",
 			!strings.Contains(justLogged, "当前没有登录的账号") &&
-				strings.Contains(justLogged, "名册还没取到"),
+				strings.Contains(justLogged, "账号已登录，尚未获取名册"),
 			firstLineWith(justLogged, "登录"))
 		//: 负对照：**真的**没登录时那句话必须还在（别把这条修成"永远不说"）
 		noAcct := ansi.Strip((&appCtx{}).accountLine())
-		check("c013", "负对照：真没登录时仍说「当前没有登录的账号」",
+		check("c013", "负对照：未登录时仍显示「当前没有登录的账号」",
 			strings.Contains(noAcct, "当前没有登录的账号"), firstLineWith(noAcct, "当前"))
 		//: 负对照：这把尺子**对已知的空**必须给得出「空」。只写纯 ANSI 转义
 		//: （肉眼看着是空白的那种）也算空——否则上面那条绿可能只是尺子眼瞎。
@@ -220,7 +220,7 @@ func runSelftest(stages []data.StageRecord, zones []data.ZoneRecord) (rc int) {
 		press(r, "enter")
 		if screenName(r.top()) == "*main.envScreen" {
 			check("c027", "多档环境的部会先过环境屏", true, "envScreen")
-			check("c028", "环境屏首行是「全部关卡」（博士 2026-09-27 定名，逐条见五之九）",
+			check("c028", "环境屏首行是「全部关卡」（2026-09-27 确定名称，逐条见五之九）",
 				strings.Contains(r.View(), "全部关卡"), "全部关卡")
 			r.top().(*envScreen).cursor = 0
 			press(r, "enter")
@@ -265,7 +265,7 @@ func runSelftest(stages []data.StageRecord, zones []data.ZoneRecord) (rc int) {
 
 	fmt.Println("== 五之二 · 退回的落点：关卡屏 esc／解算屏 q 都退到「选章节」==")
 	//: ★ 2026-09-27 新加。此前**没有任何断言**盯这两处 —— 旧自检只断言了
-	//: 「章屏 esc ⇒ 回准备屏」（上面第四节），而博士实测报的恰恰是这两处：
+	//: 「章屏 esc ⇒ 回准备屏」（上面第四节），而实测反馈恰恰是这两处：
 	//: 关卡屏按 esc 弹回了准备屏、解算屏按 q 也是。
 	//:
 	//: 根因是导航模型：屏交结果时**弹掉自己**、由回调压下一屏 ⇒ 走到关卡屏时
@@ -302,7 +302,7 @@ func runSelftest(stages []data.StageRecord, zones []data.ZoneRecord) (rc int) {
 		check("c039", "解算屏按 q（中止）⇒ 退回**选章节**（不是准备屏，也不是「问编队」）",
 			screenName(r4.top()) == "*main.chapterScreen", screenName(r4.top()))
 	}
-	//: ★ 2026-09-28 博士：「选关之后那个提示，只要进入了任意另一个屏幕就可以消失」。
+	//: ★ 2026-09-28 需求记录：「选关之后那个提示，只要进入了任意另一个屏幕就可以消失」。
 	//: 口径＝**换屏而这一步没产生新提示 ⇒ 旧提示清掉**；要给新提示的（例：拦下时那句
 	//: 在压屏回调里设）天然被保住。两条一起看才说明这把尺子不瞎：
 	{
@@ -311,7 +311,7 @@ func runSelftest(stages []data.StageRecord, zones []data.ZoneRecord) (rc int) {
 		press(rN, "enter") //: 准备屏 → 选章节（栈深 2）
 		rN.ctx.note = "已取回这一关的地图（main_01-07，45.0 KB）"
 		press(rN, "esc") //: 退回准备屏：换屏且没人说话 ⇒ 旧提示该消失
-		check("c040", "★ 换屏后旧提示消失（博士：选关那句不许一直显示）",
+		check("c040", "★ 换屏后旧提示消失（选关提示仅在当前页面显示）",
 			rN.ctx.note == "" && screenName(rN.top()) == "main.welcomeScreen",
 			fmt.Sprintf("note=%q 栈顶=%s", rN.ctx.note, screenName(rN.top())))
 		//: 负对照：**换屏时自己设的提示必须留住**（否则上面那条只是"清了所有提示"）。
@@ -327,7 +327,7 @@ func runSelftest(stages []data.StageRecord, zones []data.ZoneRecord) (rc int) {
 
 	fmt.Println("== 五之三 · 章节屏的搜索框（Python `Input #kw` 的等价物）==")
 	//: ★ 2026-09-27 新加：Python 的 `ChapterPickScreen` 有 `Input #kw`
-	//: （`app.py:1222`），Go 这一版此前**连字段都没有**（博士实测报「搜索框没了」）。
+	//: （`app.py:1222`），Go 这一版此前**连字段都没有**（实测报「搜索框没了」）。
 	//: 这里盯四件事：空关键词不筛、能筛出唯一一条、**全角也筛得出来**
 	//: （`narrowHalf` 那条：中文输入法全角是常态）、筛不着时**不乱选**。
 	{
@@ -543,7 +543,7 @@ func runSelftest(stages []data.StageRecord, zones []data.ZoneRecord) (rc int) {
 				clickY, clickX := box.line+r7.bodyTop(), box.x+box.w/2
 				r7.Update(tea.MouseMsg{Action: tea.MouseActionPress,
 					Button: tea.MouseButtonLeft, X: clickX, Y: clickY})
-				check("c063", "★ 鼠标点分类行 ⇒ 切到点中的那一项（博士原来的操作方式）",
+				check("c063", "★ 鼠标点分类行 ⇒ 切到点中的那一项（原有操作方式）",
 					ss7.prof == "MEDIC",
 					fmt.Sprintf("点 (%d,%d) → %q", clickX, clickY, ss7.prof))
 				keep := ss7.prof
@@ -760,9 +760,9 @@ func runSelftest(stages []data.StageRecord, zones []data.ZoneRecord) (rc int) {
 				}
 			}
 			view9 := r9.View()
-			check("c082", "筛到空集时屏上说清原因（名册有 N 人／当前筛选没人），不是含糊一句",
+			check("c082", "筛选结果为空时显示名册人数和筛选提示",
 				len(ss9.visible()) == 0 &&
-					strings.Contains(view9, "当前筛选下一个人都没有"),
+					strings.Contains(view9, "无符合筛选条件的干员") && strings.Contains(view9, "名册共"),
 				fmt.Sprintf("可见 %d 人", len(ss9.visible())))
 			ss9.setProf(0)
 			ss9.trIdx = 0
@@ -775,7 +775,7 @@ func runSelftest(stages []data.StageRecord, zones []data.ZoneRecord) (rc int) {
 	fmt.Println("== 五之八 · 控件清单（「这一屏应当有哪个控件」）==")
 	//: ★ 2026-09-27 新加。**这一类断言本身就是那一批问题的病根**：旧自检只断言
 	//: **屏名与栈深**（见第四／五节），所以一个控件**整件消失**它照样全绿 ——
-	//: 博士实测报的三条（章节屏搜索框、关卡屏难度下拉、选人屏筛选）全是这么溜过去的。
+	//: 实测反馈三条（章节屏搜索框、关卡屏难度下拉、选人屏筛选）全是这么溜过去的。
 	//:
 	//: 这张表 = 各屏的**交互件清单**（照参照实现逐条点出来的）。每一项配一个
 	//: **行使性**探针 —— 不是"字段在不在"，而是"它还能不能干活"；
@@ -799,7 +799,7 @@ func runSelftest(stages []data.StageRecord, zones []data.ZoneRecord) (rc int) {
 		csI := &chapterScreen{}
 		ssI := newSquadPickScreen(invCtx, nil)
 		stI := &stageScreen{heading: "全部关卡（清单探针）", rows: stages}
-		//: ★ 2026-09-28 博士：「选助战界面要加上一个搜索框」。探针与另两屏同一个形状
+		//: ★ 2026-09-28 需求记录：「选助战界面要加上一个搜索框」。探针与另两屏同一个形状
 		//: —— 它这一屏的候选来自**全量表**（与名册无关），所以造一个自带两行的实例，
 		//: 不依赖本机有没有名册/全量表。
 		supI := &supportPickScreen{rows: []data.OperatorRow{
@@ -842,7 +842,7 @@ func runSelftest(stages []data.StageRecord, zones []data.ZoneRecord) (rc int) {
 				o := stI.diffOptions()
 				return len(o) == 3 && strings.Contains(o[1].label, "关")
 			}},
-			//: ★ 选助战那一屏（博士 2026-09-28 要的搜索框）：打字能改可见条数；
+			//: ★ 选助战那一屏（项目记录 2026-09-28 要的搜索框）：打字能改可见条数；
 			//: 并且**筛不着时不许乱选**（回车要挑不到人）。
 			{"选助战", "搜索框 #kw", "打字能改可见条数", func() bool {
 				supI.box.clear()
@@ -901,7 +901,7 @@ func runSelftest(stages []data.StageRecord, zones []data.ZoneRecord) (rc int) {
 	//: 出现的一层（判据是库里那个 zone 真有 ≥2 档 diff_group，不是按章号写死）。
 	//:
 	//: 它的第 0 行是「全部关卡」——**参照实现没有这一行**（`EnvPickScreen` 只列真
-	//: 环境，想跳过去只能 Esc 退回上一层）。博士裁定留着并定名 ⇒ 具名登记的分道
+	//: 环境，想跳过去只能 Esc 退回上一层）。项目裁定留着并定名 ⇒ 具名登记的分道
 	//: 扬镳（登记在 `docs/python-to-go-migration.md`）。
 	//:
 	//: 判据盯两件**性质**，不盯文案：
@@ -1095,13 +1095,13 @@ func runSelftest(stages []data.StageRecord, zones []data.ZoneRecord) (rc int) {
 	//:   会让下面「拦下／放行」的断言全退化成同义反复（满屏 ✓ 零信息量）；
 	//:   而一条恒空的「防绕过」判据等于没写，也要在这里试出来。
 	rulerOK := true
-	if !check("c123", "负对照：混入一位 E2 干员时 allMinLevel 必须为假（尺子要判红）",
+	if !check("c123", "负对照：混入一位 E2 干员时 allMinLevel 必须为假（应当检测到异常）",
 		!allMinLevel([]RosterOperator{{CharID: "x", Name: "甲", Elite: 2, Level: 1}}),
 		fmt.Sprintf("allMinLevel=%v",
 			allMinLevel([]RosterOperator{{CharID: "x", Name: "甲", Elite: 2, Level: 1}}))) {
 		rulerOK = false
 	}
-	if !check("c124", "负对照：提示语检查用在别的话上必须为假（尺子要判红）",
+	if !check("c124", "负对照：提示语检查用在别的话上必须为假（应当检测到异常）",
 		!strings.Contains("与那句话无关的一段文本", squadMinLevelMsg),
 		"别的话里不含那句话") {
 		rulerOK = false
@@ -1124,7 +1124,7 @@ func runSelftest(stages []data.StageRecord, zones []data.ZoneRecord) (rc int) {
 		"\tif !" + sneakCall + " {\n\t\treturn solveVerdict{}\n\t}\n\treturn solveVerdict{}\n}\n"
 	bypassSrc := cleanSrc + "\nfunc sneaky(p []RosterOperator) bool {\n\treturn " + sneakCall +
 		" // 绕过守卫自己再判一遍\n}\n"
-	if !check("c126", "负对照：防绕过扫描器喂「守卫之外多一处调用」必须报 ≥1 处（尺子要判红）",
+	if !check("c126", "负对照：防绕过扫描器喂「守卫之外多一处调用」必须报 ≥1 处（应当检测到异常）",
 		len(guardBypassFindings(bypassSrc)) > 0,
 		fmt.Sprintf("报出 %v", guardBypassFindings(bypassSrc))) {
 		rulerOK = false
@@ -1371,7 +1371,7 @@ func runSelftest(stages []data.StageRecord, zones []data.ZoneRecord) (rc int) {
 	//: 判的是口径 1 那句话：「谁要在别处再判一遍，就会在源码里留下第二处调用点」。
 	_, selfPath, _, pathOK := runtime.Caller(0)
 	if !pathOK {
-		skipPrintln("  （必测未执行：拿不到本文件的编译期路径，防绕过扫描跳过，阻止全绿与发布放行）")
+		skipPrintln("  （必测未执行：拿不到本文件的编译期路径，防绕过扫描跳过，不满足发布条件）")
 	} else {
 		pkgDir := filepath.Dir(selfPath)
 		entries, derr := os.ReadDir(pkgDir)
@@ -1382,7 +1382,7 @@ func runSelftest(stages []data.StageRecord, zones []data.ZoneRecord) (rc int) {
 			}
 		}
 		if derr != nil {
-			skipPrintf("  （必测未执行：读不到本包源码目录 %s，阻止全绿与发布放行。具名原因：%v）\n",
+			skipPrintf("  （必测未执行：读不到本包源码目录 %s，不满足发布条件。原因：%v）\n",
 				pkgDir, derr)
 		} else {
 			scanned, gateDefs := 0, 0
@@ -1422,7 +1422,7 @@ func runSelftest(stages []data.StageRecord, zones []data.ZoneRecord) (rc int) {
 	os.Setenv(envPython, "__rios_no_such_python__")
 	_, berr := fetchRoster()
 	os.Setenv(envPython, oldPy)
-	check("c160", "解释器找不到时**具名失败**（报出解释器名与桥脚本路径）",
+	check("c160", "找不到解释器时报告解释器名称与脚本路径",
 		berr != nil && strings.Contains(berr.Error(), "__rios_no_such_python__") &&
 			strings.Contains(berr.Error(), "rios_bridge.py"),
 		fmt.Sprintf("err=%v", berr))
@@ -1472,7 +1472,7 @@ func runSelftest(stages []data.StageRecord, zones []data.ZoneRecord) (rc int) {
 			fmt.Sprintf("E%d %d级 %s", liveScr.rows[0].Elite, liveScr.rows[0].Level,
 				liveScr.rows[0].Name))
 	} else {
-		skipPrintf("  （必测未执行：桥这次取不到名册，阻止全绿与发布放行。具名原因：%s）\n",
+		skipPrintf("  （必测未执行：桥未获取名册，不满足发布条件。原因：%s）\n",
 			strings.SplitN(lerr.Error(), "\n", 2)[0])
 	}
 
@@ -1598,12 +1598,12 @@ func runSelftest(stages []data.StageRecord, zones []data.ZoneRecord) (rc int) {
 
 	//: 真桥那一段：**真的**向森空岛申请一张二维码（一次性、会自然过期），
 	//: 证明「Python 编码 → 桥给矩阵 → Go 解析 → 画成半格图」这条链是通的。
-	//: 起不来就**未核阻止全绿与发布放行**（具名给原因），不把它算成绿。
+	//: 起不来就**未核不满足发布条件**（具名给原因），不把它算成绿。
 	if st, lerr2 := fetchLoginStart(); lerr2 != nil {
-		skipPrintf("  （必测未执行：桥这次起不了扫码会话，阻止全绿与发布放行。具名原因：%s）\n",
+		skipPrintf("  （必测未执行：桥这次起不了扫码会话，不满足发布条件。原因：%s）\n",
 			strings.SplitN(lerr2.Error(), "\n", 2)[0])
 	} else if st.QRNote != "" {
-		skipPrintf("  （必测未执行：桥说二维码编不出来，阻止全绿与发布放行。具名原因：%s）\n", st.QRNote)
+		skipPrintf("  （必测未执行：桥说二维码编不出来，不满足发布条件。原因：%s）\n", st.QRNote)
 	} else if liveQR, qerr := qrMatrixFromRows(st.QRMatrix); qerr != nil {
 		check("prerequisites", "桥给的矩阵必须解析得动", false, fmt.Sprintf("err=%v", qerr))
 	} else {
@@ -1687,8 +1687,8 @@ func runSelftest(stages []data.StageRecord, zones []data.ZoneRecord) (rc int) {
 		check("c201", "登录成功带回的话三档互不相同",
 			nSame != nKnown && nKnown != nNew && nSame != nNew,
 			fmt.Sprintf("同号=%q｜老号=%q｜新号=%q", nSame, nKnown, nNew))
-		check("c202", "三档都说清了账号条数有没有变多",
-			strings.Contains(nSame, "没有变多") && strings.Contains(nKnown, "没有变多") &&
+		check("c202", "刷新凭据与新增账号分别显示对应提示",
+			strings.Contains(nSame, "未新增账号") && strings.Contains(nKnown, "未新增账号") &&
 				strings.Contains(nNew, "新账号"),
 			fmt.Sprintf("同号=%q｜老号=%q｜新号=%q", nSame, nKnown, nNew))
 
@@ -1865,7 +1865,7 @@ func runSelftest(stages []data.StageRecord, zones []data.ZoneRecord) (rc int) {
 				closePanic = "关了之后还肯发请求"
 			}
 		}()
-		check("c222", "close 可重复调用、空会话不炸、关了之后拒发请求", closePanic == "",
+		check("c222", "重复关闭空会话不会崩溃，关闭后拒绝新请求", closePanic == "",
 			"实得："+closePanic)
 
 		//: 恢复现场：本节起就把配置指到了临时文件（因为本节有两处真会写配置）。后面的节
@@ -1884,7 +1884,7 @@ func runSelftest(stages []data.StageRecord, zones []data.ZoneRecord) (rc int) {
 	//: 消失，`login_poll` 永远看到 `idle`；而症状极其隐蔽（二维码画得出来，扫了没反应）。
 	//: 所以这里必须**真起一个常驻会话**、连着发两条命令、看第二条能不能看见那条会话。
 	if sess, serr := newBridgeSession(); serr != nil {
-		skipPrintf("  （必测未执行：桥这次起不来，阻止全绿与发布放行。具名原因：%s）\n",
+		skipPrintf("  （必测未执行：桥这次起不来，不满足发布条件。原因：%s）\n",
 			firstLineWith(serr.Error(), "★"))
 	} else {
 		defer sess.close()
@@ -1899,7 +1899,7 @@ func runSelftest(stages []data.StageRecord, zones []data.ZoneRecord) (rc int) {
 		if serr2 != nil {
 			check("prerequisites", "常驻会话：login_start 起了扫码会话", false, serr2.Error())
 		} else if st.QRNote != "" {
-			skipPrintf("  （必测未执行：桥说二维码编不出来，阻止全绿与发布放行。具名原因：%s）\n", st.QRNote)
+			skipPrintf("  （必测未执行：桥说二维码编不出来，不满足发布条件。原因：%s）\n", st.QRNote)
 		} else {
 			check("c225", "常驻会话：login_start 给了矩阵", len(st.QRMatrix) > 0,
 				fmt.Sprintf("边长=%d phase=%s", len(st.QRMatrix), st.Phase))
@@ -1937,10 +1937,10 @@ func runSelftest(stages []data.StageRecord, zones []data.ZoneRecord) (rc int) {
 		_ = os.Unsetenv(envEngine)
 	}
 	//: 真往返：`ping` 不需要任何数据，正好用来证「发现 → 起进程 → 写一行 → 读一行 →
-	//: 校 id」这条链。引擎 exe 不在场就**未核阻止全绿与发布放行**（它是随包发的另一个可执行
+	//: 校 id」这条链。引擎 exe 不在场就**未核不满足发布条件**（它是随包发的另一个可执行
 	//: 文件，开发机上未必就在查找路径里 —— 那种"未核"必须看得见）。
 	if ec, err := newEngineClient(); err != nil {
-		skipPrintf("  （必测未执行：这次找不到引擎 exe，阻止全绿与发布放行。具名原因：%s）\n",
+		skipPrintf("  （必测未执行：这次找不到引擎 exe，不满足发布条件。原因：%s）\n",
 			firstLineWith(err.Error(), "找不到引擎"))
 	} else {
 		fields, cerr := ec.call("ping", 7, "", nil, 20*time.Second)
@@ -1969,32 +1969,32 @@ func runSelftest(stages []data.StageRecord, zones []data.ZoneRecord) (rc int) {
 	//:
 	//: 两条一起：正例（真值 8，与原始 JSON 并排核过）＋ 负对照（关卡不存在 ⇒
 	//: **必须具名失败**，不许静默给 0 —— 0 读起来是「这关能上 0 个人」）。
-	//: 引擎或那一关的 JSON 不在场 ⇒ **具名未核**，阻止全绿与发布放行也不假绿。
+	//: 引擎或那一关的 JSON 不在场 ⇒ **具名未核**，不满足发布条件也不假绿。
 	if ec, err := newEngineClient(); err != nil {
-		skipPrintf("  （必测未执行：load 那条链需要引擎 exe，这次找不到。具名原因：%s）\n",
+		skipPrintf("  （必测未执行：load 那条链需要引擎 exe，这次找不到。原因：%s）\n",
 			firstLineWith(err.Error(), "找不到引擎"))
 	} else {
 		opts, lerr := ec.callLoad("main_01-07")
 		if lerr != nil {
 			skipPrintf("  （必测未执行：load main_01-07 取不到（引擎在、但那一关的 JSON 不在本地？）。"+
-				"具名原因：%s）\n", firstLineWith(lerr.Error(), "★"))
+				"原因：%s）\n", firstLineWith(lerr.Error(), "★"))
 		} else {
 			check("c231", "load main_01-07 的 characterLimit = 8（deployLimit 的真值，"+
 				"与原始 JSON 的 characterLimit 并排核过）",
 				opts.CharacterLimit == 8, fmt.Sprintf("实得 %d", opts.CharacterLimit))
 		}
-		//: ★ 2026-09-27 加第二关，**它就是博士当场报的那一关**：发布形态下
+		//: ★ 2026-09-27 加第二关，**它就是已报告的关卡**：发布形态下
 		//: 「取部署人数上限失败（main_09-12）：★ 桥报错：读关卡文件失败 …The system
 		//: cannot find the path specified.」——根因是**逐关 JSON 没人取**
 		//: （`data/gamedata/<镜像>/levels/` 那一层不在），不是引擎或路径写错。
 		//: 处置是给 `rebuild_data.py` 加了一步「关卡文件」（见 docs 的 12.12）。
-		//: 这一条与上面那条**同一处置**：取不到就具名未核，阻止全绿与发布放行也不假绿 ——
+		//: 这一条与上面那条**同一处置**：取不到就具名未核，不满足发布条件也不假绿 ——
 		//: 因为"这批 JSON 在不在盘上"是**数据准备**的状态，不是界面代码的性质。
 		if o2, e2 := ec.callLoad("main_09-12"); e2 != nil {
-			skipPrintf("  （必测未执行：load main_09-12 取不到（博士报过的那一关）。"+
-				"具名原因：%s）\n", firstLineWith(e2.Error(), "★"))
+			skipPrintf("  （必测未执行：load main_09-12 取不到（已报告的关卡）。"+
+				"原因：%s）\n", firstLineWith(e2.Error(), "★"))
 		} else {
-			check("c232", "load main_09-12 的 characterLimit = 8（博士当场报的那一关，"+
+			check("c232", "load main_09-12 的 characterLimit = 8（已报告的关卡，"+
 				"它的 JSON 补进缓存后就该答得上来）",
 				o2.CharacterLimit == 8, fmt.Sprintf("实得 %d", o2.CharacterLimit))
 		}
@@ -2047,7 +2047,7 @@ func runSelftest(stages []data.StageRecord, zones []data.ZoneRecord) (rc int) {
 	//: `func() tea.Msg`，直接调它即可），再喂给屏的消息处理，看状态机走完。
 	//: 使用已建模的玫兰莎（per_op=2、beam=1、1 人）—— 这一条要的是"链通"，不是"搜得好"。
 	if _, err := newEngineClient(); err != nil {
-		skipPrintf("  （必测未执行：找不到引擎 exe，解算那一段阻止全绿与发布放行。具名原因：%s）\n",
+		skipPrintf("  （必测未执行：找不到引擎 exe，解算那一段不满足发布条件。原因：%s）\n",
 			firstLineWith(err.Error(), "★"))
 	} else {
 		solveDir, _ := os.MkdirTemp("", "rios-selftest-solve-")
@@ -2058,7 +2058,7 @@ func runSelftest(stages []data.StageRecord, zones []data.ZoneRecord) (rc int) {
 			pool: []string{"玫兰莎"}, perOp: 2, beam: 1}
 		scr := newSolveScreen(params, []int{1})
 		scr.log("开始解算……")
-		//: ★ 2026-09-28 新增（博士：「似乎完全没有开始解算」「读秒不按秒跳」）：
+		//: ★ 2026-09-28 新增（需求记录：「似乎完全没有开始解算」「读秒不按秒跳」）：
 		//: 心跳是这一屏"在动"的唯一来源。三条：① 起屏就写出"本轮已发出"；
 		//: ② 一跳 ⇒ 独立计数器 +1 且**自己再排下一跳**；③ 停下之后不再排（不空转）。
 		check("c240", "★ 起屏就写出「第 1/N 轮已发给引擎」（否则分钟级的等待里一个字都没有）",
@@ -2102,7 +2102,7 @@ func runSelftest(stages []data.StageRecord, zones []data.ZoneRecord) (rc int) {
 			cmdSolve = act.cmd
 		}
 		if m, ok := msg.(solveRoundMsg); ok && m.err != nil {
-			skipPrintf("  （必测未执行：这一轮解算没跑成，阻止全绿与发布放行。具名原因：%s）\n",
+			skipPrintf("  （必测未执行：本轮解算失败，不满足发布条件。原因：%s）\n",
 				firstLineWith(m.err.Error(), "★"))
 		} else {
 			_ = scr.onMsg(rSolve, msg)
@@ -2191,7 +2191,7 @@ func runSelftest(stages []data.StageRecord, zones []data.ZoneRecord) (rc int) {
 			check("c258", "负对照：名册读不出来时导出具名失败",
 				strings.Contains(rsBad.msg, "★ 导出失败"), rsBad.msg)
 
-			//: 出口：R 回选关页、H 回准备屏、**Esc 什么都不做**（博士 2026-09-17 裁定）
+			//: 出口：R 回选关页、H 回准备屏、**Esc 什么都不做**（项目记录 2026-09-17 裁定）
 			before := len(rRoot.stack)
 			rRoot.Update(keyMsg("esc"))
 			check("c259", "结果屏不挂 Esc（按 Esc 什么都不做，且不退出）",
@@ -2211,7 +2211,7 @@ func runSelftest(stages []data.StageRecord, zones []data.ZoneRecord) (rc int) {
 
 	// =====================================================================
 	fmt.Println("== 十九 · 助战（开关／单独一屏／上限 13／拦截计入／导出带名字）==")
-	//: 口径（博士 2026-09-26）：用助战 ⇒ 编队上限 **13**（自己的 12 ＋ 助战 1）；
+	//: 口径（项目记录 2026-09-26）：用助战 ⇒ 编队上限 **13**（自己的 12 ＋ 助战 1）；
 	//: 助战从**全部干员**里挑（不是名册）；**练度不填、只写名字**；拦截里助战计入。
 	//: 全貌与那条具名登记的后果写在 `support.go` 文件头与 `solveGate` 的注释里。
 	//:
@@ -2232,7 +2232,7 @@ func runSelftest(stages []data.StageRecord, zones []data.ZoneRecord) (rc int) {
 				Profession: "PIONEER", Elite: i % 2, Level: 1})
 		}
 		inv17 := solveGate(noSup12, solveSourceManual, "")
-		if !check("c262", "负对照：不带助战时，12 位全员 ≤E1L1 的编队**仍然拦**（尺子要判红）",
+		if !check("c262", "负对照：不带助战时，12 位全员 ≤E1L1 的编队**仍然拦**（应当检测到异常）",
 			!inv17.Allow && inv17.Branch == gateBlockManual,
 			fmt.Sprintf("Allow=%v 分支=%s", inv17.Allow,
 				solveGateBranchNames[inv17.Branch])) {
@@ -2499,7 +2499,7 @@ func runSelftest(stages []data.StageRecord, zones []data.ZoneRecord) (rc int) {
 	//: 界面自己记着名字不算数（那只证明界面知道）；凭据只有引擎回声
 	//: （`SolveOut.Support`）。那一段的往返参数与第十五段同值（per_op=1、beam=1、1 人）。
 	if _, eerr17 := newEngineClient(); eerr17 != nil {
-		skipPrintf("  （必测未执行：找不到引擎 exe，助战随 solve 送引擎那一条阻止全绿与发布放行。具名原因：%s）\n",
+		skipPrintf("  （必测未执行：找不到引擎 exe，助战随 solve 送引擎那一条不满足发布条件。原因：%s）\n",
 			firstLineWith(eerr17.Error(), "★"))
 	} else {
 		dirE17, _ := os.MkdirTemp("", "rios-selftest-sup-engine-")
@@ -2517,7 +2517,7 @@ func runSelftest(stages []data.StageRecord, zones []data.ZoneRecord) (rc int) {
 			check("prerequisites", "助战随 solve 送到引擎：回来的不是一轮解算结果", false,
 				fmt.Sprintf("%T", msg17))
 		case m17.err != nil:
-			skipPrintf("  （必测未执行：这一轮解算没跑成，阻止全绿与发布放行。具名原因：%s）\n",
+			skipPrintf("  （必测未执行：本轮解算失败，不满足发布条件。原因：%s）\n",
 				firstLineWith(m17.err.Error(), "★"))
 		default:
 			check("c292", "助战随 solve 送到引擎：引擎原样回声（solveOutView.Support）",
@@ -2608,7 +2608,7 @@ func runSelftest(stages []data.StageRecord, zones []data.ZoneRecord) (rc int) {
 		}
 		check("c302", "缺解释器 ⇒ 只计划 Python 一项，且**不动**已经齐的数据",
 			needKeys(noPy) == "python", needKeys(noPy))
-		check("c303", "缺数据 ⇒ 计划里有 data（并给出具名原因）",
+		check("c303", "缺数据 ⇒ 计划里有 data（并给出原因）",
 			needKeys(setupPlanFrom(true, false, false, true)) == "data" &&
 				strings.Contains(setupPlanFrom(true, false, false, true)[0].why, "_level_index.json"),
 			needKeys(setupPlanFrom(true, false, false, true)))
@@ -2621,8 +2621,8 @@ func runSelftest(stages []data.StageRecord, zones []data.ZoneRecord) (rc int) {
 			needKeys(setupPlanFrom(false, false, false, false)))
 		//: 「没有」与「太旧」必须是两句不同的话 —— 对太旧的机器说「没找到 Python」是错话。
 		oldOnly := setupPlanFrom(true, true, true, true)
-		check("c306", "有 Python 但太旧 ⇒ 计划里有 python，且理由是**版本**不是「没找到」",
-			needKeys(oldOnly) == "python" && strings.Contains(oldOnly[0].why, "低于实测过的"),
+		check("c306", "Python 版本低于推荐值时，安装计划标明版本原因",
+			needKeys(oldOnly) == "python" && strings.Contains(oldOnly[0].why, "低于推荐版本"),
 			needKeys(oldOnly)+" / "+oldOnly[0].why)
 		check("c307", "太旧 ＋ 缺派生库 ⇒ 两步都在（那两件事互不替代）",
 			needKeys(setupPlanFrom(true, true, true, false)) == "python,derived",
@@ -2653,7 +2653,7 @@ func runSelftest(stages []data.StageRecord, zones []data.ZoneRecord) (rc int) {
 		check("c311", "真环境（开发树）：解释器与数据都在 ⇒ 计划为空",
 			realKeys == "", "实得："+realKeys)
 
-		//: 一键流程**不许**去拉开发审计用的那几样（博士 2026-09-27 问过一次：
+		//: 一键流程**不许**去拉开发审计用的那几样（项目记录 2026-09-27 问过一次：
 		//: 「为什么 release 包还会拉 wiki 的干员正文和备注」）。判据把它钉住：
 		//: 玩家清单必须**含**那三步硬依赖，且**不含**备注语料／范围索引／外部名册。
 		//: ★ 同日晚些时候博士又裁「关卡数据**随用随取**」⇒「关卡文件」这一步
@@ -2788,7 +2788,7 @@ func runSelftest(stages []data.StageRecord, zones []data.ZoneRecord) (rc int) {
 		check("c329", "★ 重画按上一帧行数上移（第二帧以 \\x1b[4A 开头 ⇒ 不逐帧往下漂）",
 			strings.HasPrefix(w2.String(), "\x1b[4A"),
 			fmt.Sprintf("第二帧 %d 字节、4 行", w2.Len()))
-		//: ★★ 2026-09-28 博士物理机截图（同一行被印了三遍）⇒ 两条钉死：
+		//: ★★ 2026-09-28 实机截图（同一行被印了三遍）⇒ 两条钉死：
 		//:   ① 块高**恒定**＝步数 ＋ 1（给汇总留位）；② 第一帧**先占位再锚定**
 		//:   （先把滚动吃掉，否则贴底时每帧都会偏一行、旧字留在屏上）。
 		check("c330", "★ 第一帧先占位（3 步 ⇒ 先打 4 个空行，再上移 4）",
@@ -2906,7 +2906,7 @@ func runSelftest(stages []data.StageRecord, zones []data.ZoneRecord) (rc int) {
 	}
 
 	fmt.Println("== 二十三 · 关卡随用随取（选定一关才取那一个文件）==")
-	//: ★ 2026-09-27 博士裁：首次运行不再一次下 1765 个关卡文件（98 MB、5～25 分钟），
+	//: ★ 2026-09-27 项目决策：首次运行不再一次下 1765 个关卡文件（98 MB、5～25 分钟），
 	//: 改成**选定那一关时**取那一个（约 60 KB）。这一节盯两件性质：
 	//:   ① 已经在盘上的关 ⇒ 桥**不发请求**（`cached`），只报文件大小；
 	//:      —— 这条防的是"每选一次关都重下一遍"那种看不见的浪费；
@@ -2915,7 +2915,7 @@ func runSelftest(stages []data.StageRecord, zones []data.ZoneRecord) (rc int) {
 	//: 这一节要走 Python 桥；桥不在场时**具名未核**（发布树里它随 eng/ 走，通常在场）。
 	{
 		if _, err := newBridgeClient(); err != nil {
-			skipPrintf("  （必测未执行：这一条要走 Python 桥，这次找不到。具名原因：%s）\n",
+			skipPrintf("  （必测未执行：这一条要走 Python 桥，这次找不到。原因：%s）\n",
 				firstLineWith(err.Error(), "★"))
 		} else {
 			//: ★ 2026-09-28 修（打包自查时红的那一条）：原来**只调一次**就断言
@@ -2926,12 +2926,12 @@ func runSelftest(stages []data.StageRecord, zones []data.ZoneRecord) (rc int) {
 			//: 这样量的是性质本身，与环境无关；首取那次的读数照样印出来当对照。
 			firstFetched, _, ferr := ensureLevelFile("main_09-12")
 			if ferr != nil {
-				skipPrintf("  （必测未执行：预热那一取没成，取不到「已在盘上」这条正例。具名原因：%s）\n",
+				skipPrintf("  （必测未执行：预热那一取没成，取不到「已在盘上」这条正例。原因：%s）\n",
 					firstLineWith(ferr.Error(), "★"))
 			} else {
 				fetched, n, err := ensureLevelFile("main_09-12")
 				if err != nil {
-					skipPrintf("  （必测未执行：ensure_level 没答上来。具名原因：%s）\n",
+					skipPrintf("  （必测未执行：ensure_level 没答上来。原因：%s）\n",
 						firstLineWith(err.Error(), "★"))
 				} else {
 					check("c346", "已在盘上的关 ⇒ 桥不发请求（cached），并报出文件大小",
@@ -2954,13 +2954,13 @@ func runSelftest(stages []data.StageRecord, zones []data.ZoneRecord) (rc int) {
 				//: 那不是"把没地图静默放行"，记成红就是**假红**（打包自查时踩到）。
 				//: ⇒ 取不到那条读数就**具名未核**，别把"网断了"记成"判据红"。
 				skipPrintf("  （必测未执行：这条负对照取不到「索引里没有这一关」的读数。"+
-					"具名原因：%s）\n", firstLineOf(err.Error(), 120))
+					"原因：%s）\n", firstLineOf(err.Error(), 120))
 			}
 		}
 	}
 
 	fmt.Println("== 二十四 · 打开工具时的自动更新检查（纯函数判定）==")
-	//: ★ 2026-09-27 博士：「让用户打开本工具的时候程序自动请求数据文件」。
+	//: ★ 2026-09-27 需求记录：「让用户打开本工具的时候程序自动请求数据文件」。
 	//: 判定抽成纯函数 `updateActions`，判据直接喂六格 —— 不必真联网。
 	//: 最要紧的一条是**负对照**：查不到（未核）时绝不动手，因为把"没问到"
 	//: 说成"有新版本"会让人白下几十 MB。
@@ -2978,7 +2978,7 @@ func runSelftest(stages []data.StageRecord, zones []data.ZoneRecord) (rc int) {
 			{"都旧 ⇒ 先重建、后拉包（顺序即执行顺序）",
 				&updateInfo{Checked: true, DataUpdate: true, PackUpdate: true},
 				"rebuild,pack"},
-			{"nil ⇒ 不炸、不动手", nil, ""},
+			{"nil ⇒ 无异常且不执行更新", nil, ""},
 		}
 		for _, c := range cases {
 			got := strings.Join(updateActions(c.in), ",")
@@ -2990,10 +2990,10 @@ func runSelftest(stages []data.StageRecord, zones []data.ZoneRecord) (rc int) {
 	fmt.Println()
 	final := report.Finish(0)
 	if !final.Passed {
-		fmt.Printf("结论：**未通过** —— 必测 pass=%d fail=%d skip=%d，实际行使=%d；不满足发布门槛\n", final.Summary.Pass, final.Summary.Fail, final.Summary.Skip, final.Summary.Exercised)
+		fmt.Printf("自检未通过。必测通过 %d 项，失败 %d 项，跳过 %d 项，共执行 %d 次检查。未满足发布条件。\n", final.Summary.Pass, final.Summary.Fail, final.Summary.Skip, final.Summary.Exercised)
 		return 1
 	}
-	fmt.Println("结论：**全绿** —— 取数／降级／屏栈／下钻／退回／空数据退路／路径补全／改目录／解算入口守卫（自限拦截·两条路）／防绕过／桥具名失败／询问屏／扫码屏／登录屏（含桥的常驻会话）／引擎客户端／解算屏／结果屏与导出／助战（上限 13·拦截计入）／发布形态（认树·数据根）／首次运行准备（计划层）逐条过")
+	fmt.Printf("自检通过。必测通过 %d 项，失败 %d 项，跳过 %d 项，共执行 %d 次检查。\n", final.Summary.Pass, final.Summary.Fail, final.Summary.Skip, final.Summary.Exercised)
 	return 0
 }
 

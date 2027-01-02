@@ -2,7 +2,7 @@
 //
 // ## 口径（两条，都不是猜的）
 //
-//  1. **槽号**：计划里的 `deploys[*].skill` 是**技能槽号**（0–3）。按博士 2026-09-24 的
+//  1. **槽号**：计划里的 `deploys[*].skill` 是**技能槽号**（0–3）。按项目记录 2026-09-24 的
 //     判定口径，**`0` 不等于「不用技能」**——除了一二星干员是真的没有技能之外，0 都会选到
 //     **玩家的默认技能**；测试期间把 `0` 认定为 `1`。
 //  2. **技能等级**：生产部署先按名册实际练度解析；普通技能等级缺失默认7，
@@ -28,7 +28,7 @@ import (
 	"rios-sim/mechanisms"
 )
 
-// SkillLevelDefault 是名册普通技能等级缺失时的默认等级（博士裁定）。
+// SkillLevelDefault 是名册普通技能等级缺失时的默认等级（项目裁定）。
 // 生产先解析名册实际技能等级与专精；兼容无名册调用才直接用此默认值。
 const SkillLevelDefault = 7
 
@@ -108,7 +108,7 @@ func bindSkillAtLevelWithInputs(charID string, slot, level int, baseATK, baseDEF
 		DEF:      def,
 		RES:      baseRES,
 		Interval: interval,
-		//: ★ 伤害类型：**基准由特性决定**（博士 2026-09-24 口径：特性没写「法术伤害」
+		//: ★ 伤害类型：**基准由特性决定**（项目记录 2026-09-24 口径：特性没写「法术伤害」
 		//: 就一律物理），**技能正文写明「伤害类型变为 …」时按那句话切换**
 		//: （`DamageTypeFromSkillText`：按短语、不按技能名 ⇒ 加一名干员不用改判定）。
 		DamageType: DamageTypeFromSkillText(meta.Description, baseDamageType),

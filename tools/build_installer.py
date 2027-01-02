@@ -192,7 +192,7 @@ def smoke(version: str, exe: Path) -> None:
     print("      玩家数据留下了（静默卸载不弹框、按保留处理）")
 
     #: ★ 与上面那条成对：**代码缓存必须被删掉**，否则「卸载干净」这条打折。
-    #: 三级各自点名（哪一级没删干净要能一眼看出，不能只报一个总数）。
+    #: 三级各自点名（哪一级没删干净要能直接识别，不能只报一个总数）。
     left = [p for p in pyc_fixtures if p.exists()]
     if left:
         die("卸载之后 eng/ 下的 __pycache__ 还在 %d 处 —— [UninstallDelete] 没盖住：\n%s"

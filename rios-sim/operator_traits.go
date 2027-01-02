@@ -157,7 +157,7 @@ const (
 
 // readTraitRangedScale 读「远程攻击时攻击力降低至 v」的 v。
 //
-// ★ 这个 v 用的是**哪一格**为判据、不是几何：博士 2026-09-25 裁定——
+// ★ 这个 v 用的是**哪一格**为判据、不是几何：项目记录 2026-09-25 裁定——
 // 「只要被攻击的敌人在攻击范围内**并且未被月见夜阻挡**，这个时候对这名敌人的攻击
 // 就是远程攻击；如果是被阻挡的敌人那么无论是前后左右都算近战攻击」。
 // ⇒ 判据是「**目标有没有被她挡住**」（`sim.go` 里读 `target.blockedBy != op`），
@@ -220,7 +220,7 @@ const traitSlowKey = "sluggish"
 // 与 `readTraitSplash` / `readHPDrain` 同一个姿势。
 //
 // ★ 值是**秒数**，不是减速比例（减速比例是全局常数 `sluggishSlowPct`＝80%，
-// 博士 2026-09-25 裁定）。出处：`formula.py:585` 的 note
+// 项目记录 2026-09-25 裁定）。出处：`formula.py:585` 的 note
 // 「文案未给时长，数值在黑板 sluggish」；与 `attack@sluggish` 同一条口径。
 //
 // 没有这条就返回 0.0——调用侧不用判空（这个量「没有」就是 0）。
@@ -427,7 +427,7 @@ func isGliderTalent(t resolvedTalent) bool {
 
 // respawnTalentDelta 把天赋黑板上 `respawn_time` 的**平摊减免**加起来。
 //
-// 博士 2026-09-29 裁定：「连天赋／模组的再部署减免一起算」。模组那一份走
+// 项目记录 2026-09-29 裁定：「连天赋／模组的再部署减免一起算」。模组那一份走
 // `moduleKeyMap`（`respawn_time` → `respawnTime`）已经进了面板的 `total`，
 // 天赋这一份不在那条路上，所以在 `CalculateOperator` 里单独折。
 //

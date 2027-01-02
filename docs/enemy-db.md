@@ -35,7 +35,7 @@ python -m ak_tactic enemydb sql "select page,name,grade from enemy where grade='
 python -m ak_tactic enemydb info                 # 版本戳与行数
 ```
 
-> 别和 `python -m ak_tactic enemy 源石虫` 搞混：那条是**实时**从 gamedata 取一个
+> 别和 `python -m ak_tactic enemy 源石虫` 混淆：那条是**实时**从 gamedata 取一个
 > 敌人的图鉴与数值（走 `EnemyLibrary`，不碰这个库）。
 
 ---

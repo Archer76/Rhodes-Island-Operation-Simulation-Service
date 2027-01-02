@@ -1520,7 +1520,7 @@ def check_blessing(stage, lib, calc, book_t) -> None:
     print("     —— 语义：免死仅一次、回满血、自身冻结 ——")
     u = make_unit(calc, CID, elite=2, level=90, trust=100)
     # 面板抄在这里是为了让断言可读：回满血的判据是 hp == max_hp，
-    # 不是某个写死的数；但 max_hp 变了要能一眼看出来。
+    # 不是某个写死的数；但 max_hp 变了要能直接识别来。
     check("面板 max_hp = 2058（E2 L90 满信赖）", close(u.max_hp, 2058, 0.5),
           f"实得 {u.max_hp:.1f}")
     u.blessing_save = 8.0
@@ -6206,7 +6206,7 @@ def check_pierce_arrow(stage, lib, calc, book_t) -> None:
     check("  被推走的靶子**只吃 1 次结算**（第一笔就把它送出碰撞半径，接触就此结束）",
           len(phys_hits) == 1 and len(mine) == 2,
           f"实得 {len(phys_hits)} 次（连法术共 {len(mine)} 笔）")
-    # **博士 2026-09-18 裁定**：同一条龙之箭碰不到同一个敌人第二次——弹道
+    # **项目记录 2026-09-18 裁定**：同一条龙之箭碰不到同一个敌人第二次——弹道
     # 10 格/秒，被推走的敌人在那 1 秒推动冷却里回不到它前面。
     # 所以这里要证明的是"箭**确实飞到了它前面**，但没再结算"：
     # 不是打不着，而是规则上不再碰。

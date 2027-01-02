@@ -117,7 +117,7 @@ GAMEDATA_TABLES: tuple[str, ...] = (
 
 #: **引擎直接读**的 ark-nights 文件（与 excel 那族不同源，所以单列）。
 #:
-#: ★ 2026-09-29 补（博士实测：「进入解算会报读敌人库失败」）：`rios-sim` 的
+#: ★ 2026-09-29 补（实测：「进入解算会报读敌人库失败」）：`rios-sim` 的
 #: `LoadEnemyLibrary()`（`enemy.go:183`）读的就是这份 `enemy_database.json`（约 6.4 MB），
 #: 而首启取数**从来没取过它** —— 开发树里有（早先留下的），全新发布树里没有 ⇒
 #: 一进解算就「读敌人库失败（…\enemydata\enemy_database.json）：open …」。

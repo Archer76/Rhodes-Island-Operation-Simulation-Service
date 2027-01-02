@@ -569,7 +569,7 @@ def check_squad_keys() -> None:
     check("SquadList 显式把 space 的提示亮出来", "space" in shown, str(shown))
     enter_b = [b for b in SquadPickScreen.BINDINGS if b.key == "enter"]
     list_enter = [b for b in SquadList.BINDINGS if b.key == "enter"]
-    # 博士实测报过两个**相反方向**的 bug，这一条把两头同时钉住：
+    # 实测报过两个**相反方向**的 bug，这一条把两头同时钉住：
     #   ① 回车被列表吃掉 → 永远进不了解算（旧的 `priority=True` 是治它的，
     #      但那会连下拉框的回车一起抢走 → ② 门槛下拉框打不开、确认不了）。
     # 现在的分工：**列表这边让**（`skip_enter` → `SkipAction`），屏上不抢。
@@ -711,7 +711,7 @@ def check_maa_export() -> None:
     check("minimum_required 在", bool(data.get("minimum_required")),
           str(data.get("minimum_required")))
 
-    # ---- ③b 人读清单里的模组写法：**模组名 + 类型字母 + 等级**（博士 2026-09-18 定）
+    # ---- ③b 人读清单里的模组写法：**模组名 + 类型字母 + 等级**（项目记录 2026-09-18 定）
     #
     # 原先印的是模组 id 加括号（`uniequip_002_chen3(X→1)`）：id 与 MAA 的编号都
     # 不是游戏里看得见的东西，照着抄不下去。名字与字母才是。
@@ -1018,7 +1018,7 @@ def check_welcome() -> None:
     check("一栏坏了不连累另一栏",
           "干员库" in got["acct_err"], got["acct_err"][:60])
 
-    # ---- 博士 2026-09-18 删掉的那两处小注 + 那三行说明
+    # ---- 项目记录 2026-09-18 删掉的那两处小注 + 那三行说明
     check("主界面**不再印登录账号 id**（「（登录账号 …）」删了）",
           "登录账号" not in got["acct"], got["acct"].splitlines()[0][:70])
     check("主界面数据目录栏**不再印「默认目录／当前设置」那个小注**",
@@ -1035,7 +1035,7 @@ def check_welcome() -> None:
           and "算出一份能过的编队" not in wseg
           and "#intro" not in wseg)
 
-    # ---- 矮窗口里那个「名册/干员库」不能再掉到屏幕外（博士 2026-09-18 第二次报）
+    # ---- 矮窗口里那个「名册/干员库」不能再掉到屏幕外（项目记录 2026-09-18 第二次报）
     #
     # 他的终端大约 20 行，而改前这一屏的内容排在 30 行以下：**值全在下沿之外**，
     # 只剩标题行看得见——他两次报的现象（「只看见四行标题」与「没有名册那句」）
@@ -1239,7 +1239,7 @@ def check_stage_layers() -> None:
               "剧情体验" in names and "标准实战" in names, str(names))
         check("第九章**没有**磨难险地（那是第 10-14 章才有）",
               "磨难险地" not in names, str(names))
-        # 博士 2026-09-17 裁定：第九章的「通用」保留。
+        # 项目记录 2026-09-17 裁定：第九章的「通用」保留。
         # 需求原文只列了两条（剧情体验/标准实战），但第 9 章实际有第三档
         # diff_group=ALL 的 4 关；藏起来它们就没有第二个入口了。
         check("第九章的「通用」保留（博士裁定：那些就放在通用）",
@@ -1260,7 +1260,7 @@ def check_stage_layers() -> None:
               "它的 name_first 是英文）",
               fifteen["title"] == "第十五章　离解复合", fifteen["title"])
 
-    # --- 主线标题的写法：`第七章　苦难摇篮`（博士 2026-09-18）---
+    # --- 主线标题的写法：`第七章　苦难摇篮`（项目记录 2026-09-18）---
     import re as _re
 
     from ak_tactic.db import DEFAULT_DB_PATH as _DB_PATH
@@ -1819,7 +1819,7 @@ def check_squad_rows() -> None:
     check("选中的那一项在渲染里被反显（`reverse`）",
           any("reverse" in str(span.style) for span in text.spans), str(text.spans))
 
-    # **格子坐标必须等于画出来的列**。这一条是博士实测报上来的 bug：
+    # **格子坐标必须等于画出来的列**。这一条是实测报上来的 bug：
     # `_layout` 里按 gap 推进坐标、`render()` 却没把那几格空格写进 Text，
     # 于是 `_boxes` 越往右偏得越多（第 k 项偏 k*gap 列）——点左边几项就点错人。
     # 判据从**渲染出来的字符串**里数，不从布局里算（自己算就是自证自洽）。
@@ -3156,7 +3156,7 @@ def _check_login_wizard_body(A, skland, tmp: Path, conf: Path, read_cfg) -> None
         async with app3.run_test(size=(120, 44)) as pilot:
             await pilot.pause()
             got["third"] = type(app3.screen).__name__
-            # O 现在挂在登录屏上（博士 2026-09-18 搬过去的），所以先按 L 进去
+            # O 现在挂在登录屏上（项目记录 2026-09-18 搬过去的），所以先按 L 进去
             await pilot.press("l")
             await pilot.pause()
             got["after_l"] = type(app3.screen).__name__
@@ -3189,7 +3189,7 @@ def _check_login_wizard_body(A, skland, tmp: Path, conf: Path, read_cfg) -> None
             got["after_logout_cfg"] = read_cfg()
             got["cred_left"] = sorted(p.name for p in tmp.glob("cred_*.json"))
 
-        # ---- 已登录时：Esc 直接回主界面；登录成功**自动**回主界面（博士 2026-09-18）
+        # ---- 已登录时：Esc 直接回主界面；登录成功**自动**回主界面（项目记录 2026-09-18）
         skland.save_cred({"hgToken": "hg-x", "cred": "cr-x", "token": "tk-x",
                           "userId": "9d1", "stage": "ready"})
         skland.set_game_uid("9d1", "90000001", nick="测试博士", channel="官服")
@@ -3280,7 +3280,7 @@ def _check_login_wizard_body(A, skland, tmp: Path, conf: Path, read_cfg) -> None
           not got["after_logout_cfg"].get("login_prompt"),
           str(got["after_logout_cfg"]))
 
-    # ---- 博士 2026-09-18 那一组：登已有账号要说话 · 账号列表口径 · Esc/登录成功直接回车
+    # ---- 项目记录 2026-09-18 那一组：登已有账号要说话 · 账号列表口径 · Esc/登录成功直接回车
     check("已有账号时启动**不拦登录向导**（直接落在 [0]）",
           got["logged_start"] == "WelcomeScreen", got["logged_start"])
     check("**已登录时按 Esc 直接回主界面**，不再弹「是否不登录」",

@@ -29,14 +29,14 @@ import (
 //	「如果玩家在选择干员的时候把所有槽位都选上了小于等于精一1级的干员，就提示
 //	 『本模拟器不希望被用于暴力破解自限玩法』并退回干员选择界面。」
 //
-// 博士当天确认的三条口径（2026-09-26，**改口径先改这一段**）：
+// 当日确认的三条口径（2026-09-26，**改口径先改这一段**）：
 //
 //  1. **闸门放在解算入口**：判定收成**一个**守卫 `solveGate`，手选与自动编队
 //     **两条路都必须过它**，以后写解算屏时**绕不过去**。原实现把判定写在选人屏
 //     的回调里，只有手选那条路经过 —— 那正是这条口径要修掉的东西。
 //  2. **两条路都拦**（★ 口径变更，登记）：自动编队（「不用，让程序自己挑」）
 //     **同样拦**。当天早上那版曾裁定「程序自己挑出来的放行」（理由是"那是程序挑的、
-//     不是玩家在自限"，外加"整册低练度的新号否则走不下去"），博士随即**撤销**该豁免：
+//     不是玩家在自限"，外加"整册低练度的新号否则走不下去"），随后撤销该豁免：
 //     判据是**编队的练度**，不是「谁挑的」。⇒ 守卫里**没有豁免分支**，`solveSource`
 //     只决定拦下之后退回哪一屏，**不决定拦不拦**。
 //  3. **不要槽位条件**：判定就是「**选了人** 且 **全员 ≤ E1L1** ⇒ 拦」。原先那条
@@ -44,7 +44,7 @@ import (
 //     **这就是规则本身**。⇒ 守卫签名里**没有** `slotLimit`；屏上那行
 //     「槽位 N 人／槽位：未知」照旧显示，但**不参与判定**（它是给玩家看的信息）。
 //
-// 判定范围（博士明确）：**精英0 1级 到 精英1 1级（含两端）**。
+// 判定范围（需求明确）：**精英0 1级 到 精英1 1级（含两端）**。
 //
 // 为什么要有这条：本模拟器是**帮玩家在真实名册里找出打得过的编队**用的。把编队
 // 填成初始练度，是拿它去替玩家**暴力破解自限玩法**（「全员精零一级通关」那类挑战）
@@ -61,7 +61,7 @@ const squadMinLevelMsg = "本模拟器不希望被用于暴力破解自限玩法
 
 // isMinLevel 是这条政策的**原子判定**：一名干员是否落在「精英0 1级 到 精英1 1级」。
 //
-// 照博士给的判定式原样写 `level <= 1`（而不是 `level == 1`）。等级 0 不出现在
+// 照既定判定式原样写 `level <= 1`（而不是 `level == 1`）。等级 0 不出现在
 // 真实名册里（森空岛的 level 最小是 1），所以两种写法在实际数据上等价；
 // 但判据要跟**原式**一致，不在这里悄悄改语义。
 func isMinLevel(op RosterOperator) bool {
@@ -112,7 +112,7 @@ const (
 	//: 手选、非空、全员低练度 ⇒ **拦**。
 	gateBlockManual
 	//: 自动、非空、全员低练度 ⇒ **拦**。★ 口径 2（2026-09-26）：早上那版这里是一条
-	//: 「自动编队豁免」，博士当天下文撤销 —— 现在它与手选那条一样是拦下的分支，
+	//: 「自动编队豁免」，当日后续决策撤销 —— 现在它与手选那条一样是拦下的分支，
 	//: 只是拦下之后退回的屏不同。**不许**在这里加回豁免。
 	gateBlockAuto
 
@@ -169,7 +169,7 @@ type solveVerdict struct {
 //
 //	**这道闸拦不住「1 位助战 ＋ 11 位 E0L1」的编队。**
 //
-// 这是博士 2026-09-26 两条口径（4 助战计入判定 ＋ 1 助战占一格）合起来的必然结果。
+// 这是项目记录 2026-09-26 两条口径（4 助战计入判定 ＋ 1 助战占一格）合起来的必然结果。
 // 按口径就这么实现，如实登记在这里与 `support.go` 的文件头；**要改先改口径**，
 // 不要在守卫里偷偷补一条别的判定（那会让「唯一判定」变成两处）。
 //
@@ -315,15 +315,15 @@ func (s *squadAskScreen) view(c *appCtx) string {
 	rows := []string{}
 	if c.roster != nil {
 		rows = append(rows, pad("不用，让程序自己挑", 24)+
-			"直接从名册里找组合，这一轮你不指定人")
+			"从名册中自动选择干员")
 		rows = append(rows, pad("我自己选", 24)+
 			fmt.Sprintf("进选人界面，从名册的 %d 人里勾", len(c.roster.Operators)))
 	} else {
 		//: 名册取不到也要把两条路**都**列出来，并在下面具名写清为什么
 		//: ——「我自己选」进得去，只是里面没有可勾的人。
 		rows = append(rows, pad("不用，让程序自己挑", 24)+
-			"直接从名册里找组合，这一轮你不指定人")
-		rows = append(rows, pad("我自己选", 24)+"进选人界面（现在没有名册）")
+			"从名册中自动选择干员")
+		rows = append(rows, pad("我自己选", 24)+"手动输入干员名称（暂无名册）")
 	}
 	return renderList(c, "选编队　要不要手动加人", rows, s.cursor) + "\n" + c.rosterLine()
 }
@@ -523,7 +523,7 @@ func (s *squadPickScreen) setSub(i int) {
 
 // onMouse 认这一屏的鼠标：**点分类行的那一项就切到那一项**。
 //
-// 这是博士原来的操作方式（`tools/check_tui.py:1932` 原文：「**鼠标**：点分类行上的
+// 这是原有操作方式（`tools/check_tui.py:1932` 原文：「**鼠标**：点分类行上的
 // 某一项（**博士是拿鼠标挑的**）」）。坐标已由 `root.Update` 换算成这一屏 body 内的
 // 行／列 ⇒ 直接查上一次画出来的命中表。
 func (s *squadPickScreen) onMouse(_ *appCtx, m tea.MouseMsg) (screen, action) {
@@ -638,8 +638,8 @@ func (s *squadPickScreen) view(c *appCtx) string {
 	//: 长得一样（都是空列表），但处置完全不同（去取名册 vs 放宽筛选）。
 	if len(rows) == 0 && len(s.rows) > 0 {
 		return renderPickList(c, head, rows, s.cursor,
-			fmt.Sprintf("  （名册里有 %d 人，当前筛选下一个人都没有"+
-				" —— 放宽练度门槛或职业）", len(s.rows)))
+			fmt.Sprintf("  （名册共 %d 人，无符合筛选条件的干员"+
+				"。请降低练度要求或调整职业筛选）", len(s.rows)))
 	}
 	return renderPickList(c, head, rows, s.cursor)
 }
@@ -830,14 +830,14 @@ func renderPickList(c *appCtx, head []string, rows []string, cursor int,
 func (c *appCtx) rosterLine() string {
 	if c.rosterErr != "" {
 		first := strings.SplitN(c.rosterErr, "\n", 2)[0]
-		return styleDim.Render("★ 名册：取不到 —— " + first)
+		return styleDim.Render("★ 无法获取名册：" + first)
 	}
 	if c.roster == nil {
 		return styleDim.Render("名册：尚未读取")
 	}
 	flag := "完整（含专精与模组等级）"
 	if !c.roster.Complete {
-		flag = "**降级来源**（没有专精与模组等级）"
+		flag = "备用名册（不含专精与模组等级）"
 	}
 	return styleDim.Render(fmt.Sprintf("名册：%d 人　来源 %s　%s",
 		len(c.roster.Operators), c.roster.Source, flag))
@@ -917,7 +917,7 @@ func (r *root) enterSolve(picked []RosterOperator, src solveSource) solveVerdict
 		if reason == "" {
 			reason = "桥的 roster 应答里没有 path"
 		}
-		c.note = "名册没有可用路径，解算跑不起来：" + reasonOf(reason)
+		c.note = "未找到可用的名册路径，无法解算：" + reasonOf(reason)
 		return v
 	}
 	pool, poolNote := solvePool(c)
@@ -948,11 +948,11 @@ func (r *root) enterSolve(picked []RosterOperator, src solveSource) solveVerdict
 		scr.log(fmt.Sprintf("本关最多可部署 %d 人；先按 %d 人找",
 			c.deployLimit, ladder[0]))
 	} else {
-		scr.log(fmt.Sprintf("取不到本关的可部署人数，按编队上限 %d 人封顶", squadCap))
+		scr.log(fmt.Sprintf("无法读取本关的部署上限，按编队上限 %d 人搜索", squadCap))
 	}
 	r.push(scr, onSolveClosed)
 	//: 第一轮 ＋ **心跳**一起排上：心跳是这一屏"在动"的唯一来源（一轮是分钟级，
-	//: 没有心跳时秒数冻住、进度钉在 5%，看着与卡死一样 —— 博士 2026-09-28 实测报的）。
+	//: 没有心跳时秒数冻住、进度钉在 5%，看着与卡死一样 —— 项目记录 2026-09-28 实测报的）。
 	r.pending = tea.Batch(scr.startRound(), solveTickCmd(scr.taskID))
 	return v
 }
@@ -961,7 +961,7 @@ func (r *root) enterSolve(picked []RosterOperator, src solveSource) solveVerdict
 //
 // 正常结束是解算屏自己**压结果屏**（这一屏留在下面），而结果屏的 R／H 走
 // `actPopTo`，那条路**不回调**被弹掉的屏（见 `stack.go` 的 `popTo`）。
-// 中止（`q`／`esc`）⇒ 退回**选章节**（博士 2026-09-27 要的落点；此前是弹回
+// 中止（`q`／`esc`）⇒ 退回**选章节**（项目记录 2026-09-27 要的落点；此前是弹回
 // 「问编队」那一屏，因为屏栈里根本没有更上一层可选）。
 func onSolveClosed(r *root, _ any) {
 	backToChapters(r)

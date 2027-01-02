@@ -15,7 +15,7 @@ import (
 // ## 为什么单独一屏
 //
 // Python 那边原先二维码是登录屏里的一块 `Static`，被上下几个块挤着，高度不够就被
-// 裁掉一截 —— 博士实测「显示不完整扫不了」。二维码**缺一个角就彻底作废**，不能靠
+// 裁掉一截 —— 实测「显示不完整扫不了」。二维码**缺一个角就彻底作废**，不能靠
 // 「大概看得见」来交付。所以它独占一屏、居中、尺寸随内容自适应。
 //
 // ## 矩阵从哪来：Python 给矩阵，Go 负责画
@@ -55,7 +55,7 @@ const qrLowerHalf = "▄"
 // 是一个**看着像二维码**的废图 —— 那种错最难发现（人只会觉得"扫不出来"）。
 func qrMatrixFromRows(rows []string) ([][]bool, error) {
 	if len(rows) == 0 {
-		return nil, errors.New("二维码矩阵是空的（桥没给 qr_matrix）")
+		return nil, errors.New("二维码矩阵为空，登录接口未返回 qr_matrix")
 	}
 	n := len(rows[0])
 	if n == 0 {

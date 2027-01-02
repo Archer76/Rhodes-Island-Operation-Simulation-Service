@@ -22,7 +22,7 @@ func (noStageScreen) view(*appCtx) string {
 	b.WriteString("本地库里的关卡表是空的，选不了关卡。\n\n")
 	b.WriteString("取一次（要联网，约 7 MB / 十秒上下）：\n")
 	b.WriteString("    python -m ak_tactic db stage-fetch\n\n")
-	b.WriteString(styleDim.Render("取不到时它会明确报「关卡名获取失败」，并保留上一版表。"))
+	b.WriteString(styleDim.Render("获取失败时将提示「关卡名获取失败」，并保留上一版数据。"))
 	return b.String()
 }
 

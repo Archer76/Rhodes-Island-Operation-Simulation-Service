@@ -22,7 +22,7 @@ import (
 //
 // ⚠ 概率类机制（第一天赋「语汇演化」的 `prob`）属 roadmap 第六节 **V-2**
 // 「概率机制的结果语义」待裁定项，**不折成期望值**，在 `mechanism_gaps.go`
-// 里作为具名 Gap 拒判——这条是博士 2026-10-24 的裁定，不是本文件的选择。
+// 里作为具名 Gap 拒判——这条是项目记录 2026-10-24 的裁定，不是本文件的选择。
 
 // LogosBattleState 是一名场上逻各斯的可变状态。
 //
@@ -187,7 +187,7 @@ func logosGrantModYSP(op *operator, target *enemy) {
 	op.sp = op.spClock.AddNumeric(op.sp, float64(cfg.ModTraitSP), capSP)
 }
 
-// logosTalent1OnAttack 是第一天赋「语汇演化」的**精确事件**（博士 2026-10-25 裁定）。
+// logosTalent1OnAttack 是第一天赋「语汇演化」的**精确事件**（项目记录 2026-10-25 裁定）。
 //
 // 原文（E2 潜能 1）：「对一个目标发起攻击时，有 40% 几率额外对攻击范围内一个
 // 随机目标造成相当于攻击力 60% 的法术伤害并使其停顿 0.8 秒」。

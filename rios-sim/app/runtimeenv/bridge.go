@@ -163,8 +163,8 @@ func (b *BridgeClient) Call(ctx context.Context, cmd string, id int, extra map[s
 
 func bridgeStartError(b *BridgeClient, err error) error {
 	if errors.Is(err, exec.ErrNotFound) || errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("无法找到 Python 解释器 %q。请确认已安装 Python 并加入系统 PATH，或通过环境变量 %s 指定 python.exe 路径。",
-			b.Python, EnvPython)
+		return fmt.Errorf("无法找到 Python 解释器 %q，无法启动脚本 %s。请确认已安装 Python 并加入系统 PATH，或通过环境变量 %s 指定 python.exe 路径。",
+			b.Python, DisplayRelPath(b.Script), EnvPython)
 	}
 	return fmt.Errorf("启动数据服务失败：%v（脚本 %s）", err, DisplayRelPath(b.Script))
 }

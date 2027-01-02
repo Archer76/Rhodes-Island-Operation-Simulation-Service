@@ -111,7 +111,7 @@ python -c "from ak_tactic import formula as F, enemy_formula as E; print(len(F.R
 
 两侧都认 `--bb "k=v,k=v"`（黑板系数，也接受 JSON 对象）与 `--json`。
 **统计命令必须与编译器同口径**：`scan` / `enemy_scan` 报的数就是 CLI 打印给用户的数，
-它们一旦漏挂某个钩子，等于把编译器的成绩报低——已由自检逐行钉死（见第六节）。
+它们一旦漏挂某个钩子，等于把编译器的成绩报低——已由自检逐行验证（见第六节）。
 
 ---
 
@@ -186,7 +186,7 @@ python -c "from ak_tactic import formula as F, enemy_formula as E; print(len(F.R
 | `ally` | 我方阵营 | **敌方阵营**（召唤物、光环） |
 | `enemy` | 敌方 | **我方干员与召唤物** |
 
-写敌人规则时想「这条效果落在谁身上」，答案是**文本的主语**。搞反了不会报错。
+写敌人规则时想「这条效果落在谁身上」，答案是**文本的主语**。顺序颠倒时不会报错。
 
 ### 5.5 中文数字有真数值也有习语
 
@@ -288,7 +288,7 @@ python tools/check_battle.py                 # 战斗基线（三条）
 | `docs/enemy-formula.md` | 敌人侧的全部细节：detemplate 五要点、15 个新 kind、语料特性、算式 pass、逐条坑 | 改敌人规则时**必读** |
 | `docs/formula-units.md` | 量纲裁定台账（人填）+ 未定量纲的键 | 碰到 `UNKNOWN` 时 |
 | `docs/formula-sources.md` | 外部公式取源调研（AKData / calc-framework / wiki 口径与三处分歧） | 要核对结算公式本身时 |
-| `docs/uncertainties.md` | 待博士裁定的清单（项目级问题、误读复查、数据缺口） | 拿不准要不要猜时——**先查这里，别自己定** |
+| `docs/uncertainties.md` | 待裁定的清单（项目级问题、误读复查、数据缺口） | 拿不准要不要猜时——**先查这里，别自己定** |
 
 **水位会漂，别在文档里写死。** 覆盖率的当前值以 `scan` / `enemy_scan` 的输出为准；
 规则条数以 `len(RULES)` / `len(ENEMY_RULES)` 为准。

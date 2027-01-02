@@ -288,7 +288,7 @@ def cmd_logout(req: dict) -> dict:
     return {"result": bool(res)}
 
 
-#: ★ 2026-09-28 修（博士：「又出现了没有名册的问题」）：原来这里是**进程级一次性**标志
+#: ★ 2026-09-28 修（需求记录：「又出现了没有名册的问题」）：原来这里是**进程级一次性**标志
 #: （`_ROSTER_FETCH_TRIED`）。坑在于：界面在**登录之前**就会问一次名册（那时没有凭据），
 #: 那一次把标志置上以后，整条会话里**再也不试**了 —— 于是"登录成功后自动取名册"永远不发车。
 #: 改成**冷却**：同一进程里两次尝试至少隔 `_ROSTER_FETCH_COOLDOWN` 秒（防界面反复问时
@@ -388,7 +388,7 @@ def cmd_roster(req: dict) -> dict:
     r = D.load_roster()
     fetch_note = ""
     if r is None:
-        #: ★ 2026-09-28 博士裁：名册**直接去森空岛取**，取不到才明确提示手动导入。
+        #: ★ 2026-09-28 项目决策：名册**直接去森空岛取**，取不到才明确提示手动导入。
         r, fetch_note = _try_fetch_roster_from_skland()
     if r is None:
         raise LookupError(

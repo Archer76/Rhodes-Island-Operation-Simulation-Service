@@ -117,7 +117,7 @@ func keyIs(k tea.KeyMsg, want string) bool {
 
 // narrowHalf 把中文输入法送来的全角字符折成半角。
 //
-// **自写窄表，不引 `golang.org/x/text`**（博士 2026-09-26 裁定三）：本项目只需要
+// **自写窄表，不引 `golang.org/x/text`**（项目记录 2026-09-26 裁定三）：本项目只需要
 // 这两条规则 —— U+FF01–U+FF5E 逐个减 0xFEE0（ASCII 可见字符的全角区），
 // U+3000 转空格。为一个字符集映射拖进一整个依赖不划算。
 func narrowHalf(s string) string {

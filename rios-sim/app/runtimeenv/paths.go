@@ -19,7 +19,7 @@ const (
 	BridgeRelEng = "eng/tools/rios_bridge.py"
 )
 
-// DataDirCandidates 给出 data 目录候选顺序：exe 同级 data/ -> exe 同级 eng/data/ -> cwd 下 data/。
+// DataDirCandidates 依次返回程序目录下的 data、eng/data 和当前目录下的 data。
 func DataDirCandidates() []string {
 	out := []string{}
 	if exe, err := os.Executable(); err == nil {
@@ -29,11 +29,11 @@ func DataDirCandidates() []string {
 	return append(out, "data")
 }
 
-// FindDataDir 找存在的 data 目录（RIOS_DB 优先），找不到返回空串与尝试过的路径列表。
+// FindDataDir 优先检查 RIOS_DB 指定的文件所在目录或数据目录，未找到时返回空字符串和候选列表。
 func FindDataDir() (string, []string) {
 	tried := DataDirCandidates()
 	if v := os.Getenv("RIOS_DB"); v != "" {
-		tried = append([]string{v}, tried...)
+		tried = append([]string{data.DataDBDir()}, tried...)
 	}
 	for _, c := range tried {
 		if st, err := os.Stat(c); err == nil && st.IsDir() {
@@ -43,10 +43,10 @@ func FindDataDir() (string, []string) {
 	return "", tried
 }
 
-// ResolveDataDir 定位含 akdb.sqlite 的数据目录并设置 RIOS_DB / RIOS_DATA。
+// ResolveDataDir 根据数据库位置设置 RIOS_DATA。显式指定的 RIOS_DB 保持不变。
 func ResolveDataDir() error {
 	if v := os.Getenv("RIOS_DB"); v != "" {
-		root, err := filepath.Abs(v)
+		root, err := filepath.Abs(data.DataDBDir())
 		if err != nil {
 			return err
 		}
@@ -64,7 +64,7 @@ func ResolveDataDir() error {
 	return fmt.Errorf("★ 找不到 akdb.sqlite，找过这两处：\n    %s\n"+
 		"  它是**派生**库（数据源本身要另外取，见 docs/data-sources.md）：\n"+
 		"    python -m ak_tactic db build        # 约 14 秒\n"+
-		"  或显式指定：RIOS_DB=<放 sqlite 的目录>",
+		"  或显式指定：RIOS_DB=<akdb.sqlite 文件或所在目录>",
 		strings.Join(tried, "\n    "))
 }
 
@@ -80,7 +80,7 @@ func IsReleaseTree(dir string) bool {
 	return false
 }
 
-// FindEngineExe 定位引擎可执行文件：RIOS_SIM_BIN（显式指定不存在即具名失败）-> exe 同级 -> 向上最多三层（非发布树）-> cwd。
+// FindEngineExe 优先检查 RIOS_SIM_BIN，显式路径无效时返回错误。未指定时依次检查程序目录、开发环境上级目录（最多三层）及当前目录。
 func FindEngineExe() (string, []string, error) {
 	tried := []string{}
 	hit := func(cand string) bool {

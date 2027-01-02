@@ -627,7 +627,7 @@ func (a waveAction) count() int {
 // interval 取这一条动作的出怪间隔：**照数据来写** —— 有值原样抄（显式 0 就是 0），
 // 只有键缺失／显式 null 才用缺省 1.0。
 //
-// ★ 出怪与支线**共用这一条口径**（博士 2026-09-28 裁）。Python 参照那两条路
+// ★ 出怪与支线**共用这一条口径**（项目记录 2026-09-28 裁）。Python 参照那两条路
 // 的兜底其实不同（`_parse_spawns` 是 `or 0.0`、`_parse_branches` 是 `or 1.0`），
 // 但那是它的实现细节，不是数据的样子 —— Go 不从它那里继承口径。
 func (a waveAction) interval() float64 {
@@ -716,7 +716,7 @@ func parseBranches(raw json.RawMessage) (map[string][]BranchAction, error) {
 				if a.RouteIndex != nil {
 					ri = *a.RouteIndex
 				}
-				//: ★ **照数据来写**（博士 2026-09-28 裁）：有值就原样抄，显式 0 就是 0；
+				//: ★ **照数据来写**（项目记录 2026-09-28 裁）：有值就原样抄，显式 0 就是 0；
 				//: 只有键缺失／显式 null 才用缺省 1.0。**不去复刻** Python
 				//: `_parse_branches` 那个 `or 1.0` 的兜底 —— 那是它自己的口径，
 				//: 不是数据的样子。Go 是从零写的独立实现，跟 Python 有差异不是缺陷。

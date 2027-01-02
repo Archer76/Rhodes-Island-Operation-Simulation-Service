@@ -421,7 +421,7 @@ def render_md(a: dict, rulings: dict[tuple[str, str], str] | None = None) -> str
 
 N_DOC = "秒 / 点 / 格 / 名 / 个 / 次 / 层 / 枚 / 发 / 份 / 颗 / 倍"
 
-#: 对未定键的一句建议。**是建议不是结论**——最终由博士裁定后写回
+#: 对未定键的一句建议。**是建议不是结论**——最终由项目裁定后写回
 #: `RATIO_KEYS` / `FLAT_KEYS`，或补一条上下文判据。
 _SUGGEST: dict[str, str] = {
     "sp": "绝对值（技力点数）",

@@ -1,17 +1,7 @@
-// rios-tui —— R.I.O.S. 的界面本体（Go ＋ bubbletea）。
+// Command rios-tui 提供 R.I.O.S. 终端界面。
+// 界面通过 data 包读取关卡和干员数据，通过逐行 JSON 协议调用独立引擎进程。
 //
-// # 为什么住在子目录
-//
-// `rios-sim` 根目录那批 .go 全是 `package main`，界面与引擎**无法同进程**
-// （迁移图 §6 的硬事实）。把它放进 `cmd/rios-tui` 之后：界面这边可以
-// `import "rios-sim/data"` 直接取数，引擎那边照旧走**子进程 JSON 行协议**。
-// 也正因为这个，`data` 当初才从根包搬成可导入的子包。
-//
-// # 三种跑法
-//
-//	rios-tui                 交互（需要终端）
-//	rios-tui -selftest       无终端自检：逐层渲染并断言，退出码即判据
-//	rios-tui -chapters 等    一次性打印取数结果（给判据与排障用）
+// 无参数启动交互界面，-selftest 执行无终端自检，-chapters 输出章节列表。
 package main
 
 import (
@@ -25,14 +15,8 @@ import (
 	"rios-sim/data"
 )
 
-// main 只做两件收尾相关的事：进门前把控制台调成 UTF-8，出门前还回去。
-//
-// ★ 为什么把真正的工作挪进 `run()`：`os.Exit` **不跑 defer**，而本程序到处用
-// `os.Exit`。把"恢复代码页"留在 main 这一层，才能保证**任何**退出路径都还回去
-// （玩家自己那个窗口里跑完之后被留在 65001 是不礼貌的，也会影响同一窗口里之后的命令）。
-//
-// ★ 这一层也是"双击 exe 就能用"的落点：无参数运行时先自己跑一遍准备（缺件才跑），
-// 于是**不需要** `启动.cmd` 那个壳（博士 2026-09-27 问的正是这件事）。
+// main 在退出前恢复原控制台代码页。os.Exit 不执行 defer，
+// 因此 run 返回退出码，由 main 完成恢复后统一退出。
 func main() {
 	setupConsole()
 	code := run()
@@ -44,7 +28,7 @@ func run() int {
 	var (
 		selftest  = flag.Bool("selftest", false, "无终端自检：逐层渲染并断言，退出码即判据")
 		preflight = flag.Bool("preflight", false, "启动前自检：逐项查发布目录是否完整")
-		setup     = flag.Bool("setup", false, "首次运行准备：缺什么就自动补齐（装 Python 要你点头，其余全自动）")
+		setup     = flag.Bool("setup", false, "准备首次运行环境（安装 Python 前需确认）")
 		dumpCh    = flag.Bool("chapters", false, "打印章节表后退出")
 		dumpEnv   = flag.String("envs", "", "打印该 zone 的环境分层后退出")
 		dumpSt    = flag.String("stages", "", "打印该 zone 的关卡列表后退出（可配 -env 再筛）")
@@ -89,13 +73,13 @@ func run() int {
 			pauseIfInteractive("准备没有做完（上面写了缺什么、怎么补）。做完再双击一次就行。")
 			return code
 		}
-		//: ★ 博士 2026-09-27：「让用户打开本工具的时候程序自动请求数据文件」。
+		//: ★ 项目记录 2026-09-27：「让用户打开本工具的时候程序自动请求数据文件」。
 		//: 数据齐了不代表是新的 —— 打开时顺手查一次（两条很小的请求），
 		//: 有更新就按既有的那两条流程自动处理。查不到（离线）静默跳过。
 		if *noUpd {
-			fmt.Println("（-no-update-check：这次不查上游更新）")
+			fmt.Println("（-no-update-check：本次跳过上游更新检查）")
 		} else if code := maybeAutoUpdate(); code != 0 {
-			pauseIfInteractive("更新没有做完（上面写了缺什么、怎么补）。")
+			pauseIfInteractive("更新未完成，请按上方提示处理。")
 			return code
 		}
 	}

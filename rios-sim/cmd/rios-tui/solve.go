@@ -18,7 +18,7 @@ import (
 // 元素：关卡与人数上限、真实计数、进度条、日志（**只留最后 14 行** —— 这一屏的意义
 // 是"看得见它在动"，不是"留下完整档案"；要看全，结果屏才是那条路）。
 //
-// ## 自动加深（博士 2026-09-18 定的）
+// ## 自动加深（项目记录 2026-09-18 定的）
 //
 // 先按 4 人找（大多数关卡这样就够）；**没找到三星**才加深，步长 2，天花板是这一关的
 // **可部署人数**；取不到就按编队上限 12 封顶**并在日志里说明**（悄悄按 12 搜会让人
@@ -68,7 +68,7 @@ type solveRoundMsg struct {
 
 // solveTickMsg 是**心跳**：每秒一跳，与引擎轮次无关。
 //
-// ★ 2026-09-28 博士实测报的：「解算屏似乎完全没有开始解算」「读秒更新不是按秒跳的」。
+// ★ 2026-09-28 实测反馈：「解算屏似乎完全没有开始解算」「读秒更新不是按秒跳的」。
 // 根因是这一屏原先**只在轮次回来时**才有消息可处理，而一轮是分钟级（实测：同一关，
 // 小参数 2.3s、生产参数 113s）⇒ 屏上秒数冻住、日志停在 0.0s、进度条钉在 5%，
 // 看着与"卡死"一模一样 —— 其实引擎正在烧 CPU。
@@ -128,7 +128,7 @@ type solveScreen struct {
 	err      string
 	best     solveOutView // 跨轮保留最好的（"加人未必更好"）
 	haveBest bool
-	//: ★ 心跳的**独立计数**（博士 2026-09-28 要的）：每秒 +1，由 `solveTickMsg` 驱动。
+	//: ★ 心跳的**独立计数**（项目记录 2026-09-28 要的）：每秒 +1，由 `solveTickMsg` 驱动。
 	//: 显示用它，**不用** `time.Since(t0)` —— 后者只在重画时取一次，屏不重画就冻住。
 	elapsed int
 	//: spinner 的帧号（同一跳里 +1）：让"它在动"这件事一眼可见。
@@ -178,7 +178,7 @@ func newSolveScreen(p solveParams, ladder []int) *solveScreen {
 	s := &solveScreen{p: p, ladder: append([]int(nil), ladder...), t0: time.Now(), running: true,
 		taskID: solveTaskSequence.Add(1)}
 	//: 第一轮的"已发出"也要写进日志：否则从"开始解算……"到第一轮回来（分钟级）
-	//: 中间一个字都没有 —— 那正是博士看到的"像没开始"。
+	//: 中间一个字都没有 —— 那正是用户看到的"像没开始"。
 	s.logRoundStart()
 	return s
 }
@@ -191,7 +191,7 @@ func (s *solveScreen) logRoundStart() {
 
 func (*solveScreen) title() string { return "解算" }
 func (*solveScreen) help() string {
-	return "Q 中止（退回上一步）· 跑完自动进结果屏"
+	return "Q 中止（退回上一步）· 完成后自动显示结果"
 }
 
 // log 往日志里追加一行（只留最后 14 行，照 Python）。
@@ -215,7 +215,7 @@ func (s *solveScreen) currentDepth() int {
 }
 
 // headText 复刻 `_head_text`：正常版四行，**极矮窗口压成两行**（一行都不丢，
-// 丢的只是换行 —— 博士 2026-09-18：「保证终端窗口小的时候也要让玩家看到所有内容」）。
+// 丢的只是换行 —— 项目记录 2026-09-18：「保证终端窗口小的时候也要让玩家看到所有内容」）。
 func (s *solveScreen) headText(c *appCtx) string {
 	code, levelID := "（未选关）", ""
 	if c.stage != nil {
@@ -291,7 +291,7 @@ func (s *solveScreen) view(c *appCtx) string {
 	var b strings.Builder
 	head := "解算中"
 	if s.running {
-		//: 转轮 ＋ 轮次：一眼看出"它在动"、且在第几轮（心跳那件事的可见面）
+		//: 转轮 ＋ 轮次：直接识别"它在动"、且在第几轮（心跳那件事的可见面）
 		head = fmt.Sprintf("解算中 %s　第 %d/%d 轮",
 			spinnerFrames[s.spin%len(spinnerFrames)], s.idx+1, len(s.ladder))
 	}
@@ -343,7 +343,7 @@ func (s *solveScreen) update(c *appCtx, k tea.KeyMsg) (screen, action) {
 	switch {
 	case keyIs(k, "q"), keyIs(k, "esc"):
 		//: 中止 ⇒ **退回上一步**（不是退出程序）。Python 那边原先写成 `app.exit()`，
-		//: Footer 上写着「中止」按下去却把整个程序关掉 —— 博士 2026-09-17 裁定改掉。
+		//: Footer 上写着「中止」按下去却把整个程序关掉 —— 项目记录 2026-09-17 裁定改掉。
 		s.close()
 		s.log("已中止（取消引擎并退回上一步）")
 		return s, action{kind: actBack}
@@ -425,7 +425,7 @@ func (s *solveScreen) onMsg(r *root, msg tea.Msg) action {
 	}
 	//: 没找到三星 ⇒ 加深再试一轮（每深一层都要重跑一遍，日志里已经写了）
 	if s.idx+1 < len(s.ladder) {
-		s.log(fmt.Sprintf("%d 人以内没找到三星，加深到 %d 人再试一轮",
+		s.log(fmt.Sprintf("%d 人以内未找到三星方案，正在将搜索上限提高至 %d 人",
 			m.depth, s.ladder[s.idx+1]))
 		s.idx++
 		s.logRoundStart()
@@ -435,7 +435,7 @@ func (s *solveScreen) onMsg(r *root, msg tea.Msg) action {
 	s.running = false
 	note := m.out.Note
 	if note == "" {
-		note = fmt.Sprintf("加深到 %d 人（本关可部署上限）仍没找到三星，把最接近的那个方案交给你",
+		note = fmt.Sprintf("已搜索至本关部署上限（%d 人），未找到三星方案。以下为最接近目标的方案",
 			m.depth)
 	}
 	s.log(note)
@@ -481,7 +481,7 @@ func (s *solveScreen) finish(c *appCtx, out solveOutView) action {
 	c.solveEvaluated = s.evals
 	c.solveSeconds = time.Since(s.t0).Seconds()
 	if c.solveNote == "" && use.Stars < 3 {
-		c.solveNote = "没找到三星方案（可加大 --beam / --per-op）"
+		c.solveNote = "未找到三星方案，可增大 --beam 或 --per-op"
 	}
 	//: 压结果屏（Python 那边是 `push_screen(ResultScreen())`）
 	return action{kind: actPush, push: newResultScreen()}

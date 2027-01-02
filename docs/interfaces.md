@@ -485,7 +485,7 @@ python -m ak_tactic [--no-cache] <子命令> [参数]
 | `skill.OperatorSkill` / `SkillLevel` / `SkillEffects` | 技能槽 / 某等级 / 解释后的效果 |
 | `skill.parse_effects(bb, duration_type='NONE')` | 把黑板归类进四个箱子——**技能与天赋共用这一个入口** |
 | `skill.resolve_index(level=7, mastery=0)` | （技能等级, 专精）→ `levels` 下标 |
-| `skill.render_description(text, blackboard)` / `format_value(value, spec='')` | 把 `攻击力<@ba.vup>+{atk:0%}</>` 渲染成人话 |
+| `skill.render_description(text, blackboard)` / `format_value(value, spec='')` | 把 `攻击力<@ba.vup>+{atk:0%}</>` 转换为可读说明 |
 | `talent.TalentBook` / `talent.Talent` | 按练度取天赋 |
 | `talent.resolve_talents(char, *, elite=2, level=1, potential=1)` | 挑出真正生效的天赋（每组最多一条） |
 | `talent.talent_candidates(char)` | 摊平成候选列表 |
@@ -739,7 +739,7 @@ python -m ak_tactic [--no-cache] <子命令> [参数]
 | [`formula-maintenance.md`](formula-maintenance.md) | 公式子系统：维护者操作手册 |
 | [`formula-model.md`](formula-model.md) / [`enemy-formula.md`](enemy-formula.md) | 干员侧 / 敌人侧的公式调研记录 |
 | [`operator-db.md`](operator-db.md) / [`enemy-db.md`](enemy-db.md) | 两个库的表结构 |
-| [`archive/README.md`](archive/README.md)（含 [`archive/stage-1-7.md`](archive/stage-1-7.md) / [`archive/stage-sr-ex-8.md`](archive/stage-sr-ex-8.md) / [`archive/stage-sr-6.md`](archive/stage-sr-6.md)） | 历史过程文档归档与早期三关实测报告 |
+| `archive/README.md`（含 `archive/stage-1-7.md` / `archive/stage-sr-ex-8.md` / `archive/stage-sr-6.md`） | 历史过程文档归档与早期三关实测报告 |
 | [`uncertainties.md`](uncertainties.md) / [`formula-units.md`](formula-units.md) | 待裁定清单 / 量纲裁定台账（两份都**由人回填**） |
 | [`../THIRD-PARTY.md`](../THIRD-PARTY.md) | 第三方来源、许可与合规 |
 | [`../README.md`](../README.md) | 项目总览与三条战斗基线 |

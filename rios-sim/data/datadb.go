@@ -1,29 +1,9 @@
 package data
 
-// datadb.go：**只读取数面** —— `data/akdb.sqlite` / `data/enemydb.sqlite`。
-//
-// ## 它为什么存在
-//
-// 2026-09-26 博士裁定「走甲，有现成的数据库当然直接用」。TUI 第 [1] 步（选关卡）与
-// 缺口 ② MAA 导出要的关卡表／技能表／模组表都住在 `akdb.sqlite` 里，而在这之前
-// Go 侧**一行都不碰数据库**（`main.go:31-33` 那条 2026-09-18 的裁定）。详见
-// `docs/python-to-go-migration.md` §七。
-//
-// ## ★ 两条入口**分开命名、不许混**
-//
-//   - `DataRoot()` → `data/gamedata/**`：**非派生**数据（要下载），缺了得重新取；
-//   - 本文件 → `data/*.sqlite`：**派生**库（`python -m ak_tactic db build` 几秒重建），
-//     缺了的处置是**重建**，不是下载。
-//
-// 两者的失效处置不同 ⇒ 合成一个入口会让「缺哪一种」在报错里分不出来。
-//
-// ## 三条纪律
-//
-//  1. **只读**：连接串一律 `mode=ro`。库是多个工具共享的，写坏它等于污染建库产物。
-//  2. **缺库不是崩溃**：返回**具名**错误（`ErrDBMissing`），由调用方决定是提示重建
-//     还是这条支路不走。**不许**静默返回空列表 —— 那与「这一关没有关卡」长得一样。
-//  3. **不做折算**：这里只把库里已经算好的行取出来。练度折算那一整条链在别处，
-//     搬进来只会多一处会漂的实现。
+// 本文件以 mode=ro 读取 akdb.sqlite 和 enemydb.sqlite。
+// 数据库缺失时返回 ErrDBMissing，调用方可提示运行 python -m ak_tactic db build。
+// DataRoot 指向单独下载的游戏源数据。干员练度由上层计算。
+// 数据访问边界见 docs/python-to-go-migration.md 第七节。
 
 import (
 	"database/sql"
@@ -39,7 +19,7 @@ import (
 // ErrDBMissing 是「库不在」这一种失败。调用方据此区分「该重建」与「查询本身有问题」。
 var ErrDBMissing = errors.New("sqlite 库不在")
 
-// DataDBDir 返回放 sqlite 库的目录。`RIOS_DB` 可覆盖（测试与外部树要用）。
+// DataDBDir 返回 SQLite 数据库所在目录。`RIOS_DB` 可覆盖（测试与外部树要用）。
 func DataDBDir() string {
 	if v := os.Getenv("RIOS_DB"); v != "" {
 		// Repository instructions also permit an explicit akdb.sqlite path.
@@ -82,7 +62,7 @@ func OpenReadOnly(name string) (*sql.DB, error) {
 	return db, nil
 }
 
-// OperatorCount 数一下 `operator` 表有多少行。
+// OperatorCount 返回 operator 表的记录数。
 //
 // 给界面首页那句「干员库：已获取（akdb.sqlite N 名）」用 —— 它同时是
 // **启动前自检的第一项**（迁移图 §12.3：缺件要具名报错，不许静默跑出一个空列表；
@@ -100,7 +80,7 @@ func OperatorCount() (int, error) {
 	return n, nil
 }
 
-// OperatorRow 是 `operator` 表里「挑助战干员」要用的那几列。
+// OperatorRow 包含助战选择所需的干员字段。
 //
 // ⚠ 列名照**真 schema**（现查 `pragma table_info(operator)`）：`char_id` / `name` /
 // `profession` 三个都在。库里有 `profession_cn`，但这里**只取英文枚举** —— 中文名走
@@ -111,7 +91,7 @@ type OperatorRow struct {
 	Profession string
 }
 
-// AllOperators 列出**全部干员**（界面挑助战那一屏用它）。
+// AllOperators 返回助战选择界面使用的完整干员列表。
 //
 // # 为什么需要这个口
 //
@@ -126,7 +106,7 @@ type OperatorRow struct {
 // 排序固定 `char_id`：**有稳定顺序**，读数才可复核（与 `StageRows` 同一条理由）。
 //
 // 库不在 ⇒ **具名**返回（`ErrDBMissing` 包在错误里），由调用方决定怎么显示；
-// **不许静默返回空列表** —— 那与「这个世界没有干员」长得一模一样（与 `OperatorCount`
+// **不得静默返回空列表** —— 那与「这个世界没有干员」长得一模一样（与 `OperatorCount`
 // 同一条口径）。
 func AllOperators() ([]OperatorRow, error) {
 	db, err := OpenReadOnly("akdb")
@@ -152,7 +132,7 @@ func AllOperators() ([]OperatorRow, error) {
 	return out, rows.Err()
 }
 
-// StageRow 是 `stage` 表里 TUI 选关卡要用的那几列。
+// StageRow 包含终端选关界面所需的关卡字段。
 //
 // ⚠ 列名照 `docs/python-to-go-migration.md` §7.3 的**真 schema**（现查），不照命名习惯猜
 // ——第一次探针把 `stage_id` 当列名，就是这么错的。
@@ -194,7 +174,7 @@ func StageRows(zoneID, keyword string) ([]StageRow, error) {
 	//: 会把 `%`／`_` 当**通配符**。判别实测：`keyword="%"` 时 Python 给 **0 行**，
 	//: 而 LIKE 会给**全表 3055 行** —— 那等于把筛选悄悄关掉，属最坏的一类静默。
 	//: ⇒ 在 Go 侧按同一口径筛（四列、统一 upper、字面量）。
-	//: ★★ 2026-09-27 博士**推翻** 09-26 那笔：六星档（`SIX_STAR`／`#s`）**不再排除**。
+	//: ★★ 2026-09-27 项目修订了 09-26 那笔：六星档（`SIX_STAR`／`#s`）**不再排除**。
 	//: 09-26 把它当成「沙盘推演」直接滤掉是**弄错了** —— 15～17 章的六星是
 	//: **险地作战**，**等效于突袭**，要加回；模拟器不做沙盘推演 ⇒ 实际打的是它的
 	//: 四星版本（`#s` 与同名普通档共用同一份 `data_path`）。

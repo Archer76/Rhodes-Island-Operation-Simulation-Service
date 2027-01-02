@@ -237,7 +237,7 @@ func (s *envScreen) view(c *appCtx) string {
 	//:
 	//: ★ **这一行是 Go 比参照多出来的**：参照的 `EnvPickScreen`
 	//: （`ak_tactic/tui/app.py:1363-1391`）只列真环境，想跳过这一层只能 Esc 退回
-	//: 上一层。博士 2026-09-27 裁定：**留着**，名字叫「全部关卡」（原先是
+	//: 上一层。项目记录 2026-09-27 裁定：**留着**，名字叫「全部关卡」（原先是
 	//: 「不限（这一部的全部环境）」）。⇒ 这是一处**具名登记的分道扬镳**，
 	//: 登记在 `docs/python-to-go-migration.md`。
 	//:
@@ -538,14 +538,14 @@ func (r *root) pushStage() {
 func onStagePicked(r *root, res any) {
 	st, _ := res.(*data.StageRecord)
 	if st == nil {
-		//: Esc（`res` 是 nil）⇒ 退回**选章节**，不是准备屏（博士 2026-09-27 要的落点）。
+		//: Esc（`res` 是 nil）⇒ 退回**选章节**，不是准备屏（项目记录 2026-09-27 要的落点）。
 		//: 落点为什么在这里而不是关卡屏自己的 `update` 里 —— 见 `backToChapters`。
 		backToChapters(r)
 		return
 	}
 	c := r.ctx
 	c.stage = st
-	//: ★ 随用随取（博士 2026-09-27 裁）：本地离线资源包优先；未打包关卡则随用随取
+	//: ★ 随用随取（项目记录 2026-09-27 裁）：本地离线资源包优先；未打包关卡则随用随取
 	c.deployLimit = 0
 	if isPackStage(st.LevelID) {
 		c.note = fmt.Sprintf("已从本地活动资源包加载（%s）", st.LevelID)

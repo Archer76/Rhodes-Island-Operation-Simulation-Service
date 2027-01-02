@@ -47,7 +47,7 @@
   全树无命中（`tools/` 下也没有 `def compare(`），该流水线目前跑不起来。
 * `docs/tui-plan.md` 里「闸门从放行 8 关变成 14 关（HS-1/2/3/4/5/6/EX-1/EX-2/EX-3/
   EX-4/EX-7/S-1/TR-1/TR-2）」那段**已过期**：它引用的对拍工具
-  `tools/check_mech_parity.py` 已在提交 `7b19f9e`（博士裁定后）删除。
+  `tools/check_mech_parity.py` 已在提交 `7b19f9e`（项目裁定后）删除。
   **不要把 8 / 14 这两个数字当现状引用。**
 * 本表只覆盖 `unsupported_reasons`；`mech.port_reasons(sim)` 报的
   「敌人侧污染 / 天桩链 / 拆阀还原」不在其中，要另看 `rios-sim/mech/`。

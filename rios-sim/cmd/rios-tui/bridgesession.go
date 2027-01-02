@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"time"
 
 	"rios-sim/app/runtimeenv"
@@ -21,6 +22,9 @@ func newBridgeSession() (*bridgeSession, error) {
 }
 
 func (s *bridgeSession) call(cmd string, extra map[string]any, timeout time.Duration) (*bridgeResp, error) {
+	if s == nil || s.inner == nil {
+		return nil, errors.New("登录会话尚未建立，请重新登录")
+	}
 	return s.inner.Call(cmd, extra, timeout)
 }
 
