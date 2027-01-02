@@ -289,8 +289,18 @@ func (s *Snow) snowTickMode(ctx Ctx, dt float64, frameMode bool) {
 			len(s.fields))
 		return
 	}
+	// Snapshot once, including when tracing. The full view is the fallback
+	// for contexts without the lightweight simulator projection.
+	var enemies []EnemyView
+	var total int
+	if source, ok := ctx.(interface{ SnowEnemies() ([]EnemyView, int) }); ok {
+		enemies, total = source.SnowEnemies()
+	} else {
+		enemies = ctx.Enemies()
+		total = len(enemies)
+	}
 	ctx.Trace("SNOWTICKT t=%.4f 片数=%d 敌人=%d interval=%.4f timer=%.4f 格数=%d",
-		ctx.Now(), len(s.fields), len(ctx.Enemies()),
+		ctx.Now(), len(s.fields), total,
 		s.fields[0].spec.Interval, s.fields[0].timer, len(s.fields[0].spec.Ground))
 
 	// 干员视图**这一帧只取一次**：施放者的"在不在场"与"这一刻攻击力"两个问题
@@ -303,10 +313,6 @@ func (s *Snow) snowTickMode(ctx Ctx, dt float64, frameMode bool) {
 		}
 		return ops[i], true
 	}
-	// 敌人视图同样**这一帧只取一次**：清雪、减速、冻结、踏入四段都要用它，
-	// 而且必须用**同一份**（中途重取会让"这一帧的现场"在四段之间漂）。
-	enemies := ctx.Enemies()
-
 	// ---- 已经不在场上的敌人：按"首敌离场"规则清掉它踩过的雪 ----
 	//
 	// 位置照原版：**在积层之前**（`sim.py:1107-1112`，比 1114 的积层早）。

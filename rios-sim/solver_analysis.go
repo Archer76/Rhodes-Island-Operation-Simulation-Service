@@ -189,6 +189,33 @@ func resolvedRanges(c CandidateRow, roster *core.RosterRead) loadoutRanges {
 	}
 	return r
 }
+
+// An enemy-priority projectile is useful even when no ally needs healing.
+// A reference to damage alone may just describe mitigation or reflection.
+func enemyPriorityMedic(c CandidateRow, roster *core.RosterRead) bool {
+	if c.Skill <= 0 {
+		return false
+	}
+	e := rosterForCandidate(c, roster)
+	id, _, err := selectedSkillID(e.CharID, c.Skill)
+	if err != nil {
+		return false
+	}
+	lv := c.SkillLevel
+	if lv == 0 {
+		lv, _, err = core.ResolveSkillTraining(core.DeployOrder{Operator: c.Operator, Skill: c.Skill}, &e, id)
+		if err != nil {
+			return false
+		}
+	}
+	sk, err := SkillMetaFor(id, lv)
+	if err != nil {
+		return false
+	}
+	scale, _ := toFloat(sk.Blackboard["attack@atk_scale"])
+	return scale > 0 && strings.Contains(sk.Description, "优先选择敌人")
+}
+
 func solverSkillCells(c CandidateRow, roster *core.RosterRead) []Cell {
 	return resolvedRanges(c, roster).active
 }
@@ -2014,10 +2041,6 @@ func buildLeakRouteIndex(
 		if !ok {
 			continue
 		}
-		// 纯医疗不用于漏怪路径输出拦截（医疗保活走 allyCoveragePool）
-		if meta.Profession == "MEDIC" {
-			continue
-		}
 		melee, err := isMeleeChar(cid)
 		if err != nil {
 			continue
@@ -2033,8 +2056,16 @@ func buildLeakRouteIndex(
 		isVan := meta.Profession == "PIONEER"
 
 		for _, loadout := range q.loadouts[name] {
+			medic := meta.Profession == "MEDIC"
+			if medic && !enemyPriorityMedic(loadout, roster) {
+				continue
+			}
 			ranges := resolvedRanges(loadout, roster)
 			air := airEligibility(entry, loadout.Skill)
+			if medic {
+				// Normal attacks heal allies. Only count the offensive skill's range.
+				ranges.basic = nil
+			}
 			for _, sp := range spotList {
 				for _, dir := range dirs {
 					c := loadout
@@ -2046,7 +2077,7 @@ func buildLeakRouteIndex(
 					for _, p := range c.Cells {
 						cover[p] = true
 					}
-					idx.entries = append(idx.entries, opLeakCoverEntry{cand: c, coverSet: cover, isMelee: melee, isVanguard: isVan, deployCost: deployCost, air: air})
+					idx.entries = append(idx.entries, opLeakCoverEntry{cand: c, coverSet: cover, isMelee: melee, isMedic: medic, isVanguard: isVan, deployCost: deployCost, air: air})
 				}
 			}
 		}

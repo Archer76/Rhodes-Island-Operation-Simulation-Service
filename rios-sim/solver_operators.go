@@ -2756,7 +2756,18 @@ func buildRemnantFinisherCandidates(
 	var pool []scoredAdd
 	perOp := map[string]int{}
 	needHealer := seed.v.OperatorDeaths >= 4
+	var strikeMedics []CandidateRow
+	checked := map[rangeKey]bool{}
 	for _, c := range baseCands {
+		if !usedOp[c.Operator] && roles[c.Operator].Profession == "MEDIC" {
+			k := rangeKey{c.Operator, c.Skill}
+			if !checked[k] {
+				checked[k] = true
+				if enemyPriorityMedic(c, roster) {
+					strikeMedics = append(strikeMedics, c)
+				}
+			}
+		}
 		if usedOp[c.Operator] || usedPos[c.Position] {
 			continue
 		}
@@ -2837,6 +2848,33 @@ func buildRemnantFinisherCandidates(
 		}
 	}
 	ranged := topology.rangedSpots
+	// Try skill-specific fire from open tiles on different sides of a
+	// stationary target, even when the top healing spot is already occupied.
+	for _, rp := range seed.v.RemnantPositions {
+		if rp.Invincible || len(rp.Recent)+len(rp.Upcoming) > 0 {
+			continue
+		}
+		for _, c := range strikeMedics {
+			rel := cellsFor(c)
+			for _, dir := range cardinalDirections {
+				best := -1
+				for _, pos := range ranged {
+					if usedPos[pos] || pathHits(rel, pos, dir, [][2]int{rp.Cell}) == 0 {
+						continue
+					}
+					dx, dy := pos[0]-rp.Cell[0], pos[1]-rp.Cell[1]
+					if d := dx*dx + dy*dy; d > best {
+						best = d
+						c.Position, c.Direction = pos, dir
+					}
+				}
+				if best >= 0 {
+					pushAdd(c, fmt.Sprintf("医疗输出 %s@%v%s", c.Operator, c.Position, dir))
+				}
+			}
+		}
+		break
+	}
 	for _, rp := range seed.v.RemnantPositions {
 		if len(rp.Recent)+len(rp.Upcoming) > 0 || !rp.Invincible {
 			continue

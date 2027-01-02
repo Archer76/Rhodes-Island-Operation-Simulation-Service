@@ -109,11 +109,12 @@ func init() {
 }
 
 type wave2SimpleMechConfig struct {
-	Enabled    bool     `json:"enabled"`
-	StageCode  string   `json:"stage_code,omitempty"`
-	HasBoss    bool     `json:"has_boss,omitempty"`
-	DeepCells  [][2]int `json:"deep_cells,omitempty"`
-	TowerCells [][2]int `json:"tower_cells,omitempty"`
+	FirstRebirth *activityFirstRebirth `json:"first_rebirth,omitempty"`
+	Enabled      bool                  `json:"enabled"`
+	StageCode    string                `json:"stage_code,omitempty"`
+	HasBoss      bool                  `json:"has_boss,omitempty"`
+	DeepCells    [][2]int              `json:"deep_cells,omitempty"`
+	TowerCells   [][2]int              `json:"tower_cells,omitempty"`
 }
 
 const genericGapID = "enemy.genericActivity"
@@ -150,6 +151,11 @@ func emitEnemyGaps(out *MechOut, id string, gaps []mechanisms.Gap) error {
 func init() { registerEnemyGapFactory(genericGapID) }
 
 func emitWave2Mech(st *Stage, raw map[string]json.RawMessage, id string, cfg wave2SimpleMechConfig, out *MechOut) error {
+	rebirth, err := buildActivityFirstRebirth(st, raw, id)
+	if err != nil {
+		return err
+	}
+	cfg.FirstRebirth = rebirth
 	blob, err := json.Marshal(cfg)
 	if err != nil {
 		return err
@@ -423,12 +429,18 @@ var wave3Activities = []wave3ActivityDef{
 	},
 }
 
-type wave3CtxState struct{ Enabled bool }
+type wave3CtxState struct {
+	Enabled      bool
+	FirstRebirth *activityFirstRebirth
+}
 type wave3BossState struct {
-	BossPhase int
-	Reborning bool
-	RebornRem float64
-	RebornDur float64
+	FirstRebirth              *activityFirstRebirth
+	ArrivalRem                float64
+	WasUnblockable, WasPaused bool
+	BossPhase                 int
+	Reborning                 bool
+	RebornRem                 float64
+	RebornDur                 float64
 }
 
 type wave3BattleHook struct {
@@ -441,8 +453,12 @@ func (h wave3BattleHook) OnBattleStart(ctx *simCtx, spec *Spec) {
 	if ctx == nil || spec == nil || spec.MechConfig == nil {
 		return
 	}
-	if _, ok := spec.MechConfig[h.def.id]; ok {
-		setCtxActState(ctx, h.def.id, &wave3CtxState{Enabled: true})
+	if raw, ok := spec.MechConfig[h.def.id]; ok {
+		var cfg wave2SimpleMechConfig
+		if json.Unmarshal(raw, &cfg) != nil {
+			return
+		}
+		setCtxActState(ctx, h.def.id, &wave3CtxState{Enabled: cfg.Enabled, FirstRebirth: cfg.FirstRebirth})
 	}
 }
 
@@ -450,12 +466,21 @@ func (h wave3BattleHook) OnEnemyInit(e *enemy) {
 	if e == nil || e.sim == nil {
 		return
 	}
-	if cs, ok := getCtxActState[wave3CtxState](e.sim, h.def.id); !ok || !cs.Enabled {
+	cs, ok := getCtxActState[wave3CtxState](e.sim, h.def.id)
+	if !ok || !cs.Enabled {
 		return
 	}
 	for _, pfx := range h.def.bossPrefix {
 		if strings.HasPrefix(e.spec.EnemyID, pfx) {
-			setEnemyActState(e, h.def.id, &wave3BossState{BossPhase: 1, RebornDur: h.def.rebornDur})
+			state := &wave3BossState{BossPhase: 1, RebornDur: h.def.rebornDur}
+			if r := cs.FirstRebirth; r != nil && r.ID == e.spec.EnemyID {
+				state.FirstRebirth = r
+				state.RebornDur = r.Duration
+				if r.ID == popeEnemy {
+					r.popeFirstForm(e, 1)
+				}
+			}
+			setEnemyActState(e, h.def.id, state)
 			return
 		}
 	}
@@ -470,7 +495,12 @@ func (h wave3BattleHook) FilterEnemyDamage(e *enemy, amount float64, src *operat
 		return 0
 	}
 	if st.BossPhase == 1 && amount >= e.hp {
-		st.BossPhase = 2
+		if st.FirstRebirth != nil {
+			st.WasPaused, st.WasUnblockable = e.routePaused, e.spec.Unblockable
+			e.routePaused, e.spec.Unblockable = true, true
+		} else {
+			st.BossPhase = 2
+		}
 		st.Reborning = true
 		st.RebornRem = st.RebornDur
 		e.hp = 1
@@ -490,6 +520,10 @@ func (h wave3BattleHook) TickEnemies(ctx *simCtx, dt, t float64) {
 			continue
 		}
 		if st, ok := getEnemyActState[wave3BossState](e, h.def.id); ok && st.Reborning {
+			if st.FirstRebirth != nil {
+				st.tickFirstRebirth(e, dt)
+				continue
+			}
 			st.RebornRem -= dt
 			if st.RebornRem <= 0 {
 				st.Reborning = false

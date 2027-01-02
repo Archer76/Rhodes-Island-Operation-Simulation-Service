@@ -1012,6 +1012,7 @@ func solveSinglePass(level, path string, q SolveQuery, started time.Time, notify
 	inputs.roster = roster
 
 	// 关卡感知干员匹配与开局形态裁定（空名单或显式 auto_match=true 时自动选人；同时裁定 OpenerPolicy）
+	linkedBoss := false
 	openerPolicy := OpenerPolicy(strings.TrimSpace(q.OpenerPolicy))
 	if roster != nil && (q.AutoMatch || len(q.Operators) == 0) {
 		if matched, merr := MatchSquadForStage(st, inputs, roster, SquadMatchQuery{
@@ -1023,6 +1024,9 @@ func solveSinglePass(level, path string, q SolveQuery, started time.Time, notify
 			SpeedScale:    q.SpeedScale,
 			Support:       q.Support,
 		}); merr == nil && len(matched.Operators) > 0 {
+			for _, boss := range matched.Profile.BossProfiles {
+				linkedBoss = linkedBoss || boss.HasLinkedRebirth
+			}
 			q.Operators = matched.Operators
 			q.supported = matched.supported
 			if openerPolicy == OpenerAuto {
@@ -1123,7 +1127,16 @@ func solveSinglePass(level, path string, q SolveQuery, started time.Time, notify
 		}
 		layerStarted := time.Now()
 		stats.Depths++
-		states, tried := expandDepthStatesV5(beamStates, baseCands, fallbackCands, roles, altSkills, allyPool, leakIdx)
+		expand := func(seeds []scoredState) ([][]CandidateRow, int) {
+			return expandDepthStatesV5(seeds, baseCands, fallbackCands, roles, altSkills, allyPool, leakIdx)
+		}
+		var states [][]CandidateRow
+		var tried int
+		if linkedBoss && len(beamStates) > 1 {
+			states, tried = expandBalancedBeam(beamStates, expand, 128)
+		} else {
+			states, tried = expand(beamStates)
+		}
 		if slowStage && len(states) > 48 {
 			states = states[:48]
 		} else if depth >= 2 && len(states) > 128 {
@@ -1289,7 +1302,7 @@ func solveSinglePass(level, path string, q SolveQuery, started time.Time, notify
 				effectiveLNSBudget = 90 * time.Second
 			}
 		}
-		emit("refining", "静态挂机未达三星，尝试 v5 递增 LNS（顺序重排/1-opt/手动技能轴/撤退再部署）...")
+		emit("refining", "初始方案未达三星，正在通过大邻域搜索调整部署顺序、位置、技能时机和再部署。")
 		if refined, extraEvals, label := refineWithV5LNSWithBudget(
 			searchCtx, st, seeds, baseCands, fallbackCands, roles, altSkills, allyPool, leakIdx, respawnByOp, roster, minOps, maxOps, effectiveLNSBudget,
 			func(ctx context.Context, p core.PlayPlan) (*core.PlayPlan, *Verdict, string, error) {
@@ -1335,7 +1348,7 @@ func solveSinglePass(level, path string, q SolveQuery, started time.Time, notify
 		}
 		p, v := overall.plan, overall.v
 		if v.Leaks == 1 {
-			p, v, _ = refineSingleLeak(p, v, st.Map.MeleeSpots(), roles, st.Options.CharacterLimit, minOps, &stats, eval)
+			p, v, _ = refineSingleLeak(p, v, leakIdx, st.Map.MeleeSpots(), roles, st.Options.CharacterLimit, minOps, &stats, eval)
 		} else if v.Leaks == 0 {
 			p, v, _ = barrageEscortStrategy{}.RefineWindow(st, p, v, roles, respawnByOp, func(p core.PlayPlan) *Verdict { return eval(p).record(&stats) })
 		}

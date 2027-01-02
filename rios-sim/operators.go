@@ -162,8 +162,10 @@ type OperatorOut struct {
 	EnemyCountAttackSpeed *EnemyCountASPD    `json:"enemy_count_attack_speed,omitempty"`
 	AttackTiming          *AttackTimingSpec  `json:"attack_timing,omitempty"`
 
-	NationID   *string `json:"nation_id,omitempty"`
-	Profession *string `json:"profession,omitempty"`
+	NationID           *string `json:"nation_id,omitempty"`
+	Profession         *string `json:"profession,omitempty"`
+	AnimationSkillSlot int     `json:"animation_skill_slot,omitempty"`
+	RangedPosition     bool    `json:"ranged_position,omitempty"`
 	//: 阵营代号（`operator.group_id`，如 `sui`）。与上面两条同一姿势：
 	//: 取不到就不送。消费者是黍「天有四时」的【岁】干员计数。
 	GroupID *string `json:"group_id,omitempty"`
@@ -889,6 +891,7 @@ func buildOperatorOutUncached(r DeployRow, covered map[string]int, healMode stri
 	} else {
 		covered["nation_id_empty"]++
 	}
+	out.RangedPosition = st.RangedPosition
 	if st.Profession != "" {
 		v := st.Profession
 		out.Profession = &v
@@ -1133,7 +1136,7 @@ func buildOperatorOutUncached(r DeployRow, covered map[string]int, healMode stri
 		//: 「伤害类型变为 …」时按那句话切换（`DamageTypeFromSkillText`，按短语不按名字）。
 		//: 留空串会让技能期间每一次出手都带空类型往下走：`sim.go` 按它选物理/法术，
 		//: 空串既不是物理也不是法术，**不报错**，只是伤害算错。
-		id, _, err := selectedSkillID(e.CharID, r.Skill)
+		id, slot, err := selectedSkillID(e.CharID, r.Skill)
 		if err != nil {
 			return OperatorOut{}, err
 		}
@@ -1218,6 +1221,7 @@ func buildOperatorOutUncached(r DeployRow, covered map[string]int, healMode stri
 			}
 		}
 		out.Skill, out.Active = sk, act
+		out.AnimationSkillSlot = slot
 		// Populate skill-sourced block_override and camouflage rules into out.BlockCamo.
 		if meta != nil {
 			if bRules, ok := ParseBlockOverrideRules("skill", meta.RawDescription, meta.Blackboard); ok {

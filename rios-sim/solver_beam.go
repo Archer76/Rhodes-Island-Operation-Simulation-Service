@@ -933,6 +933,92 @@ func firstDeathOpIndex(seed scoredState) int {
 	return earliestIdx
 }
 
+// splitLaneOpeners handles two early ground routes that pass adjacent
+// tiles and then diverge. Put a damage dealer on the crossing facing
+// the other lane, and a combat vanguard on the last free approach tile.
+// Replacing one row with two keeps this a single beam-depth expansion.
+func splitLaneOpeners(sd scoredState, idx *leakRouteIndex, roles map[string]opRoleInfo) [][]CandidateRow {
+	if idx == nil || sd.v == nil || !sd.v.Won || len(sd.v.LeakPaths) != 2 || len(sd.state) < 2 {
+		return nil
+	}
+	paths := sd.v.LeakPaths
+	for _, p := range paths {
+		if p.IsFlying || p.Hidden || p.Time <= 0 || p.Time > 35 || len(p.Visits) < 2 {
+			return nil
+		}
+	}
+	if paths[0].Visits[len(paths[0].Visits)-1].Cell == paths[1].Visits[len(paths[1].Visits)-1].Cell {
+		return nil
+	}
+	busy := map[[2]int]bool{}
+	used := map[string]bool{}
+	for _, c := range sd.state {
+		busy[c.Position] = true
+		used[c.Operator] = true
+	}
+	var out [][]CandidateRow
+	for pi, p := range paths {
+		other := paths[1-pi]
+		for i, old := range sd.state {
+			if old.Operator == idx.support || !roles[old.Operator].IsMelee {
+				continue
+			}
+			j := slices.IndexFunc(p.Visits, func(v routeVisit) bool { return v.Cell == old.Position })
+			if j < 0 {
+				continue
+			}
+			for _, a := range idx.entries {
+				c := a.cand
+				if !a.isMelee || a.isVanguard || c.Position != old.Position || (used[c.Operator] && c.Operator != old.Operator) {
+					continue
+				}
+				step := facingVector(c.Direction)
+				front := [2]int{c.Position[0] + step[0], c.Position[1] + step[1]}
+				if !slices.ContainsFunc(other.Visits, func(v routeVisit) bool { return v.Cell == front }) {
+					continue
+				}
+				if idx.costIncreaseTime > 0 && float64(a.deployCost) > idx.initialCost+p.Visits[j].At/idx.costIncreaseTime+1 {
+					continue
+				}
+				for k := len(other.Visits) - 1; k > 0; k-- {
+					pos := other.Visits[k].Cell
+					if busy[pos] {
+						continue
+					}
+					found := false
+					for _, b := range idx.entries {
+						d := b.cand
+						if !b.isVanguard || !b.isMelee || d.Position != pos || used[d.Operator] || roles[d.Operator].NoGroundBlockOnSkill || roles[d.Operator].Block <= 0 {
+							continue
+						}
+						face := facingVector(d.Direction)
+						prev := other.Visits[k-1].Cell
+						if face[0]*(prev[0]-pos[0])+face[1]*(prev[1]-pos[1]) <= 0 {
+							continue
+						}
+						if idx.costIncreaseTime > 0 && float64(a.deployCost+b.deployCost) > idx.initialCost+other.Time/idx.costIncreaseTime+1 {
+							continue
+						}
+						next := make([]CandidateRow, 0, len(sd.state)+1)
+						next = append(next, c, d)
+						next = append(next, sd.state[:i]...)
+						next = append(next, sd.state[i+1:]...)
+						out = append(out, next)
+						if len(out) >= 24 {
+							return out
+						}
+						found = true
+					}
+					if found {
+						break
+					}
+				}
+			}
+		}
+	}
+	return out
+}
+
 // --- Death-Driven Deployment Expansion ---
 
 // expandDepthStatesV5 在 expandDepthStatesWithHealers 基础上：
@@ -965,6 +1051,11 @@ func expandDepthStatesV5(
 	}
 
 	for si, seedWrap := range seeds {
+		if si == 0 {
+			for _, next := range splitLaneOpeners(seedWrap, leakIdx, roles) {
+				pushState(next)
+			}
+		}
 		seed := seedWrap.state
 		usedOp := make(map[string]bool, len(seed))
 		usedPos := make(map[[2]int]bool, len(seed))
@@ -1114,4 +1205,41 @@ func expandDepthStatesV5(
 		out = append(out, st)
 	}
 	return out, tried
+}
+
+// A linked boss needs both a viable opener and a later damage window.
+// Interleave siblings before truncation so one seed cannot consume every slot.
+func expandBalancedBeam(seeds []scoredState, expand func([]scoredState) ([][]CandidateRow, int), limit int) ([][]CandidateRow, int) {
+	groups := make([][][]CandidateRow, len(seeds))
+	tried := 0
+	for i := range seeds {
+		rows, n := expand(seeds[i : i+1])
+		groups[i] = rows
+		tried += n
+	}
+	seen := map[string]bool{}
+	var result [][]CandidateRow
+	for len(result) < limit {
+		before := len(result)
+		for i := range groups {
+			for len(groups[i]) > 0 {
+				row := groups[i][0]
+				groups[i] = groups[i][1:]
+				key := exactOrderSig(row)
+				if seen[key] {
+					continue
+				}
+				seen[key] = true
+				result = append(result, row)
+				break
+			}
+			if len(result) == limit {
+				break
+			}
+		}
+		if before == len(result) {
+			break
+		}
+	}
+	return result, tried
 }

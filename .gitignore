@@ -31,6 +31,8 @@ data/*.sqlite-wal
 data/datapack.json
 data/yituliu_operator_stats.json
 data/projectiles.json
+data/anim_timing.json
+data/anim_timing.json.tmp
 
 # ---- 隐私：森空岛名册含 uid / 昵称 / 完整练度 ----
 # data/skland/ 是算符口径的 json；docs/roster-*.md 是同一份数据的人读导出。

@@ -66,7 +66,7 @@ func TestRefineSingleLeakFeedback(t *testing.T) {
 	}
 	seed := replay(a, 1)
 	var stats SolveStats
-	best, v, n := refineSingleLeak(&p, seed, [][2]int{a, b}, roles, 1, 1, &stats, testPostEval(func(c core.PlayPlan) *Verdict {
+	best, v, n := refineSingleLeak(&p, seed, nil, [][2]int{a, b}, roles, 1, 1, &stats, testPostEval(func(c core.PlayPlan) *Verdict {
 		d := c.Deploys[0]
 		if d.Position == a {
 			return replay(b, 2)
@@ -80,7 +80,7 @@ func TestRefineSingleLeakFeedback(t *testing.T) {
 		t.Fatalf("unstable or missed repair %d %+v", n, best)
 	}
 	for _, bad := range []*Verdict{nil, {Won: true}, {Won: true, Deployed: 1, CostDenied: [][4]any{{}}}, {Won: true, Deployed: 1, DeployRejected: [][3]any{{}}}, {Won: true, Deployed: 1, Life: 2, CivilianLosses: []CivilianLoss{{}}}, seed} {
-		got, _, _ := refineSingleLeak(&p, seed, [][2]int{a}, roles, 1, 1, &SolveStats{}, testPostEval(func(core.PlayPlan) *Verdict { return bad }))
+		got, _, _ := refineSingleLeak(&p, seed, nil, [][2]int{a}, roles, 1, 1, &SolveStats{}, testPostEval(func(core.PlayPlan) *Verdict { return bad }))
 		if got != &p {
 			t.Fatal("accepted incomplete, rejected or tied replay")
 		}
@@ -107,7 +107,7 @@ func TestHiddenLeakVacancy(t *testing.T) {
 		w.LeakPaths = []LeakPathRecord{{Time: 20}}
 		return &w
 	}
-	got, v, _ := refineSingleLeak(&p, seed, [][2]int{crossing}, roles, 2, 1, &SolveStats{}, testPostEval(eval))
+	got, v, _ := refineSingleLeak(&p, seed, nil, [][2]int{crossing}, roles, 2, 1, &SolveStats{}, testPostEval(eval))
 	if starsOf(v) != 3 || got.Validate() != nil || len(p.Retreats) != 1 || len(p.Deploys) != 3 {
 		t.Fatal("missed static coverage or mutated seed")
 	}
@@ -166,7 +166,7 @@ func TestRefineSingleLeakSharedInputs(t *testing.T) {
 	}
 	seed := &Verdict{Won: true, Life: 1, Elapsed: 40, Deployed: 1, Leaks: 1, Events: []Event{{Kind: "deploy", Who: "芬"}}, LeakPaths: []LeakPathRecord{{Time: 20, Visits: visits}}}
 	var stats SolveStats
-	_, _, n := refineSingleLeak(&p, seed, spots, map[string]opRoleInfo{"芬": {IsMelee: true}}, 1, 1, &stats, func(p core.PlayPlan) postEvaluation {
+	_, _, n := refineSingleLeak(&p, seed, nil, spots, map[string]opRoleInfo{"芬": {IsMelee: true}}, 1, 1, &stats, func(p core.PlayPlan) postEvaluation {
 		_, v, why, err := evalPlanWithInputsContext(context.Background(), level, "", SolveQuery{}, st, p, inputs)
 		if err != nil {
 			t.Errorf("eval %s: %v", why, err)
@@ -175,5 +175,56 @@ func TestRefineSingleLeakSharedInputs(t *testing.T) {
 	})
 	if n < 2 || stats.Evaluated != n {
 		t.Fatalf("evaluated=%d stats=%+v", n, stats)
+	}
+}
+
+func TestAirRedirectPreservesSchedule(t *testing.T) {
+	a, b, c := [2]int{1, 1}, [2]int{2, 1}, [2]int{3, 1}
+	late := 74.0
+	p := core.PlayPlan{Stage: "test", Deploys: []core.DeployOrder{{Operator: "guard", Position: a}, {Operator: "archer", Position: b, Skill: 2}, {Operator: "archer", Position: a, Skill: 2, Time: &late}}}
+	v := Verdict{Elapsed: 100, Leaks: 1, Deployed: 3, LeakEvents: [][3]any{{20.0, "drone", 1}}, LeakPaths: []LeakPathRecord{{Name: "drone", Time: 20, IsFlying: true, Cells: [][2]int{a}}}}
+	row := CandidateRow{Operator: "archer", Skill: 2, Position: c, Direction: "Left", baseCells: [][2]int{a}}
+	e := opLeakCoverEntry{cand: row, air: airModes{basic: true}}
+	idx := &leakRouteIndex{entries: []opLeakCoverEntry{e}}
+	got := airRedirects(&p, &v, idx, nil)
+	if len(got) != 2 || got[0].Deploys[1].Position != c || got[1].Deploys[0].Position != c || got[1].Deploys[2] != p.Deploys[2] || p.Deploys[1].Position != b {
+		t.Fatalf("invalid redirects %+v", got)
+	}
+	for _, bad := range []func(*opLeakCoverEntry){func(x *opLeakCoverEntry) { x.cand.Position = a }, func(x *opLeakCoverEntry) { x.air = airModes{active: true} }, func(x *opLeakCoverEntry) { x.cand.Skill = 1 }} {
+		x := e
+		bad(&x)
+		idx.entries[0] = x
+		if len(airRedirects(&p, &v, idx, nil)) != 0 {
+			t.Fatal("unsafe redirect")
+		}
+	}
+}
+
+func TestSplitLaneOpeners(t *testing.T) {
+	join, adj, last := [2]int{1, 1}, [2]int{1, 0}, [2]int{2, 0}
+	paths := []LeakPathRecord{
+		{Time: 15, Visits: []routeVisit{{Cell: adj, At: 5}, {Cell: last, At: 11}, {Cell: [2]int{3, 0}, At: 14}}},
+		{Time: 18, Visits: []routeVisit{{Cell: join, At: 5}, {Cell: [2]int{1, 2}, At: 11}}},
+	}
+	s := scoredState{v: &Verdict{Won: true, Leaks: 2, LeakPaths: paths}, state: []CandidateRow{{Operator: "other", Position: [2]int{0, 1}}, {Operator: "previous", Position: join}}}
+	roles := map[string]opRoleInfo{"previous": {IsMelee: true}, "guard": {Block: 1}}
+	idx := &leakRouteIndex{initialCost: 10, costIncreaseTime: 1, entries: []opLeakCoverEntry{
+		{isMelee: true, deployCost: 13, cand: CandidateRow{Operator: "front", Position: join, Direction: "Up", Skill: 2}},
+		{isMelee: true, isVanguard: true, deployCost: 9, cand: CandidateRow{Operator: "guard", Position: last, Direction: "Left", Skill: 1}},
+	}}
+	got := splitLaneOpeners(s, idx, roles)
+	if len(got) != 1 || len(got[0]) != 3 || got[0][0].Operator != "front" || got[0][1].Operator != "guard" || got[0][2].Operator != "other" || s.state[1].Operator != "previous" {
+		t.Fatalf("unexpected opener %v", got)
+	}
+	for _, change := range []func(*leakRouteIndex){func(q *leakRouteIndex) { q.support = "previous" }, func(q *leakRouteIndex) { q.initialCost = 1 }} {
+		q := *idx
+		change(&q)
+		if len(splitLaneOpeners(s, &q, roles)) != 0 {
+			t.Fatal("lost support or exceeded budget")
+		}
+	}
+	s.v.LeakPaths[0].IsFlying = true
+	if len(splitLaneOpeners(s, idx, roles)) != 0 {
+		t.Fatal("cannot block flying targets")
 	}
 }

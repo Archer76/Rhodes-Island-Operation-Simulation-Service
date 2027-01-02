@@ -134,8 +134,9 @@ type OperatorStats struct {
 	//: 身份两字段：势力与主职业代号。**消费者是两个不同的东西**——
 	//: 「医者丰碑」按势力（罗德岛）翻倍，而按职业发的全场光环看的是
 	//: 主职业代号（`TANK`）。与 `team_id`（小队）也不是一回事，别混。
-	NationID   string `json:"nation_id"`
-	Profession string `json:"profession"`
+	NationID       string `json:"nation_id"`
+	Profession     string `json:"profession"`
+	RangedPosition bool   `json:"ranged_position,omitempty"`
 	//: 阵营代号（`operator.groupId`，如 `sui`）。**与势力/职业三者互不替代**：
 	//: 势力判「罗德岛翻倍」，职业判按职业发的全场光环，阵营判「【岁】干员计数」。
 	GroupID string `json:"group_id"`
@@ -448,6 +449,7 @@ func OperatorStatsFor(cfg OperatorCalcConfig, rounding string) (*OperatorStats, 
 		Description     string            `json:"description"`
 		NationID        string            `json:"nationId"`
 		Profession      string            `json:"profession"`
+		Position        string            `json:"position"`
 		SubProfessionID string            `json:"subProfessionId"`
 		GroupID         string            `json:"groupId"`
 	}
@@ -627,6 +629,7 @@ func OperatorStatsFor(cfg OperatorCalcConfig, rounding string) (*OperatorStats, 
 	//: 身份两字段：直接取自 character_table，不做任何推断。
 	st.NationID = char.NationID
 	st.Profession = char.Profession
+	st.RangedPosition = char.Position == "RANGED"
 	//: 阵营代号（`operator.groupId`，如 `sui`）。消费者：黍「天有四时」的
 	//: 「编队中有四名【岁】干员」——那条数的是**编队**，不是场上职业。
 	st.GroupID = char.GroupID

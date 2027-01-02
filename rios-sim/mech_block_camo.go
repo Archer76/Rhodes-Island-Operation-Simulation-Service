@@ -30,7 +30,7 @@ package main
 //      Enforce dynamic shrink release + expanded block radius via:
 //        UpdateDynamicBlocking(ops, enemies, func(o *operator) *MechBlockCamoState { return o.blockCamo })
 //      (or inside existing loop: call EnforceDynamicBlockLimit(op, limit) and compare
-//       dx*dx+dy*dy <= EffectiveBlockRadiusSq(op, positionTol, op.blockCamo)).
+//       dx*dx+dy*dy <= EffectiveBlockRadiusSq(op, groundBlockRadius, op.blockCamo)).
 //    In `operator.hasCamouflage()`:
 //      if StateHasHeldCamouflage(o, o.blockCamo) { return true }
 //    In `enemyTarget(e, ops, ranged)`:
@@ -480,7 +480,7 @@ func EffectiveBlockLimit(op *operator, baseLimit int, state *MechBlockCamoState)
 
 // EffectiveBlockRadiusSq returns the squared capture radius for blocking,
 // incorporating active BlockRadiusScale rules (e.g. 凯尔希·思衡托 遗尘守望
-// block_radius_scale=0.23 => positionTol * 1.23).
+// block_radius_scale=0.23 => groundBlockRadius * 1.23).
 func EffectiveBlockRadiusSq(op *operator, baseTol float64, state *MechBlockCamoState) float64 {
 	scale := 1.0
 	if op != nil && state != nil {
@@ -564,34 +564,11 @@ func UpdateDynamicBlocking(ops []*operator, enemies []*enemy, stateOf func(*oper
 		EnforceDynamicBlockLimit(op, effectiveLimit(op))
 	}
 
-	// 2. Acquire unblocked ground enemies within each operator's effective block radius
-	for _, e := range enemies {
-		if e == nil || e.hp <= 0 || e.leaked || e.offMap || e.blockedBy != nil ||
-			e.civilian || e.spec.IsFlying || e.spec.Unblockable || e.isUnbalanced() || e.isSleepingOrNightmare() {
-			continue
-		}
-		for _, op := range ops {
-			if op == nil || !op.alive() || op.stunTimer > 0 || op.dozeTimer > 0 {
-				continue
-			}
-			if e.isDowned() || e.isLevitated() {
-				continue
-			}
-			limit := effectiveLimit(op)
-			if limit <= 0 || op.blockedWeight()+e.blockCost() > limit {
-				continue
-			}
-			dx := e.position[0] - op.cell[0]
-			dy := e.position[1] - op.cell[1]
-			radSq := EffectiveBlockRadiusSq(op, positionTol, getState(op))
-			if dx*dx+dy*dy <= radSq {
-				e.blockedBy = op
-				op.blocking = append(op.blocking, e)
-				break
-			}
+	for _, op := range ops {
+		if op != nil && op.blockScanDue() {
+			acquireGroundBlocks(op, enemies, effectiveLimit(op), getState(op))
 		}
 	}
-
 	// 3. Final consistency sweep
 	for _, e := range enemies {
 		if e == nil {
@@ -853,7 +830,7 @@ func SelectEnemyTargetWithCamouflage(e *enemy, ops []*operator, ranged bool, kin
 		}
 		dx := e.position[0] - op.cell[0]
 		dy := e.position[1] - op.cell[1]
-		if math.Hypot(dx, dy) <= e.spec.AttackRange {
+		if math.Hypot(dx, dy) <= e.spec.AttackRange+operatorHitRadius {
 			tl := op.tauntLevel() + op.trenchTauntDelta
 			if picked == nil || tl > bestTaunt || (tl == bestTaunt && op.deploySeq >= picked.deploySeq) {
 				picked = op

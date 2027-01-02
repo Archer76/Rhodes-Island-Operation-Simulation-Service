@@ -152,6 +152,10 @@ func tickEnemyStatusTimers(e *enemy, dt float64) {
 	e.frozenLatched = e.freezeTimer > 0 || e.frozenSnow
 	if e.attackPause > 0 {
 		e.attackPause = math.Max(0.0, e.attackPause-dt)
+		// A sub-frame subtraction residue must not add a movement frame.
+		if e.sim != nil && e.sim.animations != nil && e.attackPause < 1e-12 {
+			e.attackPause = 0
+		}
 	}
 	if e.sluggishTimer > 0 {
 		e.sluggishTimer = math.Max(0.0, e.sluggishTimer-dt)

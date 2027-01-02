@@ -101,8 +101,8 @@ func TestHarukaTalentsSkillsAndModule(t *testing.T) {
 	if _, has := rt1.Bubbles[allyA]; !has {
 		t.Fatalf("expected lowest-HP-ratio allyA to receive T1 bubble")
 	}
-	// allyA takes 1000 dmg -> 30% Shelter refunds 300 -> net 700 (hp=1300), pop starts; after 0.5s pops -> T2 heals 280 -> hp=1580, bubble transfers to allyB.
-	allyA.hp -= 1000
+	// allyA takes 1000 dmg -> 30% Shelter prevents 300 -> net 700 (hp=1300), pop starts; after 0.5s pops -> T2 heals 280 -> hp=1580, bubble transfers to allyB.
+	allyA.takeWithMeta(1000, "PHYSICAL", nil, 0)
 	(harukaHandler{}).Tick([]*operator{h1, allyA, allyB}, nil, 0.25, 1.85, &Spec{}, nil)
 	if math.Abs(allyA.hp-1300) > 1.0 {
 		t.Fatalf("expected T1 30%% Shelter -> allyA hp=1300, got %.1f", allyA.hp)
@@ -131,7 +131,7 @@ func TestHarukaTalentsSkillsAndModule(t *testing.T) {
 		t.Fatalf("expected S3 BAT 1.6-0.6=1.0, got %.2f", bat)
 	}
 	rt3, _ := getOperatorState[HarukaRuntime](h3)
-	rt3.Bubbles[h3] = &harukaBubbleState{GrantATK: h3.atk()}
+	harukaAttachBubble(h3, rt3, h3)
 	if dmg := h3.takeWithMeta(1000, "MAGIC", nil, 0); math.Abs(dmg-400) > 1e-6 {
 		t.Fatalf("expected S3 60%% Shelter -> 400 dmg, got %.1f", dmg)
 	}
@@ -143,5 +143,50 @@ func TestHarukaTalentsSkillsAndModule(t *testing.T) {
 	(harukaHandler{}).Tick([]*operator{h3}, []*enemy{attacker}, 1.0, 6.0, &Spec{}, v)
 	if math.Abs(attacker.hp-(10000-800)) > 1.0 {
 		t.Fatalf("expected S3 80%% ATK/s (800) Arts DoT, got hp=%.1f", attacker.hp)
+	}
+}
+
+func TestHarukaAllyDamageWindow(t *testing.T) {
+	now := 10.
+	owner := &operator{hp: 2000, skillActive: true, spec: OperatorSpec{CharID: harukaCharID, MaxHP: 2000, ATK: 1000}, sim: &simCtx{time: &now}}
+	ally := &operator{hp: 800, spec: OperatorSpec{MaxHP: 2000}, deploySeq: 2}
+	rt := &HarukaRuntime{Config: HarukaConfig{Slot: 3, T1DmgRes: .3, T1PopDelay: .5, S3ShelterScale: 2, S3LevitateDur: 4, T2HealScale: .25}, Bubbles: map[*operator]*harukaBubbleState{}, S3Dots: map[*enemy]*harukaS3DotState{}}
+	setOperatorState(owner, rt)
+	harukaAttachBubble(owner, rt, ally)
+	a, b := &enemy{hp: 100}, &enemy{hp: 100}
+	ally.shieldLayers = 1
+	ally.takeHit(1000, "MAGIC", nil, 0, a, true)
+	ally.takeHit(100, "TRUE", nil, 0, nil, false)
+	if ally.hp != 700 || rt.Bubbles[ally].Popping || a.levitateTimer != 0 {
+		t.Fatal("shield or allied loss armed bubble")
+	}
+	ally.takeHit(1000, "PHYSICAL", nil, 0, a, true)
+	if ally.hp != 300 || a.levitateTimer != 4 || b.levitateTimer != 0 {
+		t.Fatal("shelter or counter target", ally.hp)
+	}
+	now = 10.4
+	ally.takeHit(100, "TRUE", nil, 0, b, true)
+	if ally.hp != 200 || b.levitateTimer != 4 {
+		t.Fatal("true damage or second counter")
+	}
+	ops := []*operator{owner, ally}
+	(harukaHandler{}).Tick(ops, nil, gameLogicDT, now, &Spec{}, nil)
+	if ally.hp != 200 {
+		t.Fatal("early pop")
+	}
+	now = 10.5
+	(harukaHandler{}).Tick(ops, nil, gameLogicDT, now, &Spec{}, nil)
+	if ally.hp != 450 || ally.harukaBubbleOwner != nil {
+		t.Fatal("pop deadline or cleanup", ally.hp)
+	}
+	harukaAttachBubble(owner, rt, ally)
+	ally.deploySeq++
+	if got := ally.takeWithMeta(100, "MAGIC", nil, 0); got != 100 {
+		t.Fatal("stale protection", got)
+	}
+	harukaAttachBubble(owner, rt, ally)
+	(harukaHandler{}).OnExit(owner, now, nil)
+	if ally.harukaBubbleOwner != nil {
+		t.Fatal("source left")
 	}
 }

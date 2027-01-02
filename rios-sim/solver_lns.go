@@ -1157,13 +1157,61 @@ func (r postEvaluation) record(stats *SolveStats) *Verdict {
 	return nil
 }
 
-func refineSingleLeak(plan *core.PlayPlan, v *Verdict, legal [][2]int, roles map[string]opRoleInfo, limit, minOps int, stats *SolveStats, eval func(core.PlayPlan) postEvaluation) (*core.PlayPlan, *Verdict, int) {
+// Keep the selected skills and timed returns. Try moving an opening
+// deployment onto the flight path and bringing it forward in the DP queue.
+func airRedirects(plan *core.PlayPlan, v *Verdict, idx *leakRouteIndex, roles map[string]opRoleInfo) []core.PlayPlan {
+	if idx == nil || plan == nil || v == nil || v.Leaks != 1 || len(v.LeakPaths) != 1 || len(v.CivilianLosses) != 0 || !allDropsExecuted(plan, v) {
+		return nil
+	}
+	leak := v.LeakPaths[0]
+	if !leak.IsFlying || leak.Time >= v.Elapsed || len(leak.Cells) == 0 {
+		return nil
+	}
+	busy := map[[2]int]bool{}
+	for _, d := range plan.Deploys {
+		busy[d.Position] = true
+	}
+	seen := map[string]bool{}
+	var out []core.PlayPlan
+	for i, d := range plan.Deploys {
+		first := !seen[d.Operator]
+		seen[d.Operator] = true
+		if !first || d.Time != nil {
+			continue
+		}
+		candidates := idx.findInterceptCandidates(scoredState{v: v, plan: plan}, roles, nil, busy, d.Operator, 6, 6)
+		for _, c := range candidates {
+			if c.Skill != d.Skill {
+				continue
+			}
+			positions := []int{i}
+			if i > 1 {
+				positions = append(positions, 1)
+			}
+			if i > 0 {
+				positions = append(positions, 0)
+			}
+			for _, at := range positions {
+				p := clonePlan(*plan)
+				copy(p.Deploys[at+1:i+1], p.Deploys[at:i])
+				moved := d
+				moved.Position, moved.Direction = c.Position, c.Direction
+				p.Deploys[at] = moved
+				p.Title = fmt.Sprintf("对空拦截 %s@%v %s", d.Operator, c.Position, c.Direction)
+				out = append(out, p)
+			}
+		}
+	}
+	return out
+}
+
+func refineSingleLeak(plan *core.PlayPlan, v *Verdict, idx *leakRouteIndex, legal [][2]int, roles map[string]opRoleInfo, limit, minOps int, stats *SolveStats, eval func(core.PlayPlan) postEvaluation) (*core.PlayPlan, *Verdict, int) {
 	const batchSize = 64
 	const workers = 8
 	best := rankOf(v)
 	n := 0
 	seen := map[string]bool{}
-	var backfill []core.PlayPlan
+	backfill := airRedirects(plan, v, idx, roles)
 	for round := 0; round < 2; round++ {
 		plans := make([]core.PlayPlan, 0, batchSize)
 		for _, p := range append(backfill, redirectDrops(plan, v, legal, roles)...) {

@@ -73,15 +73,15 @@ func TestMechBlockCamo_Kalts2BlockOverrideAndRadius(t *testing.T) {
 		t.Fatalf("expected effective block limit 2, got %d", got)
 	}
 
-	// Enemy A at distance 0.40 (> default positionTol 0.35, <= expanded 0.4305).
-	enemyA := newEnemy(SpawnSpec{EnemyID: "eA", Name: "源石虫A", HP: 500}, 1, [2]float64{2.40, 1.0}, nil)
+	// Enemy A at distance 0.80 (outside default radius, inside expanded radius).
+	enemyA := newEnemy(SpawnSpec{EnemyID: "eA", Name: "源石虫A", HP: 500}, 1, [2]float64{2.80, 1.0}, nil)
 	enemyB := newEnemy(SpawnSpec{EnemyID: "eB", Name: "源石虫B", HP: 500}, 2, [2]float64{2.20, 1.0}, nil)
-	enemyC := newEnemy(SpawnSpec{EnemyID: "eC", Name: "源石虫C", HP: 500}, 3, [2]float64{2.05, 1.0}, nil)
+	enemyC := newEnemy(SpawnSpec{EnemyID: "eC", Name: "源石虫C", HP: 500}, 3, [2]float64{2.85, 1.0}, nil)
 
-	// Without 遗尘守望 state, Enemy A at 0.40 is NOT blocked, and only 1 enemy (B) can be blocked.
+	// Without 遗尘守望 state, Enemy A at 0.80 is NOT blocked, and only 1 enemy (B) can be blocked.
 	UpdateDynamicBlocking([]*operator{kalts}, []*enemy{enemyA, enemyB, enemyC}, nil)
 	if enemyA.blockedBy != nil {
-		t.Fatalf("without block_radius_scale, enemy at dist 0.40 must NOT be blocked")
+		t.Fatalf("without block_radius_scale, enemy at dist 0.80 must NOT be blocked")
 	}
 	if enemyB.blockedBy != kalts || enemyC.blockedBy != nil {
 		t.Fatalf("without block_cnt+1, expected only enemyB blocked; got B=%v C=%v", enemyB.blockedBy, enemyC.blockedBy)
@@ -97,7 +97,7 @@ func TestMechBlockCamo_Kalts2BlockOverrideAndRadius(t *testing.T) {
 	}
 	UpdateDynamicBlocking([]*operator{kalts}, []*enemy{enemyA, enemyB, enemyC}, stateOf)
 	if enemyA.blockedBy != kalts {
-		t.Fatalf("with 遗尘守望 block_radius_scale=0.23, enemyA at dist 0.40 must be blocked")
+		t.Fatalf("with 遗尘守望 block_radius_scale=0.23, enemyA at dist 0.80 must be blocked")
 	}
 	if enemyB.blockedBy != kalts {
 		t.Fatalf("with 遗尘守望 block_cnt+1 (limit=2), enemyB must also be blocked")

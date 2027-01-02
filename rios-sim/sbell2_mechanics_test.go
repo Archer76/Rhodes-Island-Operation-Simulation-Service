@@ -639,7 +639,7 @@ func TestSbell2ProductionS2SpreadDoTAndLeaveColdEndToEnd(t *testing.T) {
 	}
 
 	// 2) 主循环 runSimContext 端到端验证离雪寒冷（-30 ASPD 延缓敌方普攻致死时刻）：
-	// 敌人从首雪格 (6,1) 走入射程外无雪格 (7,1) 攻击阻挡干员（MaxHP=250, 敌ATK=100, Interval=1.0s）：
+	// 敌人从首雪格 (6,1) 走入射程外无雪格 (7,1) 后再由 (8,1) 的干员阻挡，确保先离雪。攻击阻挡干员（MaxHP=250, 敌ATK=100, Interval=1.0s）：
 	// 未开 S2 时 4.0s 内挨 3 刀阵亡（OperatorDeaths=1）；开启 S2 离雪施加 5s 寒冷后攻速 -30（间隔 1.4286s），4.0s 内仅挨 2 刀存活（OperatorDeaths=0）。
 	runLeaveColdSim := func(s2Active bool) *Verdict {
 		sp := specSpread
@@ -648,8 +648,8 @@ func TestSbell2ProductionS2SpreadDoTAndLeaveColdEndToEnd(t *testing.T) {
 			opS.Skill = &SkillSpec{SPType: spAuto, SPCost: 45, InitSP: 0, Increment: 0, AutoTrigger: false, Infinite: true}
 		}
 		tank := OperatorSpec{
-			Name: "前排承伤桩", CharID: "dummy_tank", Cell: [2]int{7, 1}, MaxHP: 250, ATK: 0, DEF: 0, RES: 0,
-			AttackInterval: 1.0, DamageType: "PHYSICAL", BlockCnt: 1, Range: [][2]int{{7, 1}},
+			Name: "前排承伤桩", CharID: "dummy_tank", Cell: [2]int{8, 1}, MaxHP: 250, ATK: 0, DEF: 0, RES: 0,
+			AttackInterval: 1.0, DamageType: "PHYSICAL", BlockCnt: 1, Range: [][2]int{{8, 1}},
 		}
 		sp.Operators = []OperatorSpec{opS, tank}
 		sp.Deploys = []DeploySpec{
@@ -660,7 +660,7 @@ func TestSbell2ProductionS2SpreadDoTAndLeaveColdEndToEnd(t *testing.T) {
 		sp.Spawns = []SpawnSpec{{
 			EnemyID: "leave_cold_walker", Name: "离雪行者", Time: 0.1, HP: 1e6, ATK: 100, DEF: 0, RES: 0, Weight: 1,
 			MoveSpeed: 3.0, Interval: 1.0, DamageType: "PHYSICAL",
-			Legs:            []LegSpec{{Kind: "walk", Points: [][2]float64{{6, 1}, {7, 1}}, Length: 1.0}},
+			Legs:            []LegSpec{{Kind: "walk", Points: [][2]float64{{6, 1}, {8, 1}}, Length: 2.0}},
 			CountVisibility: &CountVisibility{Hidden: false, Camouflage: false},
 		}}
 		v, err := runSimContext(context.Background(), &sp)
@@ -816,5 +816,42 @@ func TestSbell2ProductionS3RangeAccelSnowAndNoDoubleBuff(t *testing.T) {
 	}
 	if eImm.position != [2]float64{7, 3} {
 		t.Fatalf("expected attractImmune enemy unmoved at (7,3), got %v", eImm.position)
+	}
+}
+
+func TestSnowEnemiesMatchFullView(t *testing.T) {
+	now := 5.0
+	es := []*enemy{}
+	c := &simCtx{time: &now, enemies: &es}
+	for i := range 10 {
+		e := &enemy{sim: c, index: i + 7, hp: 10, position: [2]float64{float64(i) + 0.25, 2}, spec: SpawnSpec{Name: "unit", HP: 10, Interval: 1}}
+		es = append(es, e)
+	}
+	es[0].hp = 0
+	es[1].leaked = true
+	es[2].offMap = true
+	es[3].disguisedNeutral = true
+	es[4].spec.IsFlying = true
+	es[5].targetFree = tfHidden
+	es[6].invincibleUntil = 6
+	es[7].invincible = true
+	es[8].invincibleUntil = 5
+	for iter := range 2 {
+		got, total := c.SnowEnemies()
+		j := 0
+		for _, v := range c.Enemies() {
+			if !v.Alive || v.Leaked || v.OffMap || v.Neutral {
+				continue
+			}
+			if j >= len(got) || !got[j].Alive || got[j].Index != v.Index || got[j].Cell != v.Cell || got[j].SnowExcluded != v.SnowExcluded || got[j].Name != v.Name {
+				t.Fatalf("tick %d: mismatch at index %d", iter, v.Index)
+			}
+			j++
+		}
+		if total != len(es) || len(got) != j {
+			t.Fatalf("got %d/%d, expected %d/%d", len(got), total, j, len(es))
+		}
+		es[4].hp = 0
+		now += 2
 	}
 }
