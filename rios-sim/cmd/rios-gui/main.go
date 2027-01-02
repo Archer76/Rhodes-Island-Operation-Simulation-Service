@@ -1,3 +1,4 @@
+// Command rios-gui 启动 R.I.O.S. 桌面界面，通过 Wails 绑定调用 app 层服务。
 package main
 
 import (

@@ -73,7 +73,7 @@ from __future__ import annotations
 #:     `db stage-fetch` 里一起取**，因为它们和关卡索引是同一件事的三面：
 #:     索引给「SR-EX-8 ↔ act54side_ex08」，stage_table 给「act54side_ex08 = 虚无之顶」，
 #:     zone_table 给「act54side_zone2 = 殡仪堂」。三样缺一样，选关界面就只能显示 levelId
-#:     （博士明确要求不显示它）。
+#:     （需求明确要求不显示它）。
 #:     注意两表要 **join 而不是替代**：索引 4694 条 vs stage_table 3549 条，
 #:     索引独有 1346 条（生息演算等），那些 name 留空。
 #:     旧库（v6）搬运时新列一律为空——**搬不搬得动都不影响已有数据**，

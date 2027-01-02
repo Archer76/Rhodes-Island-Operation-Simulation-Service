@@ -191,7 +191,7 @@ def run_stage(plan_file: Path, roster, plan_cls, verifier_cls,
     #: Go 自身基线（`fixtures/golden_go.json` 里钉住的那一份）——**新判据的参照物**。
     entry = (base or {}).get(plan_file.name) or {}
 
-    # ---- 原版（**历史参考列**，博士 2026-09-19 裁定后不再作判据）----
+    # ---- 原版（**历史参考列**，项目记录 2026-09-19 裁定后不再作判据）----
     try:
         pv = verifier_cls(engine="python")
         pr = pv.run(plan, roster=roster)
@@ -310,7 +310,7 @@ def run_stage(plan_file: Path, roster, plan_cls, verifier_cls,
                          else int(g["skill_events"]) - int(p["skill_activations"]))
 
     zero = all(v == 0 for v in rec["diff"].values())
-    #: ⚠ 博士 2026-09-19 裁定：**基线改用 Go**（「过往和未来会新增的基线全部用 go 重跑」）。
+    #: ⚠ 项目记录 2026-09-19 裁定：**基线改用 Go**（「过往和未来会新增的基线全部用 go 重跑」）。
     #: 于是「四项差 vs 原版」**退出判据**，降为**历史参考列**；判据换成
     #: **Go 自身的基线漂移**——拿本次 Go 的观测量对比 `fixtures/golden_go.json` 里钉住的
     #: Go 数，漂了才是红。原版那一列仍照跑、照留，但**不再定生死**。
@@ -433,7 +433,7 @@ def main() -> int:
     else:
         names = discover(plan_dir)
 
-    #: 判据的参照物＝**Go 自身基线**（`fixtures/golden_go.json`），博士 2026-09-19 裁定。
+    #: 判据的参照物＝**Go 自身基线**（`fixtures/golden_go.json`），项目记录 2026-09-19 裁定。
     try:
         B = json.loads(Path(G.GOLDEN).read_text(encoding="utf-8"))
     except Exception:                                            # noqa: BLE001

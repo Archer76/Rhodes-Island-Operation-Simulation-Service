@@ -4,10 +4,13 @@
 
 ---
 
+文档文件名采用小写英文和连字符。干员、活动等游戏标识符保留原拼写和下划线，目录索引使用 `README.md`。历史文档中的 `archive/`、`verdicts-pending.md` 及 `rios-full-census-20261008/` 为本地审计材料，不随仓库分发。
+
 ## 一、系统架构与对外接口
 
 | 文档 | 内容摘要 |
 | --- | --- |
+| [`astra-audit-fix-plan.md`](astra-audit-fix-plan.md) | 模拟引擎历史审查范围、修复顺序与验收条件 |
 | [`architecture.md`](architecture.md) | 双栈架构、共享领域层（`rios-sim/app/`）、30Hz 战斗主循环、机制插件层与求解管线 |
 | [`interfaces.md`](interfaces.md) | 全部对外接口：Go 界面与引擎协议、Python CLI、公开 API、数据格式与环境变量 |
 | [`cli.md`](cli.md) | `python -m ak_tactic` 命令行常用示例与退出码速查 |

@@ -8,7 +8,7 @@
 
 ## 〇 · 先读这三条
 
-1. **不做近似**（博士裁定）。目标是完整建模所有机制；未完成的机制用**具名占位**
+1. **不做近似**（项目裁定）。目标是完整建模所有机制；未完成的机制用**具名占位**
    标记，解算遇到即拒判（Incomplete），不给肯定判决。本文的「缺失」都以这套占位为准。
 2. **Python 不是标准**。Go 引擎按独立实现对待；与 Python 的差异不自动算欠账，
    冻结档只当变化探测器。
@@ -103,7 +103,7 @@
 - **DoT状态与伤害见证续轮**：死亡时刻由实际扣血与非待复生决定，移到 `v!=nil` 之外，报告可选不得改变敌人状态。新增可选 `damage` 事件正文：目标名称／instance index、MAGIC、raw／resolved／dealt、HPAfter及mod／level／candidate；原无伤害事件JSON不新增字段。nil报告、无敌零实扣、nil目标与JSON往返已行使：指定全包过滤定向实际20 PASS／0 FAIL／0 SKIP（其它测试包 no tests to run 不计 PASS）、全包8测试包 PASS（包内SKIP未统计）、vet rc0；PATH4原rc1为wire60存量，固定HEAD原行袋新增0／删除0不报clean。仍只显式单事件、不证scheduler或全局受击回调；待复生分支、无敌deathTime原值与旧JSON逐字未新增断言，不扩大证据。
 - **raw同part eligible来源清单补回续轮**：完整升级part与选中派生结果核验后，补回part1内所有符合潜能门槛的candidate，而非只补选中项；潜能5／6的隐德来希清单保留rank0与rank4两来源，单一有效选择仍candidate1，不当两效果并发。正常生产占位按各candidate路径去重；仅留选中gap也不能阻止补另一来源。补回desc／BB／raw part／raw candidate，边界只限已携且已认证的part1，不扩称其它part／隐藏来源保全，升级战斗效果仍拒判；本版定向实际20 PASS／0 FAIL／0 SKIP、vet rc0，指定三路径引号检查 rc0；全包8测试包 PASS（逐测试SKIP未统计），diff rc0；两个Go起止哈希一致。子验曾误扩PATH到原未跟踪worklog命中存量，错范围不据此改原文件或算本轮失败，已按正确三路径复核。
 - **DoT真实受击回调行使续轮**：显式伤害消费者通过有 `simCtx` 的真实 `take→onEnemyHit`，配置明识记名与一次蜕皮RES50→30（pollution=0）；第一事件500原值按50法抗扣250，回调改RES后下一事件扣350。新伤害见证 `res_before` 在take前读取，不把回调后状态当本次输入。只行使该具体回调配置，不扩称全局全部回调、污染或完整生产调度闭合；本版实际21 PASS／0 FAIL／0 SKIP、8测试包 PASS（全包逐测试SKIP未统计）、vet rc0、diff rc0；PATH4原rc1仅wire60存量，固定HEAD原行袋新增0／删除0与正反对照通过，不报clean。未独立计回调调用次数，不把状态变化扩大为精确运行次数；所有未完来源仍拒判。
-- **12轮预算末交接**：真实producer→JSON→局部消费者→人物runSim来源拒判链新测试，固定mod3潜能5／PlanIdx7；隐德来希真实DoT与显式自身回复、祥子有效技能远程豁免与关闭对照，随后核实际 `IncompleteError.Placeholders` 的part1 candidate keys／instance／raw provenance，无重复且不因局部行使删来源。HP1000为受控夹具，不claim该练度真实面板；仍不是生产自动事件调度。初版因误写不存在的OperatorSpec.HP编译失败、无测试行使，已删除该行，修版定向真实22 PASS／0 FAIL／0 SKIP，全包8测试包 PASS（逐测试SKIP未统计）、vet rc0、PATH2 rc0、diff rc0；不把编译失败计单测试FAIL。完整目标尚未完成，预算耗尽不等于complete：继续入口先核HEAD与工作树；剩余祥子音符／穿透、隐德来希偷取当前HP关系、DoT首次tick／刷新相位／存续、自恢复与收割者完整调度；未证取公开来源或请博士裁定，不默认、不近似、不清gap。
+- **12轮预算末交接**：真实producer→JSON→局部消费者→人物runSim来源拒判链新测试，固定mod3潜能5／PlanIdx7；隐德来希真实DoT与显式自身回复、祥子有效技能远程豁免与关闭对照，随后核实际 `IncompleteError.Placeholders` 的part1 candidate keys／instance／raw provenance，无重复且不因局部行使删来源。HP1000为受控夹具，不claim该练度真实面板；仍不是生产自动事件调度。初版因误写不存在的OperatorSpec.HP编译失败、无测试行使，已删除该行，修版定向真实22 PASS／0 FAIL／0 SKIP，全包8测试包 PASS（逐测试SKIP未统计）、vet rc0、PATH2 rc0、diff rc0；不把编译失败计单测试FAIL。完整目标尚未完成，预算耗尽不等于complete：继续入口先核HEAD与工作树；剩余祥子音符／穿透、隐德来希偷取当前HP关系、DoT首次tick／刷新相位／存续、自恢复与收割者完整调度；未证取公开来源或请确认，不默认、不近似、不清gap。
 - **新256轮目标首轮（望合入后）**：当前起点 `aaee545`，人物旧定向22 PASS／0 FAIL／0 SKIP，旧源三文件SHA稳定；全包8包／vet rc0但与新音符文件创建并发，不作为新增文件验收。公开 [祥子天赋原文](https://prts.wiki/index.php?title=丰川祥子&action=raw) 已证普通音符自由／追踪状态、首次自由最短0.1s、目标失效重入自由、普通命中移除、退场清非追踪。新增 `sakikoOrdinaryNote` 离散状态内核，限定精确模组2／3来源；显式更新时刻、有效性及外部已选最近目标，不安排0.4s调度、不运动、不碰撞、不挑敌。重入不再次施加首次最短时间；目标index0有效，无目标=-1；未完人物仍runSim拒判。新版定向实际24 PASS／0 FAIL／0 SKIP，全包8测试包 PASS（逐测试SKIP未统计）、vet rc0、PATH3 rc0、diff rc0，两新Go起止SHA稳定；普通非技能是调用契约而非内核检测SkillActive，removed后update与NaN等尚未新增运行断言，不扩大范围。后续必须推进运动／碰撞与实际生产攻击替换，不将状态内核当完整音符。
 - **普通音符转向续轮**：公开 [弹道转向公式与示例](https://prts.wiki/api.php?action=parse&page=弹道&prop=wikitext&section=2&format=json&utf8=1) 明载下一帧向量=current×(1-w)+targetUnit×w，示例不归一化结果；普通发射时有目标w=1/6、无目标w=7/30由祥子公开参数取证，后续追踪更换不重选发射分支。新增 `sakikoOrdinaryTurn` 每次显式一帧向量，不normalize current／output，目标重合与非法输入拒收。未决定位置积分顺序、随机角度、追踪更新调度或碰撞，人物完整仍拒判；新取公开技能分段有S1／S2／S3不同音符参数，须分型而非沿用普通分支；主仓定向编译真实rc1、0测试运行，错误落他方chen3，非音符运行失败；已定点通知协调，另在固定HEAD仓外隔离验收，隔离版固定d943f65+新2，实际定向26 PASS／0 FAIL／0 SKIP；全包rc1，7包ok、cmd/rios-tui的TrainingParentDataRoot测试自行覆盖env指仓外根data而缺数据，未复制／链接数据或改测试，不报8包通过；隔离vet rc0，源／副本起止SHA相同。主仓PATH3 rc0；chen3负责人通知编译修复后重验共享树定向实际26 PASS／0 FAIL／0 SKIP，共享执行期间full8测试包ok（逐测试SKIP未统计）／vet rc0，结束21:29:40；他方并发改operators／wire，不能声称结束盘面或冻结整树全绿。己方新2Go起止SHA稳定，不拿他方口头绿替己方读数。当前树另有chen3并发未跟踪源码／文档，不动、不暂存，full结果须按实际编译树限定。
 - **祥子音符穿透扣血续轮**：新增self-only显式伤害消费者，完整ExactModuleTalent重解析DeepEqual后，当前音符数量含命中当个、最多12层，mod2物穿4%／法穿2%、mod3物穿5%／法穿2.5%；与显式外来百分比穿透直接加算，在默认属性上限1截断，临时应用于伤害计算不改敌方DEF／RES，真实take与deathTime。公开 [穿透默认范围](https://prts.wiki/api.php?action=parse&page=数值范围&prop=wikitext&section=1&format=json&utf8=1) 与祥子天赋备注为依据；未认其他Mujica成员、全局授出、音符库存／计数调度、范围覆写或来源离场存续。新定向实际28 PASS／0 FAIL／0 SKIP，全包8测试包 PASS（逐测试SKIP未统计）、vet rc0、PATH3 rc0；新2与operators／wire起止SHA稳定，chen3新8从21:42:20起哈希稳定覆盖full／vet但不涵盖定向开始前18秒，不概称整树绝无并发。独审动态DEF渠道现写spec.DEF，res读取冻结，当前dodgeVs恒0与本局部裸0同值，非闪避绕过证明；take回调可合法改敌方属性，测试此处无sim，不扩大为回调状态不变。外来RES封顶／冻结／无敌重生等未单独行使，人物完整gap不清。
@@ -147,16 +147,16 @@
 
 | ID | 缺口 | 现状 | 出处 |
 |---|---|---|---|
-| E-1 | 活动侧「Python 有落点、Go 只填不用」 | 17 个键次（11 个键）已具名登记，**登记 ≠ 已修** | [archive/enemy-mechanism-audit.md](archive/enemy-mechanism-audit.md) 第八节 |
+| E-1 | 活动侧「Python 有落点、Go 只填不用」 | 17 个键次（11 个键）已具名登记，**登记 ≠ 已修** | `archive/enemy-mechanism-audit.md` 第八节 |
 | E-2 | 两台引擎共同的边界 | 约 238 个键两侧都未建模（多形态、复活、反弹、无敌、蓄力、阻挡特殊规则、异常免疫等） | 同上 |
 | E-3 | 闸门拒跑的敌人行为 | `awake`（按田地病害值觉醒）、`modes`（BOSS 换弱点形态） | `rios-sim/unsupported.go` |
 | E-4 | 关卡字段 | `levelscripts` 未解析；`tile_replace_wall/road` 改写后能否站人未实机验证 | [limitations.md](limitations.md) |
 | E-5 | 敌人重量 | Go 写了 `EnemyStats.Weight` 但无消费者（依赖 M-X2 位移） | `sim.go` 注释 |
-| E-6 | 怀黍离一族的待裁口径 | E1–E17 共 17 条，均需实机观察 | [verdicts-pending.md](verdicts-pending.md) |
+| E-6 | 怀黍离一族的待裁口径 | E1–E17 共 17 条，均需实机观察 | `verdicts-pending.md` |
 | E-7 | P3R 相性「击破值 ⇒ 倒地」未建模 | ⬜ Go 只解析参数（`TotalAttack.weak_max`／`fall_duration`）不消费，`p3r_armed` 恒为 False；**且闸门不报该行为的拒跑理由**，因此未被其它缺口拒收的计划可能得到肯定判决。先补具名占位拒判，再实现掉血累积、倒地时刻与次数；实现应以机制证据为准，Python `BreakState` 仅作参考 | [python-to-go-migration.md](python-to-go-migration.md) §12.21；9-29 日志分组列出 `p3r_armed` 681、`hp` 3、`unsupported.len` 25，总计 709 条路径记录，但汇总自报 710，尚差 1 条需核清，不能称 710 已全部归因 |
 
 逐关能否完整模拟的验收线是「机制行使计数全 > 0」，台账在
-[archive/level-full-sim-ledger.md](archive/level-full-sim-ledger.md)。
+`archive/level-full-sim-ledger.md`。
 
 **历史读数的边界**：该台账第九节的 562 关零差异，记录的两批「机制清单非空」均为 0。
 它不能证明 562 关所有游戏机制已完整模拟；当期清单未包含的行为也不会被零痕迹闸门发现。
@@ -169,7 +169,7 @@
 | ID | 缺口 | 现状 |
 |---|---|---|
 | S-1 | 搜索完备性 | beam 搜索不保证搜全；没有剪枝损失、Incomplete 比例、耗时的系统读数 |
-| S-2 | 撤退／再部署策略 | **博士已裁定跳过**（O3）：搜索保持每人一次部署。模拟器的再部署能力保留。不要重开，除非博士改裁 |
+| S-2 | 撤退／再部署策略 | **已决定暂缓**（O3）：搜索保持每人一次部署。模拟器的再部署能力保留。后续变更须重新确认 |
 | S-3 | 技能期间范围与剪枝 | 几何剪枝按基础范围打分，只在技能期间才覆盖到的落位可能被提前剪掉 |
 | S-4 | 性能 | `959d722` 已去掉重复装配；完整候选／剪枝／耗时尚未系统测量，先量再优化 |
 
@@ -184,7 +184,7 @@
 | D-3 | MAA 实机验证 | 导出时序保真已修（`107e7e0`、`88dad62`），但从未在 MAA 实机执行过 |
 | D-4 | race 检测 | 本机 CGO=0、无 gcc/clang，`go test -race` 从未行使；不得宣称通过 |
 | D-5 | 小时级整闸 | 完整自检闸门与冻结档复跑近期未跑；只在需要发布结论时安排，交子代理盯 |
-| D-6 | 选环境屏两处差异 | 多出「全部关卡」行、Esc 落点与参照相反；已具名登记，等博士看界面定 |
+| D-6 | 选环境屏两处差异 | 多出「全部关卡」行、Esc 落点与参照相反；已具名登记，待界面验收 |
 | D-7 | skland 自检入口 | `python ak_tactic\skland.py selftest` 会被 `ak_tactic\operator\` 顶掉标准库而崩；正确入口见 README。是否改成可直跑待定 |
 | D-8 | 旧发布包 | 名册自动取数修复（`8724520`）后的界面与包内行为未在重建包上验证 |
 
@@ -196,11 +196,11 @@
 |---|---|---|
 | V-1 | 敌数攻速：规则已裁，生产状态来源与动态行为仍需核验 | 当前生效的隐匿／迷彩不计，反隐令迷彩失效后计入；空中／无敌计。`dcaa7c8`／`4e6eab7` 已有固有来源与动态召唤正负回归，但外来完整状态生产及真实人物战斗仍未闭合；见 M-A3 新会话交接，不重开已裁规则 |
 | V-2 | 概率机制的结果语义 | **已裁定（2026-10-25），见下表「V-2 已裁定：适用范围」** |
-| V-3 | 怀黍离 E1–E17 | 实机观察（[verdicts-pending.md](verdicts-pending.md)） |
-| V-4 | 召唤物取哪个精英阶段 | 实机确认（[archive/batch2-plan.md](archive/batch2-plan.md)） |
-| V-5 | 选环境屏两处差异（D-6） | 博士看界面 |
+| V-3 | 怀黍离 E1–E17 | 实机观察（`verdicts-pending.md`） |
+| V-4 | 召唤物取哪个精英阶段 | 实机确认（`archive/batch2-plan.md`） |
+| V-5 | 选环境屏两处差异（D-6） | 界面验收 |
 
-### V-2 已裁定：适用范围（博士 2026-10-25）
+### V-2 已裁定：适用范围（项目记录 2026-10-25）
 
 裁定原话：**「只要是能精准判定的都精准判定，很难做精准的才用期望值。」**
 
@@ -226,7 +226,7 @@
   `sim.go` 里原先折期望的两处——「要害瞄准·初级」一族的 `talent_proc_*`
   （逐击抽签、命中整份乘倍率）与 `attack@prob` 的「附加治疗」
   （抽中才多治一名、治整份）。`TalentProcFactor` 降级为证据/自校验用。
-- **全键集闭合数据驱动豁免已落地（2026-10-25 博士裁定第五节 (b)）**：
+- **全键集闭合数据驱动豁免已落地（2026-10-25 项目裁定第五节 (b)）**：
   彻底废弃名单表，改为按天赋审计黑板键是否全部闭合。
   24 位受影响干员审计盘点：
   - **整人翻转可跑（5 位）**：克洛丝、跃跃、红隼、风笛、月见夜（+逻各斯 S1 计 6 位）；
@@ -248,7 +248,7 @@
 | ID | 缺口 |
 |---|---|
 | W-1 | [limitations.md](limitations.md) 第 12 条「验证器不支持二次部署」已过期（Go 模拟器已支持，见 `c95b302`） |
-| W-2 | [limitations.md](limitations.md) 与 [archive/batch2-plan.md](archive/batch2-plan.md) 仍以 Python `battle/` 为「已建模」判据；Go 为主之后需要改成以占位 ID 为准 |
+| W-2 | [limitations.md](limitations.md) 与 `archive/batch2-plan.md` 仍以 Python `battle/` 为「已建模」判据；Go 为主之后需要改成以占位 ID 为准 |
 | W-3 | README「已建模的机制」一节需与第二节的占位清单对齐 |
 | W-4 | Python 参照 `stage_mul._parse_one` 遇同一条 rune 内多个 `enemy` 键时后者覆盖前者（Go 累加，正确）：FA-7 四星档 `enemy_1008_ghost` 漏乘 ×1.3，单一入口对拍 3 处 hp 差异（2530 vs 3289）即此。只影响对拍参照，不影响产品 |
 
@@ -266,7 +266,7 @@
    以及 E-2 敌方共同边界、E-7 P3R 倒地。
 6. **搜索与交付**：S-3、S-1/S-4 测量，D-2 后再做 D-1 正式发布。
 
-每一步的边界由博士逐项授权；本文只给建议顺序，不代表已授权实施。
+每一步的边界需逐项获得授权；本文只给建议顺序，不代表已授权实施。
 
 ### 完整模拟的最终验收线
 
@@ -287,10 +287,12 @@
 本轮是**来源库存与生产缺口检测器普查**，不是全量战斗回放，也没有新增游戏内正确性验证。
 三个状态轴分别为：检测到的缺口／静态消费者线索、运行期未核、正确性未核。
 
-干员证据：[完整报告](<D:/home/DSH/tmp/rios-full-census-20261008/operators/REPORT.md>)、
-[逐条记录](<D:/home/DSH/tmp/rios-full-census-20261008/operators/records.json>)、
-[数据与源码哈希](<D:/home/DSH/tmp/rios-full-census-20261008/operators/hashes.json>)、
-[复跑命令及回执](<D:/home/DSH/tmp/rios-full-census-20261008/operators/COMMAND_RESULTS.txt>)。
+干员证据保存在仓库外的历史审计目录，以下路径相对于该目录。
+
+完整报告 `rios-full-census-20261008/operators/REPORT.md`、
+逐条记录 `rios-full-census-20261008/operators/records.json`、
+数据与源码哈希 `rios-full-census-20261008/operators/hashes.json`、
+复跑命令及回执 `rios-full-census-20261008/operators/COMMAND_RESULTS.txt`。
 这些是本机审计附件，不随产品仓分发；移动前须保全以便复核。
 
 ### 9.2 干员、技能、模组
@@ -340,10 +342,12 @@
 
 ### 9.3 敌人全库与关卡数据分母
 
-证据：[敌人／关卡报告](<D:/home/DSH/tmp/rios-full-census-20261008/enemy-stage/REPORT.md>)、
-[逐来源及逐关记录](<D:/home/DSH/tmp/rios-full-census-20261008/enemy-stage/census.json>)、
-[统计与哈希](<D:/home/DSH/tmp/rios-full-census-20261008/enemy-stage/summary.json>)、
-[格式对照](<D:/home/DSH/tmp/rios-full-census-20261008/enemy-stage/schema-controls.json>)。
+敌人和关卡的证据保存在同一历史审计目录。
+
+敌人／关卡报告 `rios-full-census-20261008/enemy-stage/REPORT.md`、
+逐来源及逐关记录 `rios-full-census-20261008/enemy-stage/census.json`、
+统计与哈希 `rios-full-census-20261008/enemy-stage/summary.json`、
+格式对照 `rios-full-census-20261008/enemy-stage/schema-controls.json`。
 复跑依次运行同目录的 `census.py`、`validate.py`、`report.py`，源码仍固定 `81755a8`。
 
 | 数据对象 | 本次读数 | 含义与边界 |

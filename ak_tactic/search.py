@@ -111,7 +111,7 @@ def _range_cells(verifier: Verifier, stage, char_id: str, elite: int,
         return frozenset()
 
 
-#: 每位干员保留的候补落位数（**六个**，博士 2026-09-27 裁的口径）。
+#: 每位干员保留的候补落位数（**六个**，项目记录 2026-09-27 裁的口径）。
 #:
 #: ★ `per_op <= 0`（没给／显式给 0／给负数）**一律按这个数**，不做别的解释。
 #: 引擎侧 `rios-sim/candidates.go` 的 `defaultPerOp = 6` 是同一条口径（0 ⇒ 6），

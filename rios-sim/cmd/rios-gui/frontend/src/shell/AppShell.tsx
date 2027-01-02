@@ -173,7 +173,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
             if (ev.speed_bps && ev.speed_bps > 0) parts.push(formatSpeed(ev.speed_bps));
             setDownloadMeta(parts.join(' · '));
           } else if (ev.state === 'run') {
-            setDownloadMeta(`正在拉取 ${key}...`);
+            setDownloadMeta(`正在下载 ${key}…`);
           } else if (ev.state === 'ok' || ev.state === 'skip') {
             if (key === 'gamedata 源表') {
               setDownloadProgress((prev) => Math.max(prev, 85));
@@ -246,7 +246,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
         }
         if (needPack) {
           setUpdatingStatus('发现数据包更新，正在下载最新数据包...');
-          setDownloadMeta('正在拉取离线数据包...');
+          setDownloadMeta('正在下载离线数据包…');
           await api.bootstrap.fetchLatestDatapack();
           setDownloadProgress(100);
           setDownloadMeta('数据包下载完成');
@@ -796,7 +796,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
       {/* 主工作区 */}
       <main className="flex-1 min-h-0 overflow-y-auto p-5 relative z-10">{children}</main>
 
-      {/* 极简底部条：按博士要求仅保留程序版本号 */}
+      {/* 底部状态栏仅显示程序版本号 */}
       <footer className="h-7 shrink-0 border-t border-line-subtle bg-surface-inset/90 px-5 flex items-center justify-end relative z-20">
         <span className="font-mono text-[10.5px] text-ink-muted">R.I.O.S. {APP_VERSION}</span>
       </footer>

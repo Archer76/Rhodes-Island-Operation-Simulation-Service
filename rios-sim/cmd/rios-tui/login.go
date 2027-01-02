@@ -23,7 +23,7 @@ import (
 //  3. **二维码不落进本屏**：它单独一屏（`qr.go`）。本屏只负责把码弹出去、把状态行
 //     更新到那张屏上（那张屏不在栈顶时，状态就写回本屏的提示区）。
 //
-// ## `Esc` 在这里是三态（博士 2026-09-17 / 09-18 的裁定）
+// ## `Esc` 在这里是三态（项目记录 2026-09-17 / 09-18 的裁定）
 //
 //   - **已经登着账号** ⇒ 直接回主界面。原先还会问一句"确定不登录吗"——他刚扫码登进去、
 //     按 Esc 想回主界面，那一问是荒唐的，问的是他已经做完的事；
@@ -62,7 +62,7 @@ type loginScreen struct {
 
 func newLoginScreen() *loginScreen {
 	return &loginScreen{knownBefore: map[string]bool{},
-		note: "按 L 申请二维码，然后用**森空岛 APP** 扫。"}
+		note: "按 L 获取二维码，使用森空岛 App 扫码登录。"}
 }
 
 func (*loginScreen) title() string { return "登录" }
@@ -179,7 +179,7 @@ type rosterMsg struct {
 
 // rosterRefreshCmd 只做一件事：重取一次名册（桥那侧**缺缓存会直接去森空岛取**）。
 //
-// ★ 2026-09-28 博士：「登录账号或者识别到已登录账号，自动查询有没有名册，没有就自动下载」。
+// ★ 2026-09-28 需求记录：「登录账号或者识别到已登录账号，自动查询有没有名册，没有就自动下载」。
 // 扫码登录成功那条路（`onLoginDone`）原先只刷了「登录态」那一块，没人去碰名册 ⇒
 // 名册还是空的，而选人屏那边又因为 `rosterErr` 被记住而不再重试。
 // 这个命令就是补上那一趟。
@@ -223,7 +223,7 @@ func (s *loginScreen) statusText(c *appCtx) string {
 	case s.ping.CredState == "cred":
 		head += "已保存凭据：有效期内可直接校验；过期会由 hgToken 静默重铸。\n"
 	case s.ping.CredState == "hgtoken":
-		head += "已保存 hgToken（**尚未铸成 cred**）。\n"
+		head += "已保存 hgToken，尚未生成 cred。\n"
 	default:
 		head += "本机还没有任何森空岛凭据。\n"
 	}
@@ -357,10 +357,10 @@ func (s *loginScreen) update(c *appCtx, k tea.KeyMsg) (screen, action) {
 		if s.accts != nil {
 			others = len(s.accts.Rows) - 1
 		}
-		body := "退出后当前账号的名册不再显示，会降级成 MAA OperBox（没有专精与模组等级）。\n" +
-			"**凭据与名册文件一个都不删。**"
+		body := "退出后将改用 MAA OperBox 名册，该来源不含专精与模组等级。\n" +
+			"本地凭据与名册文件将保留。"
 		if others > 0 {
-			body += fmt.Sprintf("\n本机另存着 %d 个登过的账号，之后按 S 可以切回。", others)
+			body += fmt.Sprintf("\n本机另有 %d 个已登录账号，按 S 可切换。", others)
 		} else {
 			body += "\n之后按 L 重新扫码即可登回。"
 		}
@@ -417,11 +417,11 @@ func (s *loginScreen) backNote() string {
 	msg := fmt.Sprintf("已登录：%s　游戏uid=%s", who, game)
 	switch {
 	case uid != "" && uid == s.curBefore:
-		msg += "；这个号**本来就登录着**，这次只刷新了凭据（账号没有变多）。"
+		msg += "。当前账号的凭据已更新，未新增账号。"
 	case uid != "" && s.knownBefore[uid]:
-		msg += "；这个号**本机已经登录过**——凭据更新了，账号没有变多，按 S 可以切回其他号。"
+		msg += "。此账号已在本机登录过，凭据已更新，未新增账号。按 S 可切换账号。"
 	default:
-		msg += "；这是**新账号**，已加进本机账号列表（按 L 进登录屏后按 S 可切回旧号）。"
+		msg += "。新账号已添加到本机列表。按 L 进入登录页，再按 S 切换账号。"
 	}
 	return msg
 }
@@ -458,7 +458,7 @@ func (s *loginScreen) onMsg(r *root, msg tea.Msg) action {
 			return action{kind: actNone}
 		}
 		s.qr = newQrScreen(m4, "等待扫码……")
-		s.note = "二维码已弹出（全屏居中）。有效期约 2 分钟；Esc 关掉它，按 L 可重新申请。"
+		s.note = "二维码有效期约 2 分钟。按 Esc 关闭，按 L 重新获取。"
 		//: 弹码 ＋ 立刻排第一次轮询
 		return action{kind: actPush, push: s.qr, cmd: loginPollCmd(s.sess)}
 
@@ -481,7 +481,7 @@ func (s *loginScreen) onMsg(r *root, msg tea.Msg) action {
 			text = "等待扫码……"
 		}
 		if s.qr != nil && r.top() == screen(s.qr) {
-			s.qr.setNote(text + "　（Esc 关掉这张码）")
+			s.qr.setNote(text + "　（按 Esc 关闭二维码）")
 		} else {
 			s.note = text
 		}
@@ -520,7 +520,7 @@ func (s *loginScreen) onMsg(r *root, msg tea.Msg) action {
 			c.roster = m.roster
 			c.rosterErr = ""
 		} else {
-			//: ★ 2026-09-28 修（博士：「又出现了没有名册的问题」）：登录动作**没带回名册**时
+			//: ★ 2026-09-28 修（需求记录：「又出现了没有名册的问题」）：登录动作**没带回名册**时
 			//: 要把**上一次的失败**清掉 —— `ensureRoster` 只要 `rosterErr` 非空就直接返回
 			//: （它把失败也当缓存），于是"登录前那次取不到"会被一路记住，登录成功后
 			//: 选人屏仍然显示「名册取不到」，而且不再重试。清掉之后下一次进选人屏会重取
@@ -602,7 +602,7 @@ func onLoginDone(r *root, res any) {
 	if s, ok := res.(string); ok && strings.TrimSpace(s) != "" {
 		r.ctx.accountNote = s
 	}
-	//: ★ 2026-09-28 博士：「登录账号或者识别到已登录账号，**自动查询有没有名册，没有就自动下载**」。
+	//: ★ 2026-09-28 需求记录：「登录账号或者识别到已登录账号，**自动查询有没有名册，没有就自动下载**」。
 	//: 扫码登录成功这一刻就顺带取一趟（桥那侧缺缓存会直接去森空岛取并落盘）；
 	//: 同时把上次的失败清掉 —— 否则选人屏那边的 `rosterErr` 会一直是登录前那次的结果。
 	r.ctx.rosterErr = ""

@@ -100,7 +100,7 @@ DIVERGED_CAUSE: dict[str, str] = {}
 #: **第三个键** `mech_config["snow.field"]`（构造法证死：挖掉它即逐位复现，而对齐
 #: `goal_cells` 无效）。
 #:
-#: 博士裁定搬它，现已搬进 Go（`snowspec.go` ＋ `MechSpecBuild` 的可选排程输入）。
+#: 项目裁定搬它，现已搬进 Go（`snowspec.go` ＋ `MechSpecBuild` 的可选排程输入）。
 #: ⇒ 这张表**再次清空**，那 2 份回到**禁桶**里：现在 24 份**全部**必须与冻结基线
 #: 逐键相同，一份都不许是「已登记分歧」。
 #:

@@ -150,7 +150,7 @@ class Verifier:
                  use_range_table: bool = True, engine: str = "go") -> None:
         #: 用哪一份模拟器跑战斗。
         #:
-        #: ⚠ **默认已改成 `"go"`**（博士 2026-09-19 裁定：怀黍离全部关卡对拍通过
+        #: ⚠ **默认已改成 `"go"`**（项目记录 2026-09-19 裁定：怀黍离全部关卡对拍通过
         #: 之后把默认模拟器切到 Go 版，Python 那份退为对拍基准、不再作为运行时引擎）。
         #: 裁定原文与门槛见 `docs/` 与进度文件的对应小节；切换前的判据是
         #: `tools/parity_plan.py` 17 份计划四项全归零 ＋ `tools/check_mech_parity.py`

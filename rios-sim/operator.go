@@ -117,10 +117,10 @@ type OperatorStats struct {
 	HighlandSplashSluggish float64 `json:"highland_splash_sluggish"`
 	HPDrainPerSec          float64 `json:"hp_drain_per_sec"`
 	//: 特性「攻击附带停顿」的**秒数**（梓兰 凝滞师，特性黑板 `sluggish`）。
-	//: ⚠ 减速比例不在这里——那是**全局常数** `sluggishSlowPct`＝80%（博士 2026-09-25 裁定）。
+	//: ⚠ 减速比例不在这里——那是**全局常数** `sluggishSlowPct`＝80%（项目记录 2026-09-25 裁定）。
 	TraitSlowSec float64 `json:"trait_slow_sec"`
 	//: 特性「可以进行远程攻击，但攻击力降低至 v」的 **v**（领主那一族，月见夜）。
-	//: ⚠ 判据是**目标有没有被她挡住**（博士 2026-09-25 裁定），不是格子几何。
+	//: ⚠ 判据是**目标有没有被她挡住**（项目记录 2026-09-25 裁定），不是格子几何。
 	//: **「没有这条」是 1.0**（它是乘数，给 0 会让这位干员打不出伤害）。
 	RangedAtkScale float64 `json:"ranged_atk_scale"`
 	//: 特性「击杀敌人后获得 N 点部署费用」（先锋·冲锋手那一族，翎羽）。
@@ -154,7 +154,7 @@ type OperatorStats struct {
 // OperatorSkillIDs 返回一名干员的**技能槽列表**（按 `character_table.json` 里
 // `skills` 数组的书写顺序；槽号 1 起算，即 `skills[0]` 是技能 1）。
 //
-// 它服务的是一条判定口径（博士 2026-09-24）：计划 json 里的 `deploys[*].skill: 0`
+// 它服务的是一条判定口径（项目记录 2026-09-24）：计划 json 里的 `deploys[*].skill: 0`
 // **不等于「不用技能」**——除了一二星干员是真的没有技能之外，0 都会选到
 // **玩家的默认技能**；测试期间把 `skill: 0` 认定为 `skill: 1`。
 //
@@ -528,7 +528,7 @@ func OperatorStatsFor(cfg OperatorCalcConfig, rounding string) (*OperatorStats, 
 		}
 		total[k] = applyRounding(acc, k, rounding)
 	}
-	//: ---- ★ 天赋的**面板倍率**（博士 2026-09-24 新口径：Go 要折进去）----
+	//: ---- ★ 天赋的**面板倍率**（项目记录 2026-09-24 新口径：Go 要折进去）----
 	//:
 	//: 为什么现在才做：`akdb` 现算，**212 / 460 位**干员的天赋带这类面板键
 	//: （`atk`×383 ／ `def`×157 ／ `max_hp`×78 …），而**两台引擎原来都一个都不折**
@@ -566,7 +566,7 @@ func OperatorStatsFor(cfg OperatorCalcConfig, rounding string) (*OperatorStats, 
 			"atk": talentMods.ATKPct, "def": talentMods.DEFPct, "max_hp": talentMods.MaxHPPct,
 		}
 	}
-	//: ---- ★ 天赋的**平摊**再部署减免（博士 2026-09-29 裁定：连天赋／模组的
+	//: ---- ★ 天赋的**平摊**再部署减免（项目记录 2026-09-29 裁定：连天赋／模组的
 	//: 再部署减免一起算）----
 	//:
 	//: 形状由探针定死（`out/acceptance/_respawn_probe.py` 的实测）：焰狐龙梓兰的

@@ -6,7 +6,7 @@ TUI 想导出就只能复制一份，那是迟早要漂的写法。
 
 官方协议：<https://docs.maa.plus/zh-cn/protocol/copilot-schema.html>
 
-## 四处口径，都是查文档或实测定下来的，别凭直觉改
+## 协议字段与兼容性约定
 
 ### 一、`stage_name` 用 **levelId**，不是 code
 

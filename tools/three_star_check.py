@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """三星干员的**逐位行使见证**：技能绑没绑上、运行期有没有真开、天赋的非面板效果有没有真行使。
 
-## 它答什么（博士 2026-09-24 的验收标准）
+## 它答什么（项目记录 2026-09-24 的验收标准）
 
 对 17 位玩家库存三星干员（`rarity=3 and is_operator=1` 减 5 位预备干员）逐位问四件事：
 
@@ -48,7 +48,7 @@ GO_BIN = os.environ.get(
 DATA = ROOT / "data" / "gamedata"
 AKDB = ROOT / "data" / "akdb.sqlite"
 
-#: 5 位预备干员 —— **不在本次范围**（博士：只管玩家干员库存里的那些）。
+#: 5 位预备干员 —— **不在本次范围**（需求记录：只管玩家干员库存里的那些）。
 RESERVE = {"char_504_rguard", "char_505_rcast", "char_506_rmedic",
            "char_507_rsnipe", "char_514_rdfend"}
 
@@ -83,7 +83,7 @@ TRAIT_MECHS = [
     #: 是命中效果；判据词在特性黑板的 `sluggish`（**秒数**，减速比例是全局常数 80%）。
     ("slow_on_hit_sec", "TRAITSLOW", "攻击附带停顿"),
     #: ★ 2026-09-25：特性「可以进行远程攻击，但攻击力降低至 80%」（领主那一族，月见夜）。
-    #: 判据是**目标有没有被她挡住**（博士裁定），不是格子几何。
+    #: 判据是**目标有没有被她挡住**（项目裁定），不是格子几何。
     ("ranged_atk_scale", "TRAITRANGED", "远程攻击降攻"),
     #: ★ 2026-09-25：特性「击杀敌人后获得 N 点部署费用」（冲锋手那一族，翎羽）。
     ("kill_cost_on_kill", "TRAITKILLCOST", "击杀得费"),
@@ -151,7 +151,7 @@ def synth_ranged_probe(op: dict, level: str, cell: list[int]) -> int:
         return -1
     spec = b["build_spec"]["spec"]
     spawns = spec.get("spawns") or []
-    #: ★★ 口径由博士 2026-09-25 给定：「使用远程武器的敌人」＝
+    #: ★★ 口径由项目记录 2026-09-25 给定：「使用远程武器的敌人」＝
     #: **有远程攻击范围的地面敌人**（不是飞行敌人）。
     #: ⇒ 被偏好的那一只 = `!is_flying and attack_range > 0`；
     #:    对照组那一只 = 地面但 `attack_range == 0`（近战）。
@@ -199,7 +199,7 @@ def synth_ranged_probe(op: dict, level: str, cell: list[int]) -> int:
     #: 这是合成夹具的**构造参数**，不是判据——所以直接把它调到打不死。
     melee["hp"] = max(float(melee.get("hp") or 0), 20000.0)
     ranged["hp"] = max(float(ranged.get("hp") or 0), 20000.0)
-    #: ★★ **两只都必须是地面**（2026-09-25 博士口径 ＋ 独立探针实测）：
+    #: ★★ **两只都必须是地面**（2026-09-25 项目约定 ＋ 独立探针实测）：
     #: 安德切尔同时带特性「优先攻击空中单位」与天赋「优先攻击使用远程武器」，
     #: 而归因是**逐条判「这条规则是不是真的偏好选中者」**、空中那条在前。
     #: 只要两只的飞行性不一样，这一次选择就会被记到**空中**那条头上。
@@ -221,7 +221,7 @@ def synth_ranged_probe(op: dict, level: str, cell: list[int]) -> int:
                      {"kind": "wait", "seconds": 600.0, "points": [melee_cell]}]
     #: 远程那只**晚进场**：它一进场 `progress` 是 0，而近战那只已经涨满 2 格。
     #: ⚠ 「让远程先站着等 ⇒ 它的 progress 更低」这个设计**不成立**：
-    #: 独立探针把定义钉死了——`wait`/`vanish` 段**一个字都不写 `progress`**
+    #: 独立探针把定义已确定——`wait`/`vanish` 段**一个字都不写 `progress`**
     #: （`sim.go:1882-1896`），但**进场时刻**才是唯一可控的抓手。
     ranged["time"] = 8.0
     ranged["legs"] = [{"kind": "wait", "seconds": 600.0, "points": [ranged_cell]}]
@@ -467,7 +467,7 @@ def main() -> int:
                 continue
             cell, n, tried = trait_probe(o, lv, tag)
             if cell is None and key == "prefer_ranged":
-                #: 自然发生的时刻找不到 ⇒ 换**合成夹具**（博士 2026-09-25 指示）。
+                #: 自然发生的时刻找不到 ⇒ 换**合成夹具**（项目记录 2026-09-25 指示）。
                 sc = synth_ranged_probe(o, lv, [5, 3])
                 if sc > 0:
                     trait_pass.append("%s（%s 的**合成**夹具：近战 + 远程各一只）：%s→%d"

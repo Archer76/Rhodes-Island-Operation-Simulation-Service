@@ -122,7 +122,7 @@ DB_PATH = ROOT / "data" / "akdb.sqlite"
 
 #: ---- ★★ 2026-09-29：`redeploy_time` 是**有意与 Python 分道**的一栏 ----
 #:
-#: 博士 2026-09-29 裁定「连天赋／模组的再部署减免一起算」。Python 侧
+#: 项目记录 2026-09-29 裁定「连天赋／模组的再部署减免一起算」。Python 侧
 #: `OperatorView.redeploy_time` 恒为视图默认 **70**（`verify.py` 的 `kw` 里没有这个键，
 #: 见本文件开头第 2 条），而 Go 现在取**真值**：
 #:
@@ -289,7 +289,7 @@ GO_ONLY = ("hp_drain_per_sec",)
 #: **Go 比 Python 多送**的键（方向与 `UNPORTED` 相反，与 `GO_ONLY` 同向但**成因不同**）：
 #:
 #:   * `GO_ONLY`   —— Python **从来**不送（那是另一条路的字段）；
-#:   * `EXTRA_OPS` —— Python **有条件**不送：博士 2026-09-24 口径「计划里的 `skill: 0`
+#:   * `EXTRA_OPS` —— Python **有条件**不送：项目记录 2026-09-24 口径「计划里的 `skill: 0`
 #:     等于默认技能＝技 1」之后，Go 为每一名有技能槽的干员都绑技能并送出
 #:     `skill`/`active`；而 Python 那条路在槽号 0 上**不绑** ⇒ 它没有这两个键。
 #:     ★ 2026-09-25 又收进来六个：天赋的**非面板效果**（`talenteffects.go`）与
@@ -308,7 +308,7 @@ EXTRA_OPS = ("skill", "active", "talent_panel_mods",
              #: ★ 2026-09-25 第三批：**天赋**正文里的选目标优先（史都华德／安德切尔）。
              "prefer_highest_def", "prefer_ranged",
              #: ★ 2026-09-25 第四批：特性「攻击附带停顿」的**秒数**（梓兰）。
-             #: 减速比例不在这里（那是全局常数 80%，博士裁定）。
+             #: 减速比例不在这里（那是全局常数 80%，项目裁定）。
              "slow_on_hit_sec",
              #: ★ 2026-09-25 第五批：两条特性——「远程攻击降攻」（领主）与「击杀得费」（冲锋手）。
              "ranged_atk_scale", "kill_cost_on_kill",

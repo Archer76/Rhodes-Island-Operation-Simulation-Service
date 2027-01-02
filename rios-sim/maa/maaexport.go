@@ -1,12 +1,10 @@
-// Package maa 把一份打法（`core.PlayPlan`）编译成 MAA copilot JSON。
-//
-// 它是 `ak_tactic/maa_export.py`（Python，488 行）的 Go 侧对应实现。
-// Python 不是协议真值；黄金夹具用于共同可表达子集的排版回归。
-// 时序可由计划或回放轨迹提供。无法解析的有效模组仍具名拒绝。
+// Package maa 将 core.PlayPlan 转换为 MAA Copilot JSON。
+// 导出时序取自计划或回放轨迹，无法解析的已启用模组会触发错误。
+// 与 Python 版本共有的输出格式通过黄金样本验证。
 //
 // 官方协议：<https://docs.maa.plus/zh-cn/protocol/copilot-schema.html>
 //
-// # 四处口径，都是查文档或实测定下来的，别凭直觉改
+// # 协议字段与兼容性约定
 //
 // 一、`stage_name` 用 **levelId**，不是 code。文档原文说「关卡中文名、code、
 // stageId、levelId 等，只要能保证唯一均可」，而 code 恰恰不唯一（`SR-EX-8`
@@ -19,25 +17,21 @@
 // B 1 / NULL 396 / Z 0）。
 //
 // 三、**没有生效模组时整个省略 `module` 键**。文档说「0 表示不使用模组」，
-// 但博士实机确认写 `0` 会让整份作业不被识别（不是忽略这一条，是文件作废）。
+// 但实机验证确认写 `0` 会让整份作业不被识别（不是忽略这一条，是文件作废）。
 // 省略 = 不作要求，在两种读法下都安全 ⇒ 取安全的那一侧。
 //
 // 四、`difficulty` 按关卡索引的 difficulty 填：`NORMAL`→1、`FOUR_STAR`→2、其余 0
 // （0 时该键整个消失）。
 //
-// # 与 Python 的分道扬镳（**登记在案，不是 bug**）
+// # 缺失练度数据
 //
-// 干员练度取不到时（名册里没有这名干员、或名册为 nil），**Go 写 0，Python 印
-// None**（`null` 与 `精None None  潜None`）。这是博士 2026-09-26 的裁定二：
-// 练度取不到就写 0。⇒ 退化路径那条逐字节对拍**红是对的**，
-// 判据按「Go 写 0 ∧ Python 印 None」记作登记分歧（见 `maaexport_test.go`）。
+// 名册缺失或未收录该干员时，Go 版本将练度写为 0，Python 版本返回 None。
+// 该差异由 2026-09-26 的决策确定，验证见 maaexport_test.go。
 //
-// # 取数面与渲染面分开
+// # 数据访问
 //
-// 只有 `maaexport_db.go` 碰 sqlite（`ModuleTable` / `SkillUsage`）；
-// 本文件的 `UsedOperators*` 与 `ToMaa` 拿到的都是**已经取好的**表与句柄。
-// 这样渲染面可以纯函数式地测（喂一张手搭的表即可），也便于日后把取数面
-// 搬去别处 —— 引擎二进制不该替数据层付体积（迁移图 §7.4）。
+// maaexport_db.go 负责从 SQLite 读取 ModuleTable 和 SkillUsage。
+// UsedOperators 系列函数和 ToMaa 接收已加载的数据，便于独立测试渲染结果。
 package maa
 
 import (
@@ -471,7 +465,7 @@ type MaaOper struct {
 	SkillUsage   int             `json:"skill_usage"`
 	Requirements MaaRequirements `json:"requirements"`
 
-	//: 助战那一格：**只写名字**（博士 2026-09-26：MAA 无法识别助战干员的练度）。
+	//: 助战那一格：**只写名字**（项目记录 2026-09-26：MAA 无法识别助战干员的练度）。
 	//:
 	//: 用私有标记而不是另立一个类型，是为了让 `[]MaaOper` 的其余消费点 ——
 	//: 判据里那些 `job.Opers[i].SkillUsage` —— 不必全改成类型断言；
@@ -563,7 +557,7 @@ type MaaOptions struct {
 	MinimumRequired string // 非空时覆盖按动作推导的版本
 
 	//: 助战干员的名字。非空 ⇒ `opers` 末尾多一格（**只写名字**、不带练度），
-	//: 编队总数因此是 12 ＋ 1 = 13（博士 2026-09-26 裁定）。
+	//: 编队总数因此是 12 ＋ 1 = 13（项目记录 2026-09-26 裁定）。
 	//:
 	//: # 据官方文档核实（2026-09-26 联网读过，未核已结清）
 	//:
@@ -581,7 +575,7 @@ type MaaOptions struct {
 	//:    ⇒ 所以「13 人编队会自动挑助战」**成立但带前提**：玩家的 MAA 必须把
 	//:    `support_unit_usage` 开到 ≥1（默认 0 是不用助战），且那一位正好是
 	//:    "他名册里缺的那一个"。我们只负责把它按名字写进 `opers` —— 这一点与
-	//:    博士的口径一致，作业文件里**没有**别的写法可写（源码侧
+	//:    项目约定一致，作业文件里**没有**别的写法可写（源码侧
 	//:    `BattleFormationTask` 只在 `missing_operators.size() == 1` 时去助战列表找，
 	//:    见 MaaAssistantArknights PR #11075）。
 	//:

@@ -350,7 +350,7 @@ class BattleSimulator:
         #: 10 失败），因为 1-7 那个三阵容的旧时刻**从来就付不起**（详见
         #: `tools/check_battle.py` 的 `[1]` 节）。把三阵容按真实费用重排
         #: （9 / 22 / 41s）后仍能胜利，结论降为 39 杀 / 2 漏 / 58650；
-        #: 博士提供的真作业（怒潮凛冬单干员）在两种口径下**签名完全相同**。
+        #: 用户提供的真作业（怒潮凛冬单干员）在两种口径下**签名完全相同**。
         #: 其余两条基线（SR-6 196.6 / 201.4 / 196.6s、SR-EX-8 219.8s/38 杀/1 漏）
         #: 在 `strict` 下**一字未变**——它们本来就在真实费用里成立。
         cost_mode: str = "strict",
@@ -883,7 +883,7 @@ class BattleSimulator:
             rec["life"] = _ARROW_LIFETIME
             rec["push_at"] = {}
             # 碰撞状态：`inside` = 此刻在半径内的，`spent` = 已经**离开过**这条
-            # 弹道的。见 `_arrow_probe` 里那条博士裁定。
+            # 弹道的。见 `_arrow_probe` 里那条项目裁定。
             rec["inside"] = set()
             rec["spent"] = set()
             self._arrows.append(rec)
@@ -2399,7 +2399,7 @@ class BattleSimulator:
         # 「刚连射」：技1 开技时若已有 **2 次充能**所需的技力，则**一次吃掉两层**、
         # 多打那 5 支 200%（PRTS `|备注=` 原文：「技能达到 4 级后，若在已有 2 次
         # 充能所需技力的情况下触发技能，焰狐龙梓兰会消耗 2 次充能所需的技力来
-        # 释放技能」；博士 2026-09-18 裁定同此）。
+        # 释放技能」；项目记录 2026-09-18 裁定同此）。
         # **判据是开技那一刻的 `op.sp`**（扣之前），不是技能等级——等级只决定
         # 四段机制有没有，而技力够不够是每局的事。被动开技不扣技力，也就不吃。
         eff_now = sk.effects
@@ -2839,7 +2839,7 @@ class BattleSimulator:
             # 实测 act31side_03 全清 38 杀 0 漏、生命 3/3，只是天桩-甲还站在
             # 原地，一路跑到时间上限、判定成"失败 0 星"。后果直接落在解算上：
             # 所有候选都是 0 星 → 搜索永远搜不到三星方案 → TUI 的 [3] 解算
-            # "无论选什么都是 0 条结果"（博士 2026-09-18 报的那个）。
+            # "无论选什么都是 0 条结果"（项目记录 2026-09-18 报的那个）。
             #
             # ⚠ 判据**不含** `owner_device`：甲进入激活状态后会同时摘掉无敌不死
             # （改成每秒自损 1% 最大生命，见 `_pile_parent_tick`），那时它是会死的、
@@ -4041,7 +4041,7 @@ class BattleSimulator:
             # 「末击起为真实」类（阿米娅技2 影霄·绝影）：**这一次出手本身就是
             # 那 10 连斩**，前 9 击仍是法术，只有第 10 击转真实；打完置
             # `slash_pending=False`，此后技能期内的普攻才整体走
-            # `skill_attack_type`（也是 "TRUE"）。博士 2026-09-17 裁定。
+            # `skill_attack_type`（也是 "TRUE"）。项目记录 2026-09-17 裁定。
             slashing = bool(eff is not None and eff.true_from_final_hit
                             and op.slash_pending)
             slash_type = op.attack_type
@@ -4118,7 +4118,7 @@ class BattleSimulator:
                     if not target.alive:
                         # 击杀叠层（阿米娅技2 影霄·绝影）：技能期间每击败一个
                         # 敌人 +1 层，上限 `kill_max_stack`，**只在技能期间**叠。
-                        # 清零在 `_deactivate`——「持续至技能结束」（博士裁定 +
+                        # 清零在 `_deactivate`——「持续至技能结束」（项目裁定 +
                         # 游戏内注释）。放在目标循环**内部**，一次出手打死两个
                         # 就叠两层。
                         if (op.skill_active and eff is not None
@@ -4168,7 +4168,7 @@ class BattleSimulator:
             #
             # 技能开启期间不回：与上面 `sp_per_attack` 的口径一致，也是游戏里
             # 「技能期间 SP 条不涨」的常规。天赋正文没写这一条，属**未证实假设**，
-            # 已记进 docs/uncertainties.md 待博士裁定。
+            # 已记进 docs/uncertainties.md 待项目裁定。
             if op.sp_per_attack_talent and not op.skill_active \
                     and op.skill is not None:
                 op.sp = min(op.skill.sp_cost, op.sp + op.sp_per_attack_talent)

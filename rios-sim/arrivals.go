@@ -31,7 +31,7 @@ import (
 //   - **排序一律 `sort.SliceStable`**：Python 的 `list.sort` 稳定，而 `sort.Slice`
 //     不稳定 —— 同 `enter` 的两条 visit 换个顺序，下游按序切片的产物就变了。
 //   - **`Visits` 的键是 `visitLess` 那个全序，不是只按 `enter`**（2026-09-27
-//     博士裁 A）：稳定只是"不额外打乱"，它救不了"拼接序本来就不同"——那个平局
+//     选用方案 A）：稳定只是"不额外打乱"，它救不了"拼接序本来就不同"——那个平局
 //     顺序最后由调用方给的格序定，而两侧格序不同，`Dwell` 会差 1 ulp。
 //
 // ## 起点那半格为什么要算
@@ -55,7 +55,7 @@ func (v Visit) Dwell() float64 { return math.Max(0, v.Exit-v.Enter) }
 
 // nullIfInf 把「永不」（+Inf／-Inf／NaN）变成 `nil` —— 序列化出来就是 JSON 的 `null`。
 //
-// ★ 为什么要这一层（博士 2026-09-27 裁：**整表统一**）：
+// 分层原因（项目记录 2026-09-27 裁：**整表统一**）：
 //
 //	· 官方数据里**移速 0 是常态**（2154 个敌人 key 里 282 个至少一档为 0；第 17 章那个
 //	  `enemy_10211_murad`「泄漏源」是双源确认的真·移速 0，28 个关卡在用），
@@ -395,7 +395,7 @@ func (idx *ArrivalIndex) First(cell [2]int) (float64, bool) {
 // visitLess 是 `visits()` 的排序键：**全序**（格坐标与身份字段一并入键），
 // 不是只按 `Enter`。Python 侧同一个键是 `eta.py` 的 `visit_order`。
 //
-// ★ 为什么必须是全序（2026-09-27 博士裁 A）：拼接序由**调用方给的格序**定 ——
+// 全序要求（2026-09-27 选用方案 A）：拼接序由**调用方给的格序**定 ——
 // Python 侧是 `_range_cells` 的 `frozenset` 哈希序、Go 侧是 `Footprint` 序，
 // 两者本来就不同。只按 `Enter` 稳定排序时，两条 `Enter` 相等的 visit 谁在前
 // 仍由那个格序决定；`Dwell` 是浮点累加、加法不满足结合律 ⇒ 末位差 1 ulp。

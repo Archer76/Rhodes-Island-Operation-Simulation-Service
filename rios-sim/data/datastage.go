@@ -21,7 +21,7 @@ package data
 //     `:785-790`），SQLite 没有现成表达 ⇒ 取回后在内存按同一个 key 排。
 //  3. **`zone_id` 精确、`zone` 子串**（`:763`、`:765`）：`main_1` 用子串会把 `main_10` 捞出来。
 //
-// ★ 六星档（`SIX_STAR`／`#s`）**要**（博士 2026-09-27 裁定，**推翻** 09-26 那笔）。
+// ★ 六星档（`SIX_STAR`／`#s`）**要**（项目记录 2026-09-27 裁定，**推翻** 09-26 那笔）。
 //
 //	09-26 那次把它当成「沙盘推演」直接排除 —— **弄错了**：15～17 章的六星是
 //	**险地作战**，**等效于之前的突袭**，必须加回。模拟器不做沙盘推演 ⇒ 实际打的
@@ -52,10 +52,10 @@ var envLabels = map[string]string{
 	"NONE": "", "": "",
 }
 
-// : 只取这几类 zone（`ak_tactic/db/stages.py:137`；博士 2026-09-18 裁定）。
+// : 只取这几类 zone（`ak_tactic/db/stages.py:137`；项目记录 2026-09-18 裁定）。
 var chapterTypes = []string{"MAINLINE", "BRANCHLINE", "CAMPAIGN", "MAINLINE_ACTIVITY", "ACTIVITY"}
 
-// : 活动 zone 的**去留模式**（博士 2026-09-27 两次裁定；与 `ak_tactic/db/stages.py`
+// : 活动 zone 的**去留模式**（项目记录 2026-09-27 两次裁定；与 `ak_tactic/db/stages.py`
 // 的 `ACTIVITY_KEEP_MARKERS` 是**同一份口径**）。
 //
 // 第一次：原版 `actNNside`、复刻 `actNNsre`。第二次加回两族：

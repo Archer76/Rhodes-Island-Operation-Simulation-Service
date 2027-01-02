@@ -47,7 +47,7 @@ TTL 7 天、文档明说「约 17 MB，可随时删」。清一次缓存或断�
 所以那里有一道 `carry_over()` 把旧库的两张表原样搬到新库，
 否则每建一次库这两张表就被清空一次。
 
-## 只取这五类（博士 2026-09-18）
+## 只取这五类（项目记录 2026-09-18）
 
 `zone_table` 有 477 条、11 类。本项目**只留** `MAINLINE` / `BRANCHLINE` /
 `CAMPAIGN` / `MAINLINE_ACTIVITY` / `ACTIVITY`——口径就是 theresa.wiki/map 的分类
@@ -109,7 +109,7 @@ DIFFICULTY_LABELS = {
 #: NONE=无分层。第 9 章只有 EASY/NORMAL（**没有 TOUGH**），第 10-14 章三档齐全，
 #: 第 0-8 章与第 15-17 章全是 NONE——后者的环境落在 `difficulty` 上。
 #:
-#: **「通用」（ALL）保留，这是博士 2026-09-17 的裁定。** 第 9 章的环境菜单因此是
+#: **「通用」（ALL）保留，这是项目记录 2026-09-17 的裁定。** 第 9 章的环境菜单因此是
 #: **三条**而不是需求里写的两条（剧情体验 18 / 标准实战 41 / 通用 4）。当时问过
 #: 博士要不要把它藏起来——他答「第九章那些就放在通用」，即留着。留着也是唯一
 #: 说得通的选法：那 4 关的 `diff_group` 就是 ALL，不列出来它们在这套三层菜单里
@@ -127,7 +127,7 @@ ENV_ORDER = ("EASY", "NORMAL", "TOUGH", "ALL")
 
 #: 本项目**只取这几类** zone（口径就是 theresa.wiki/map 的分类）。
 #:
-#: 博士 2026-09-18 裁定：`MAINLINE`（主线）/ `BRANCHLINE`（插曲·别传）/
+#: 项目记录 2026-09-18 裁定：`MAINLINE`（主线）/ `BRANCHLINE`（插曲·别传）/
 #: `CAMPAIGN`（剿灭作战）/ `MAINLINE_ACTIVITY`（主线活动章）/ `ACTIVITY`（活动）。
 #: 其余几类——`ROGUELIKE`（肉鸽）、`CLIMB_TOWER`（爬塔）、`WEEKLY`（周常）、
 #: `GUIDE`（导览）、`SIDESTORY`、`MAINLINE_RETRO`——**既不进库也不进菜单**。
@@ -148,7 +148,7 @@ CHAPTER_ORDER = ("MAINLINE", "MAINLINE_ACTIVITY", "CAMPAIGN", "BRANCHLINE",
 #: **名字全是空的**（取数只到 `zoneNameSecond: None` 这一层），只能自己给一个。
 CAMPAIGN_TITLE = "剿灭作战"
 
-#: 活动 zone 的**去留模式**（博士 2026-09-27 两次裁定）。
+#: 活动 zone 的**去留模式**（项目记录 2026-09-27 两次裁定）。
 #:
 #: 第一次（上午）：正式活动只有两种代号 —— 原版 `actNNside`、复刻 `actNNsre`。
 #: 第二次（当晚）：**故事集与早期活动也要回来** ——

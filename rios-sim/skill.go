@@ -520,7 +520,7 @@ func trace(format string, args ...any) {
 // profile 是这一刻生效的那套数值：技能开着就是 `Active`，否则是顶层那套。
 //
 // 返回 nil = 用顶层字段（`spec.ATK` 那一族）。这样调用方写成
-// `if p := op.profile(); p != nil { … } else { … }` 就能一眼看出
+// `if p := op.profile(); p != nil { … } else { … }` 就能直接识别
 // "技能开着没有"，不需要另立一个布尔量（两个状态源必然有一天不一致）。
 func (o *operator) profile() *Profile {
 	if o.skillActive && o.spec.Active != nil {

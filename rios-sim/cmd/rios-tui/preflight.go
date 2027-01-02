@@ -34,7 +34,7 @@ func runPreflight() int {
 			mark = "  ★ 缺 "
 			fatal++
 		case it.blocks:
-			mark = "  起不来 "
+			mark = "  无法启动 "
 			blocked++
 		default:
 			mark = "  待办 "
@@ -56,17 +56,17 @@ func runPreflight() int {
 
 	switch {
 	case fatal > 0:
-		fmt.Printf("★ %d 件致命缺件：这套目录不完整，界面不启动。\n", fatal)
-		fmt.Println("  这几件本来由安装器保证装上；若你是手动解压的，请重新装一次，")
+		fmt.Printf("★ 缺少 %d 项必要文件，无法启动界面。\n", fatal)
+		fmt.Println("  请重新运行安装程序，")
 		fmt.Printf("  或到 %s/releases 重新下载。\n", repoURL)
 		return 2
 	case blocked > 0:
-		fmt.Printf("★ %d 件还没做，界面现在起不来。\n", blocked)
+		fmt.Printf("★ 有 %d 项必要步骤未完成，无法启动界面。\n", blocked)
 		printFirstRunSteps()
 		return 3
 	}
 	if todo > 0 {
-		fmt.Printf("%d 件待办（界面仍可启动，缺的那部分功能会具名报错）。\n", todo)
+		fmt.Printf("有 %d 项可选步骤未完成。界面可正常启动，使用相关功能时会显示提示。\n", todo)
 		printFirstRunSteps()
 		return 0
 	}
@@ -76,16 +76,16 @@ func runPreflight() int {
 
 func printFirstRunSteps() {
 	fmt.Println()
-	fmt.Println("首次运行要做的几件事（按顺序）：")
-	fmt.Println("  1. 装 Python（若上面说没找到解释器）—— 到 https://www.python.org/downloads/ 自行下载")
-	fmt.Println("     装完再双击一次 rios-tui.exe；扫码登录还要 pip install qrcode。")
-	fmt.Println("  2. 取游戏数据（data/gamedata/）—— 这一步**不能构建，只能下载**。")
+	fmt.Println("首次运行请依次完成以下步骤：")
+	fmt.Println("  1. 如未找到解释器，请从 https://www.python.org/downloads/ 下载并安装 Python。")
+	fmt.Println("     安装后重新启动 rios-tui.exe。扫码登录还需执行 pip install qrcode。")
+	fmt.Println("  2. 下载游戏数据到 data/gamedata/。此数据无法在本地生成。")
 	fmt.Printf("     说明与地址：%s/blob/main/docs/data-sources.md\n", repoURL)
-	fmt.Println("     ★ 安装出来的目录里工程侧 Python 住在 eng/，它的根也是 eng/ ⇒ 数据")
-	fmt.Println("       实际落在 eng/data/gamedata/（两侧认同一处，别分两处放）。")
-	fmt.Println("  3. 建派生库 —— 数据到位后跑：python -m ak_tactic db build（约 14 秒）")
-	fmt.Println("     或 python tools/rebuild_data.py（把派生数据一次建齐）。")
-	fmt.Println("  4. （可选）森空岛名册 —— 不登也能用，编队那一步手动输名字。")
+	fmt.Println("     安装版使用 eng/ 作为 Python 项目根目录。")
+	fmt.Println("       请将数据放在 eng/data/gamedata/，无需重复下载。")
+	fmt.Println("  3. 构建派生库。下载完成后运行：python -m ak_tactic db build（约 14 秒）")
+	fmt.Println("     或 python tools/rebuild_data.py（构建全部派生数据）。")
+	fmt.Println("  4. 可选：登录森空岛同步名册，或在编队时手动输入干员名称。")
 }
 
 func preflightChecks() []pfItem {

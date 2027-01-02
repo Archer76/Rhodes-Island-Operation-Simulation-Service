@@ -192,7 +192,7 @@ func partTitle(z ZoneRecord, stageNames []string) string {
 // ## ★ 一处**因裁定而与 Python 不同**的地方（必须登记）
 //
 // §4.2 记的是：`totals[zone_id]` **不过滤任何后缀** ⇒ 「这一层报的关数」含 `#f#` **与 `#s`**。
-// 但博士 2026-09-26 裁定**六星档（沙盘推演）不做**（`rios-sim/datadb.go` 的装载口已滤掉）。
+// 但项目记录 2026-09-26 裁定**六星档（沙盘推演）不做**（`rios-sim/datadb.go` 的装载口已滤掉）。
 // ★ 2026-09-27 那笔**已反转**：六星是**险地作战**（等效突袭），加回取数面，
 // 装载口不再过滤 —— 所以本文件的 `levels` 现在与参照实现同口径（含 `#s`）。
 // ⇒ **本实现的 `levels` 会比 Python 少**，少的正是落在这些 zone 里的 `#s` 关。
@@ -241,7 +241,7 @@ func ListChapters(stages []StageRecord, zones []ZoneRecord) []Chapter {
 	//: 参照实现在读侧也筛（`:603-609`）：库里可能是旧口径时代留下的，
 	//: 而建库的 `carry_over` 会整表搬、不清库。⇒ 不在白名单里的直接不进菜单。
 	//: ★ 2026-09-27 起这一层用 `keepsZone`（与写侧 `stages.keeps_zone` 同一个谓词）：
-	//: `ACTIVITY` 还要看代号带不带 `sre`／`side`（博士裁：小玩法与联动不进库），
+	//: `ACTIVITY` 还要看代号带不带 `sre`／`side`（项目决策：小玩法与联动不进库），
 	//: 光按 type 判会让旧库把 `mini`／`bossrush` 那一批又摆出来。
 	zoneByID := map[string]ZoneRecord{}
 	for _, z := range zones {

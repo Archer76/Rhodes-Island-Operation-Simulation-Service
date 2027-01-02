@@ -54,7 +54,7 @@ export const BootstrapPage: React.FC = () => {
           await api.bootstrap.runRebuildData();
         }
         if (info.pack_update || actions.includes('pack')) {
-          appendLog('检测到数据包更新，正在自动拉取最新数据包...');
+          appendLog('检测到新版本，正在下载数据包…');
           await api.bootstrap.fetchLatestDatapack();
         }
         appendLog('资源更新全部完成。');
@@ -164,7 +164,7 @@ export const BootstrapPage: React.FC = () => {
           <div>
             <h3 className="text-sm font-medium text-ink-primary">数据初始化与维护</h3>
             <p className="text-xs text-ink-muted">
-              {plan.length === 0 ? '核心运行环境均已就绪。' : `当前有 ${plan.length} 项待补齐步骤。`}
+              {plan.length === 0 ? '运行环境已就绪。' : `还有 ${plan.length} 个准备步骤。`}
             </p>
           </div>
           <div className="flex items-center gap-2">

@@ -102,7 +102,7 @@ var OperatorUnported = []string{}
 // ★ **2026-09-24 起这份清单为空**：`skill` / `active` 两个键 Go 自己产出了
 // （`skillbind.go`：槽号 0⇒技 1、等级取 7、黑板走键表算 active 快照）。
 // 上面那整段「为什么先不接」的理由因此**整段作废**——尤其是「24 份夹具的
-// `deploys[*].skill` 全是 0 ⇒ 这一支零行使」那句：按博士 2026-09-24 的口径，
+// `deploys[*].skill` 全是 0 ⇒ 这一支零行使」那句：按项目记录 2026-09-24 的口径，
 // `skill: 0` 是**默认技能＝技 1**，那不是零行使，是 **64 / 64 人次都在用**。
 // ★ 留一个空切片而不是删掉这个变量：判据那一侧靠它做**双向集合比对**
 // （「Go 的 unported 与判据的清单逐名相等」），删掉变量会让那条比对失去对象。
@@ -184,10 +184,10 @@ type OperatorOut struct {
 	//: 当反例：那是**另一条路**的视图，不是模拟器读的这份规格。
 	HPDrainPerSec *float64 `json:"hp_drain_per_sec,omitempty"`
 	//: 特性「攻击附带停顿」的**秒数**（梓兰 凝滞师，特性黑板 `sluggish`）。
-	//: 减速比例**不在这里**——那是全局常数 80%（博士 2026-09-25 裁定）。
+	//: 减速比例**不在这里**——那是全局常数 80%（项目记录 2026-09-25 裁定）。
 	SlowOnHitSec *float64 `json:"slow_on_hit_sec,omitempty"`
 	//: 特性「可以进行远程攻击，但攻击力降低至 v」的 v（月见夜 领主）。
-	//: ⚠ 判据是**目标有没有被她挡住**（博士 2026-09-25 裁定），不是格子几何。
+	//: ⚠ 判据是**目标有没有被她挡住**（项目记录 2026-09-25 裁定），不是格子几何。
 	//: **「没有这条」是 1.0**（乘数），所以只在 v ≠ 1 时才送。
 	RangedAtkScale          *float64                 `json:"ranged_atk_scale,omitempty"`
 	SkillRangedExemption    *SkillRangedExemption    `json:"skill_ranged_exemption,omitempty"`
@@ -234,7 +234,7 @@ type OperatorOut struct {
 	//: **天赋折进面板的那三个比例**（`talentpanel.go`），原样透出给判据。
 	//:
 	//: ★ 为什么必须出去：Go 与 Python 在这一点上**有意分道扬镳**
-	//: （博士 2026-09-24：不用管 Python，Go 折、Python 不折）。判据要比「两边一致」，
+	//: （项目记录 2026-09-24：不用管 Python，Go 折、Python 不折）。判据要比「两边一致」，
 	//: 就得知道**Go 乘了多少**才能把两边还原到同一个量；否则它只能报红，
 	//: 而那是把「已登记的口径差」当成缺陷。判据**不猜、不手抄**——这一栏由 Go 自己报。
 	TalentPanelMods map[string]float64 `json:"talent_panel_mods,omitempty"`
@@ -338,11 +338,11 @@ type OperatorsBundle struct {
 	DeployFields []string
 	//: **技能黑板里落在首发表之外的键**（排序去重）。空＝这一批技能恰好都在表里。
 	//:
-	//: ★ 为什么单独一栏而不是只留一个计数：博士给的验收标准是「落在表外的新键要**具名**
+	//: ★ 为什么单独一栏而不是只留一个计数：验收标准是「落在表外的新键要**具名**
 	//: 出现在覆盖账上」。**计数说不出是哪个键**，而「是哪个键」正是下一步要补的东西。
 	SkillUnknownKeys []string
 	//: **天赋黑板里落在首发表之外的键**（同一套汇总/去重/排序，与技能那一栏分账）。
-	//: 空＝这一批天赋恰好都在表里；非空要能**指名**——博士给的验收标准就是这一条。
+	//: 空＝这一批天赋恰好都在表里；非空要能**指名**——验收标准就是这一条。
 	TalentUnknownKeys []string
 	Placeholders      []mechanisms.Gap
 }
@@ -854,7 +854,7 @@ func buildOperatorOutUncached(r DeployRow, covered map[string]int, healMode stri
 		MaxHP: maxHP, ATK: atk, DEF: def, RES: res,
 		AttackInterval: interval, DamageType: st.TextDerived.DamageType,
 		BlockCnt: int(blockCnt), DeployCost: cost,
-		//: ★ **再部署时间取真值**（博士 2026-09-29 裁定：「连天赋／模组的再部署减免
+		//: ★ **再部署时间取真值**（项目记录 2026-09-29 裁定：「连天赋／模组的再部署减免
 		//: 一起算」）——「快速复活」那一族要建模撤退／二次部署，这一列必须是真数：
 		//: 处决者是 **18s**、THRM-EX 是 200s，而原先（照 `verify.py:314-355` 的口径）
 		//: 所有人恒 70s ⇒ 骗伤位的二次落位节奏会**差 3.9 倍**。
@@ -1128,7 +1128,7 @@ func buildOperatorOutUncached(r DeployRow, covered map[string]int, healMode stri
 		return OperatorOut{}, fmt.Errorf("%s（%s）的技能绑定：%v", r.Operator, e.CharID, err)
 	} else if sk != nil {
 		covered["skill_bound"]++
-		//: ★ 伤害类型**不再在这里填**：`bindSkillTo` 已经按博士 2026-09-24 的口径算好了
+		//: ★ 伤害类型**不再在这里填**：`bindSkillTo` 已经按项目记录 2026-09-24 的口径算好了
 		//: ——基准由**特性**决定（没写「法术伤害」就一律物理），技能正文写明
 		//: 「伤害类型变为 …」时按那句话切换（`DamageTypeFromSkillText`，按短语不按名字）。
 		//: 留空串会让技能期间每一次出手都带空类型往下走：`sim.go` 按它选物理/法术，
@@ -1545,7 +1545,7 @@ func buildOperatorsFromRows(rows []DeployRow, params OperatorsParams) (*Operator
 	return buildOperatorsFromRowsWithInputs(rows, params, nil)
 }
 func buildOperatorsFromRowsWithInputs(rows []DeployRow, params OperatorsParams, inputs *buildInputs) (*OperatorsBundle, error) {
-	//: ★ **同一 `char_id` 出现多次是合法的**（博士 2026-09-29：「不许一个干员**同时
+	//: ★ **同一 `char_id` 出现多次是合法的**（项目记录 2026-09-29：「不许一个干员**同时
 	//: 在场**两次；被击倒／撤退回待部署区、冷却结束后可以再次部署」）。
 	//:
 	//: 这里曾经无条件拒收，理由是「配对靠 `char_id`」——但真正配对的是**下标**：

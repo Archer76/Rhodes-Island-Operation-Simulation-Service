@@ -19,7 +19,7 @@ const (
 
 // welcomeShortHeight 照 Python 的 `WelcomeScreen.SHORT_HEIGHT = 11`。
 //
-// ★ 这个数是**量出来的**，不是估的：原注释记着博士报过「主界面只看得见四行标题」，
+// ★ 这个数是**量出来的**，不是估的：原注释记着用户报告过「主界面只看得见四行标题」，
 // 用 `_proto/home_fold.py` 实测 80x20 时名册那句落在 y=20、窗口只有 0–19。
 // 修掉根因（`height: auto`）之后这一屏 11 行就装得下，阈值才降到"只剩标题可收"。
 const welcomeShortHeight = 11
@@ -105,15 +105,15 @@ func (c *appCtx) accountLine() string {
 	if c.roster == nil {
 		switch {
 		case c.rosterErr != "":
-			out += styleDim.Render("（名册取不到：" + reasonOf(c.rosterErr) + "）")
+			out += styleDim.Render("（无法获取名册：" + reasonOf(c.rosterErr) + "）")
 		case c.accountNote != "":
-			//: ★ 2026-09-28 修（博士："已经登陆也会提示未登录，两句提示共存了"）：
+			//: ★ 2026-09-28 修（需求记录："已经登陆也会提示未登录，两句提示共存了"）：
 			//: 刚登录成功（`accountNote` 非空）但名册还没到 —— 这时候**不许**再说
 			//: "当前没有登录的账号"，那是自相矛盾。如实说"登上了、名册还没到"。
-			out += styleDim.Render("（**登上了账号，但名册还没取到**——名册来自 MAA 导出的" +
-				"名册文件；按 R 重试，或直接继续，编队那一步可以手动输名字）")
+			out += styleDim.Render("（账号已登录，尚未获取名册。名册来自 MAA 导出的" +
+				"名册文件。按 R 重试，或在编队时手动输入干员名称）")
 		default:
-			out += styleDim.Render("当前没有登录的账号。可以继续，编队那一步手动输名字；或按 L 扫码登录。")
+			out += styleDim.Render("当前没有登录的账号。按 L 扫码登录，或在编队时手动输入干员名称。")
 		}
 		return out
 	}

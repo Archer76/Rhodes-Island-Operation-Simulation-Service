@@ -659,7 +659,7 @@ def instrument_identity() -> dict:
                          % p)
     st = p.stat()
     try:
-        #: ★ 口径（博士 2026-09-26）：**入库文件里不得出现本机绝对路径**。
+        #: ★ 口径（项目记录 2026-09-26）：**入库文件里不得出现本机绝对路径**。
         #: 仪器身份里那串路径只在 `_old_identity_text` 里打印给人看（`cmd_status`
         #: 比的是 `sha256_16`），所以记**仓库相对**形式即可 —— 这也正是
         #: `golden_go.instrument_line()` 早就用的口径（`p.name` / `relative_to(ROOT)`）。

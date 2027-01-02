@@ -102,7 +102,7 @@ export const ResultPage: React.FC = () => {
         />
         <EmptyState
           title="暂无可审阅的推演结果"
-          description="请先在「03 战术推演」运行一次解算。"
+          description="请先在「03 战术推演」中解算当前关卡。"
           action={
             <Button variant="primary" onClick={() => setActiveTab('solver')}>
               前往战术推演
