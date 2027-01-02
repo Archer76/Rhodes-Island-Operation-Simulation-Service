@@ -1706,14 +1706,15 @@ func buildAllyCoveragePool(
 
 // leakEnemyRoute 记录单次出怪的真实路径格、到达时间与客观威胁度，供漏怪反查与高威胁拦截使用。
 type leakEnemyRoute struct {
-	enemyName  string
-	enemyID    string
-	route      int
-	isFlying   bool
-	spawnTime  float64
-	arriveTime float64
-	threat     float64
-	cellDwell  map[[2]int]float64
+	goal, approach [2]int
+	enemyName      string
+	enemyID        string
+	route          int
+	isFlying       bool
+	spawnTime      float64
+	arriveTime     float64
+	threat         float64
+	cellDwell      map[[2]int]float64
 }
 
 // opLeakCoverEntry 记录一名干员在某合法部署格×朝向上的真实攻击/技能覆盖格集合。
@@ -1990,6 +1991,9 @@ func buildLeakRouteIndex(
 			arriveTime: arr.ArrivesAt,
 			threat:     tc.threat,
 			cellDwell:  cd,
+		}
+		if n := len(arr.Visits); n >= 2 {
+			rec.goal, rec.approach = arr.Visits[n-1].Cell, arr.Visits[n-2].Cell
 		}
 		if rec.enemyName != "" {
 			idx.byName[rec.enemyName] = append(idx.byName[rec.enemyName], rec)
