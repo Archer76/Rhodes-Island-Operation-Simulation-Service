@@ -1041,7 +1041,7 @@ func solveSinglePass(level, path string, q SolveQuery, started time.Time, notify
 			Support:       q.Support,
 		}
 		matched, merr := MatchSquadForStage(st, inputs, roster, matchQuery)
-		if merr == nil && !q.weighted && q.MaxWallSec == 0 && q.MaxOps >= 8 && preferFlightMatch(matched) {
+		if merr == nil && !q.weighted && q.MaxWallSec == 0 && q.MaxOps >= 8 && preferFlightMatch(matched) && stageHasSplitFlights(st, inputs, q.SpeedScale) {
 			matchQuery.baseline = false
 			if weighted, err := MatchSquadForStage(st, inputs, roster, matchQuery); err == nil && len(weighted.Operators) > 0 {
 				matched = weighted
@@ -1377,7 +1377,7 @@ func solveSinglePass(level, path string, q SolveQuery, started time.Time, notify
 	}
 	// Preserve explicit wall budgets and manual searches. Run this only on
 	// the final plan, so tactic reconstruction cannot undo a moved return.
-	if _, matched := out.Params["matched_squad"]; matched && q.MaxWallSec == 0 && overall != nil && (len(flights) > 0 && overall.v.Leaks > 0 || overall.v.Leaks == 1 || len(overall.v.CivilianLosses) > 0) {
+	if _, matched := out.Params["matched_squad"]; matched && q.MaxWallSec == 0 && overall != nil && (len(flights) > 0 && overall.v.Leaks > 0 || overall.v.Leaks == 1 || len(overall.v.CivilianLosses) > 0 || (overall.key.linkedSafe > 0 && !overall.v.Won)) {
 		eval := func(p core.PlayPlan) postEvaluation {
 			if n := len(planState(p, nil)); n < minOps || n > maxOps {
 				return postEvaluation{skipped: true}
@@ -1386,7 +1386,7 @@ func solveSinglePass(level, path string, q SolveQuery, started time.Time, notify
 			return postEvaluation{v: v, why: why, err: err}
 		}
 		p, v := overall.plan, overall.v
-		if len(flights) > 0 && v.Leaks > 0 {
+		if (len(flights) > 0 && v.Leaks > 0) || (rankOf(v).linkedSafe > 0 && !v.Won && v.Leaks == 0) {
 			p, v = repairFlightReturns(p, v, leakIdx, SearchView{
 				Stage: st, BaseCands: baseCands, Roles: roles, RespawnByOp: respawnByOp, AllyPool: allyPool, Roster: roster, MaxOps: maxOps, Support: q.Support,
 			}, &stats, eval)

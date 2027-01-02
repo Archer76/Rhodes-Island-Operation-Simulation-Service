@@ -203,17 +203,21 @@ func repairFlightReturns(p *core.PlayPlan, v *Verdict, idx *leakRouteIndex, view
 		plans := returnRepairs(p, v, idx, v.cooldowns(view.RespawnByOp), round == 0)
 		p, v = bestPostPlan(p, v, plans, seen, stats, eval)
 	}
-	// Once the defense holds, rerun boss proposals against the new window
-	// trace. Reject any candidate that would undo the repaired defense.
-	for round := 0; round < 5 && !v.Won && v.Leaks == 0 && rankOf(v).linkedSafe > 0; round++ {
+	// Once the defense holds, rerun boss proposals and trajectory-aware
+	// linked-boss returns against the new window trace. Reject any candidate
+	// that would undo the repaired defense.
+	skills := windowSkills(view.Stage, view.Roster, view.BaseCands)
+	for round := 0; round < 16 && !v.Won && v.Leaks == 0 && rankOf(v).linkedSafe > 0; round++ {
 		view.Seed = scoredState{plan: p, v: v, state: planState(*p, view.BaseCands), key: rankOf(v)}
 		view.Budget = 64
-		plans := primaryReturns(p, v, idx, v.cooldowns(view.RespawnByOp))
+		cds := v.cooldowns(view.RespawnByOp)
+		plans := linkedReturns(p, v, idx, view, cds, skills)
+		plans = append(plans, primaryReturns(p, v, idx, cds)...)
 		for _, binding := range ResolveBossStrategies(buildEncounterFromVerdict(v)) {
 			view.Targets = binding.Targets
 			binding.Strategy.Propose(view, func(m Move) bool {
 				plans = append(plans, m.Candidate.plan)
-				return len(plans) < view.Budget
+				return len(plans) < view.Budget+96
 			})
 		}
 		prev := p
@@ -254,7 +258,7 @@ func bestPostPlan(p *core.PlayPlan, v *Verdict, options []core.PlayPlan, seen ma
 		if got == nil || (v.Leaks == 0 && got.Leaks != 0) || !allDropsExecuted(&plans[i], got) || len(got.CivilianLosses) > 0 {
 			continue
 		}
-		if k := rankOf(got); k.better(best) {
+		if k := rankOf(got); k.better(best) || (best.linkedSafe > 0 && k.linkedSafe > 0 && got.bossSearchProgress() > v.bossSearchProgress()) {
 			plans[i].Title = "分路防守与窗口再部署"
 			p, v, best = &plans[i], got, k
 		}
@@ -308,7 +312,59 @@ func primaryReturns(p *core.PlayPlan, v *Verdict, idx *leakRouteIndex, cd map[st
 }
 
 // Give the threat-weighted squad the full first pass when a DP rush
-// must sustain both air defense and repeated boss windows.
+// must sustain both simultaneous split-flight air defense and repeated boss windows.
 func preferFlightMatch(m SquadMatchResult) bool {
 	return m.OpenerPolicy == OpenerDoubleVanguard && m.Profile.FlyingCount > 0 && slices.ContainsFunc(m.Profile.BossProfiles, func(b BossTargetProfile) bool { return b.HasLinkedRebirth })
+}
+
+func stageHasSplitFlights(st *Stage, inputs *buildInputs, speedScale float64) bool {
+	if st == nil {
+		return false
+	}
+	var (
+		lib *EnemyLibrary
+		err error
+	)
+	if inputs != nil {
+		lib, err = inputs.enemies()
+	} else {
+		lib, err = LoadEnemyLibrary()
+	}
+	if err != nil || lib == nil {
+		return false
+	}
+	arrivals, _, err := EnemyArrivals(st, lib, speedScale, nil)
+	if err != nil {
+		return false
+	}
+	routeFlying := make(map[int]bool, len(st.Routes))
+	for _, rt := range st.Routes {
+		if rt.Mode == "FLY" || rt.Mode == "fly" {
+			routeFlying[rt.Index] = true
+		}
+	}
+	byID := map[string][]leakEnemyRoute{}
+	for _, arr := range arrivals {
+		if len(arr.Visits) < 2 {
+			continue
+		}
+		flying := routeFlying[arr.Route]
+		if !flying {
+			if es, serr := StatsForSpawn(lib, st, arr.EnemyID, arr.Level); serr == nil && es != nil {
+				flying = es.IsFlying
+			}
+		}
+		if !flying {
+			continue
+		}
+		n := len(arr.Visits)
+		byID[arr.EnemyID] = append(byID[arr.EnemyID], leakEnemyRoute{
+			goal:       arr.Visits[n-1].Cell,
+			approach:   arr.Visits[n-2].Cell,
+			isFlying:   true,
+			spawnTime:  arr.Spawn,
+			arriveTime: arr.ArrivesAt,
+		})
+	}
+	return len(splitFlightApproaches(&leakRouteIndex{byID: byID})) > 0
 }

@@ -399,6 +399,11 @@ type VulnerabilityWindow struct {
 	Close      *float64 `json:"close,omitempty"`
 }
 
+type bossVisit struct {
+	at   float64
+	cell [2]int
+}
+
 func closeWindow(e *enemy, t float64, v *Verdict) {
 	if e.openWindow != 0 {
 		v.VulnerabilityWindows[e.openWindow-1].Close = &t
@@ -420,6 +425,12 @@ func observeWindow(e *enemy, t float64, v *Verdict) {
 		// Retain the existing wire projection for time-only clients.
 		if len(v.VulnerableAt) == 0 || v.VulnerableAt[len(v.VulnerableAt)-1] != t {
 			v.VulnerableAt = append(v.VulnerableAt, t)
+		}
+	}
+	if b := v.bossTargets[e.index]; b != nil && b.conditionalRebirth && !protected {
+		cell := cellOf(e.position)
+		if n := len(b.track); n == 0 || e.protected || b.track[n-1].cell != cell {
+			b.track = append(b.track, bossVisit{t, cell})
 		}
 	}
 	e.protected = protected
