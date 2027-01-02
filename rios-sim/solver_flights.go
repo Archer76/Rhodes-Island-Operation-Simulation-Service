@@ -203,6 +203,11 @@ func repairFlightReturns(p *core.PlayPlan, v *Verdict, idx *leakRouteIndex, view
 		plans := returnRepairs(p, v, idx, v.cooldowns(view.RespawnByOp), round == 0)
 		p, v = bestPostPlan(p, v, plans, seen, stats, eval)
 	}
+	return p, v
+}
+
+func repairLinkedReturns(p *core.PlayPlan, v *Verdict, idx *leakRouteIndex, view SearchView, stats *SolveStats, eval func(core.PlayPlan) postEvaluation) (*core.PlayPlan, *Verdict) {
+	seen := map[string]bool{}
 	// Once the defense holds, rerun boss proposals and trajectory-aware
 	// linked-boss returns against the new window trace. Reject any candidate
 	// that would undo the repaired defense.

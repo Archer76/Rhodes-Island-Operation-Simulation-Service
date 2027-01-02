@@ -413,3 +413,37 @@ func linkedReturns(
 
 	return plans
 }
+
+// With the lanes covered, try assigning an automatic ranged deployment
+// directly to the primary target. This can exploit the first window without
+// paying a retreat cooldown. The complete defense is replayed for each move.
+func primaryOpeningMoves(p *core.PlayPlan, v *Verdict, idx *leakRouteIndex) []core.PlayPlan {
+	if idx == nil || v.Leaks != 0 || v.Won {
+		return nil
+	}
+	for _, w := range v.VulnerabilityWindows {
+		b := v.bossTargets[w.EnemyIndex]
+		if b == nil || b.conditionalRebirth || !validBossWindow(w, v.Elapsed) {
+			continue
+		}
+		var plans []core.PlayPlan
+		for _, a := range deploymentHistory(*p, v) {
+			d := p.Deploys[a.index]
+			if !a.landed || d.Time != nil || a.start >= *w.Close || a.end <= w.Open {
+				continue
+			}
+			for _, e := range idx.entries {
+				c := e.cand
+				if e.isMelee || c.Operator != d.Operator || c.Skill != d.Skill || !coversBossWindow(e.coverSet, w.Cell, b.windowBoxes[w.Occurrence]) {
+					continue
+				}
+				x := clonePlan(*p)
+				x.Deploys[a.index].Position = c.Position
+				x.Deploys[a.index].Direction = c.Direction
+				plans = append(plans, x)
+			}
+		}
+		return plans
+	}
+	return nil
+}

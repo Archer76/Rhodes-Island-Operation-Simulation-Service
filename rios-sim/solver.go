@@ -1386,13 +1386,24 @@ func solveSinglePass(level, path string, q SolveQuery, started time.Time, notify
 			return postEvaluation{v: v, why: why, err: err}
 		}
 		p, v := overall.plan, overall.v
-		if (len(flights) > 0 && v.Leaks > 0) || (rankOf(v).linkedSafe > 0 && !v.Won && v.Leaks == 0) {
-			p, v = repairFlightReturns(p, v, leakIdx, SearchView{
-				Stage: st, BaseCands: baseCands, Roles: roles, RespawnByOp: respawnByOp, AllyPool: allyPool, Roster: roster, MaxOps: maxOps, Support: q.Support,
-			}, &stats, eval)
+		view := SearchView{
+			Stage: st, BaseCands: baseCands, Roles: roles, RespawnByOp: respawnByOp, AllyPool: allyPool, Roster: roster, MaxOps: maxOps, Support: q.Support,
+		}
+		if len(flights) > 0 && v.Leaks > 0 {
+			p, v = repairFlightReturns(p, v, leakIdx, view, &stats, eval)
 		}
 		if v.Leaks == 1 {
 			p, v, _ = refineSingleLeak(p, v, leakIdx, st.Map.MeleeSpots(), roles, st.Options.CharacterLimit, minOps, &stats, eval)
+			if plans := sealInterceptions(p, v, view, q); len(plans) > 0 {
+				seen := map[string]bool{}
+				p, v = bestPostPlan(p, v, plans, seen, &stats, eval)
+				if rankOf(v).linkedSafe > 0 {
+					p, v = bestPostPlan(p, v, primaryOpeningMoves(p, v, leakIdx), seen, &stats, eval)
+				}
+			}
+		}
+		if v.Leaks == 0 && rankOf(v).linkedSafe > 0 && !v.Won {
+			p, v = repairLinkedReturns(p, v, leakIdx, view, &stats, eval)
 		} else if v.Leaks == 0 && len(v.CivilianLosses) > 0 {
 			p, v, _ = barrageEscortStrategy{}.RefineWindow(st, p, v, roles, respawnByOp, func(p core.PlayPlan) *Verdict { return eval(p).record(&stats) })
 		}
