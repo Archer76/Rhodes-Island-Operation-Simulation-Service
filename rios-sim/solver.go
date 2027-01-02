@@ -1066,6 +1066,13 @@ func solveSinglePass(level, path string, q SolveQuery, started time.Time, notify
 			}
 		}
 	}
+	if path == "" && len(q.Operators) > 0 && q.Support == "" {
+		if chars, cerr := loadCharTable(); cerr == nil {
+			if gerr := checkPureLowRarityGuard(q.Operators, q.Support, chars); gerr != nil {
+				return solvePassResult{SolveOut: out}, gerr
+			}
+		}
+	}
 	if openerPolicy == OpenerAuto {
 		prof := analyzeStageProfile(st, inputs, q.Difficulty)
 		openerPolicy = prof.OpenerPolicy
